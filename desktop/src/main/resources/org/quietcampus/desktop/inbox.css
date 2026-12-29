@@ -1,0 +1,38 @@
+.root {
+    -fx-font-family: "Microsoft YaHei UI";
+    -fx-font-size: 14px;
+    -fx-background-color: #ffffff;
+    -fx-accent: #177464;
+}
+.label, .check-box { -fx-text-fill: #192f38; }
+.header {
+    -fx-padding: 18 28;
+    -fx-border-color: #e6eceb;
+    -fx-border-width: 0 0 1 0;
+}
+.brand, .heading, .title, .row-title { -fx-font-weight: bold; }
+.brand { -fx-font-family: "Segoe UI"; -fx-font-size: 21px; -fx-text-fill: #105c50; }
+.badge {
+    -fx-padding: 4 10;
+    -fx-background-color: #e3f4ec;
+    -fx-background-radius: 12;
+    -fx-text-fill: #176755;
+    -fx-font-size: 12px;
+}
+.sidebar { -fx-padding: 24 18; -fx-background-color: #f6f8f9; }
+.heading { -fx-font-size: 20px; }
+.check-box, .muted { -fx-font-size: 13px; -fx-text-fill: #50626c; }
+.list-view, .list-cell { -fx-background-color: transparent; -fx-padding: 0; }
+.list-cell:filled { -fx-padding: 16 12; -fx-background-radius: 9; }
+.list-cell:filled:hover { -fx-background-color: #edf1f2; }
+.list-cell:filled:selected { -fx-background-color: #dcefe9; }
+.list-view:focused .list-cell:filled:selected {
+    -fx-border-color: #559c8e;
+    -fx-border-radius: 9;
+    -fx-border-insets: 0;
+    -fx-padding: 15 11;
+}
+.detail { -fx-padding: 48 38; }
+.type { -fx-text-fill: #146f60; -fx-font-weight: bold; }
+.title { -fx-font-size: 26px; }
+.body { -fx-font-size: 16px; -fx-padding: 16 0; -fx-line-spacing: 6; }

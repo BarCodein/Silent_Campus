@@ -1,0 +1,25 @@
+# Local P0 tools and private DingTalk runtime data
+/.local/
+.dws/
+# Local Office lock files
+~$*.docx
+# Local assignment sheet, IDE state and build products
+/*.docx
+.idea/
+.vscode/
+*.iml
+target/
+target-*/
+*.class
+*.log
+# Private runtime material
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.p12
+*.jks
+secrets/
+profiles/
