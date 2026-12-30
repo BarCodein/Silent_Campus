@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -31,10 +32,11 @@ public final class DwsEvents implements AutoCloseable {
     private final Map<SourceKey, DwsBinding> bindings;
     private final Map<SourceKey, Listener> listeners = new ConcurrentHashMap<>();
     private final Transport transport;
+    private final DwsProcess controller;
     private boolean closed;
 
     public DwsEvents(Path path, Map<SourceKey, DwsBinding> bindings) {
-        this(bindings, live(path));
+        this(bindings, live(path), new DwsProcess(path, Duration.ofSeconds(10), 262144));
     }
 
     private static Transport live(Path path) {
@@ -52,6 +54,11 @@ public final class DwsEvents implements AutoCloseable {
     }
 
     DwsEvents(Map<SourceKey, DwsBinding> bindings, Transport transport) {
+        this(bindings, transport, null);
+    }
+
+    private DwsEvents(Map<SourceKey, DwsBinding> bindings, Transport transport, DwsProcess controller) {
+        this.controller = controller;
         this.bindings = Map.copyOf(bindings);
         if (bindings.keySet().stream().anyMatch(k -> !DingTalkInput.ID.equals(k.pluginId()))) {
             throw new IllegalArgumentException("Mismatched source");
@@ -64,7 +71,7 @@ public final class DwsEvents implements AutoCloseable {
         return List.of("event", "consume", direct ? "user_im_message_receive_o2o" : "user_im_message_receive_group",
                 "--profile", binding.organizationId() + ":" + binding.userId(),
                 direct ? "--open-dingtalk-id" : "--group", binding.targetId(), "--flatten", "-f", "ndjson",
-                "--duration", "150s", "--ttl", "180s", "--timeout", "15");
+                "--ephemeral", "--duration", "150s", "--ttl", "180s", "--timeout", "15");
     }
 
     /** The callback must only queue a bounded history read. Untrusted fields never select a target. */
@@ -119,6 +126,8 @@ public final class DwsEvents implements AutoCloseable {
         private final AtomicBoolean stopped = new AtomicBoolean();
         private final Thread worker = Thread.ofVirtual().name("dws-event-watch").unstarted(this::run);
         private volatile State state = State.CONNECTING;
+        private DwsEventLease lease;
+        private CountDownLatch readiness;
 
         Listener(DwsBinding binding, Runnable signal) {
             this.binding = binding;
@@ -133,7 +142,7 @@ public final class DwsEvents implements AutoCloseable {
         void await() {
             if (Thread.currentThread() == worker) return;
             try {
-                worker.join(Duration.ofSeconds(8));
+                worker.join(Duration.ofSeconds(55));
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
@@ -145,6 +154,9 @@ public final class DwsEvents implements AutoCloseable {
                 state = State.CONNECTING;
                 try {
                     long began = System.nanoTime();
+                    lease = controller == null ? null : controller.prepare(binding);
+                    readiness = new CountDownLatch(1);
+                    if (stopped.get()) return;
                     watch(transport.open(binding));
                     if (System.nanoTime() - began > TimeUnit.SECONDS.toNanos(120)) {
                         delay = 5;
@@ -176,15 +188,23 @@ public final class DwsEvents implements AutoCloseable {
             try {
                 if (!stopped.get()) process.waitFor(170, TimeUnit.SECONDS);
             } finally {
-                // The CLI uses stdin EOF to unregister exactly this subscription. Never call global stop.
+                // On Windows stdin EOF alone did not shorten an 18 second session. Before sending
+                // a scoped stop, match the CLI ready marker, account and subscription listing.
+                Thread.interrupted();
                 try {
                     process.getOutputStream().close();
                 } catch (IOException ignored) {}
-                try {
-                    if (process.isAlive()) process.waitFor(4, TimeUnit.SECONDS);
-                } finally {
-                    if (process.isAlive()) process.destroyForcibly();
+                if (lease != null && process.isAlive()) {
+                    try {
+                        if (!readiness.await(8, TimeUnit.SECONDS) || !lease.release()) {
+                            System.err.println("Temporary subscription cleanup not confirmed");
+                        }
+                    } catch (InputFailure unavailable) {
+                        System.err.println("Temporary subscription cleanup unavailable");
+                    }
                 }
+                // If ownership is uncertain leave the bounded client to expire on its own.
+                if (process.isAlive()) process.waitFor(4, TimeUnit.SECONDS);
                 frames.join(Duration.ofSeconds(1));
                 status.join(Duration.ofSeconds(1));
             }
@@ -195,7 +215,7 @@ public final class DwsEvents implements AutoCloseable {
                 int limit = status ? 8192 : 1024 * 1024;
                 var bytes = new ByteArrayOutputStream();
                 boolean dropped = false;
-                for (int b; !stopped.get() && (b = input.read()) != -1;) {
+                for (int b; (b = input.read()) != -1;) {
                     if (b != '\n') {
                         if (bytes.size() == limit) dropped = true;
                         else bytes.write(b);
@@ -213,10 +233,12 @@ public final class DwsEvents implements AutoCloseable {
         private void accept(byte[] bytes, boolean status) {
             try {
                 String line = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().strip();
-                if (stopped.get()) return;
                 if (status) {
-                    if (line.contains("[event] ready")) state = State.LISTENING;
-                } else if (matches(line, binding)) {
+                    if (lease != null ? lease.ready(line) : line.startsWith("[event] ready")) {
+                        state = State.LISTENING;
+                        readiness.countDown();
+                    }
+                } else if (!stopped.get() && matches(line, binding)) {
                     signal.run();
                 }
             } catch (java.nio.charset.CharacterCodingException invalid) {

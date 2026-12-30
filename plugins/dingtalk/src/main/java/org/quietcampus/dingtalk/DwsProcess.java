@@ -46,6 +46,10 @@ final class DwsProcess implements DwsHistoryReader.Runner {
         DwsHistoryDecoder.verifyProfile(status, binding);
     }
 
+    DwsEventLease prepare(DwsBinding binding) throws InputFailure, InterruptedException {
+        return new DwsEventLease(binding, this::execute);
+    }
+
     private DwsHistoryReader.Reply execute(java.util.List<String> arguments) throws InputFailure, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         if (!Files.isRegularFile(executable)) throw unavailable();
