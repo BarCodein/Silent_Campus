@@ -2,8 +2,8 @@ package org.quietcampus.core;
 
 import org.quietcampus.api.QuizInput;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -50,7 +50,11 @@ public final class QuizReview {
     }
 
     public QuizInput.Target target() { return sheet.target(); }
+    QuizInput.Sheet sheet() { return sheet; }
     public List<StudyQuiz.Question> questions() { return questions; }
+
+    /** Only ordinal labels and the actual problem. All platform bindings stay in this instance. */
+    public String markdown() { return StudyQuiz.markdown(questions); }
 
     /**
      * Opaque local comparison key for an encrypted notebook. It is not a credential or a grant.

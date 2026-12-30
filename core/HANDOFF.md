@@ -1,5 +1,11 @@
 # 02 核心框架交接
 
+## 12 月 30 日 · 两类模型答复
+
+小测入口为 `new QuizExchange(QuizReview, UUID)`，先 `markdown()`，收到答复后向 `draft(json, fresh)` 传入独立重读的有序试卷。桌面本地展示通过 `reply(json, fresh)` 同时核对选项标识与显示值。只限没有平台绑定的本地练习可以走 `practice`。作业用 [AssignmentExchange](ASSIGNMENT.md)，对格式、缺失材料、未经核对的实测声明分别拒绝。两个入口都不联网、不执行动作、不写文件。
+
+兼容新增 [QuizDraft](../plugin-api/src/main/java/org/quietcampus/api/QuizDraft.java)，未改动现有插件的抽象方法。模型输出不能提供操作或控件地址。详细样例见[插件文档](../docs/architecture/plugins.md)。`verify -Module core -Offline` 的 299 项与 `verify -Module plugin-api -Offline` 构建通过。平台回填、截图、账本和模型实测由 01 独立验证。
+
 ## V 今日简报与 T–V 最终验收
 
 11:12 `& ./tools/dev.ps1 verify -Module core -Offline` 基线 215 项，收尾 233 项全通过，失败、错误和跳过均为 0。本轮仅在 core 用合成数据、内存元数据与任务仓储验证，不调用外部模型或平台。01 接入私有工作区和 UI。不涉及用户操作。

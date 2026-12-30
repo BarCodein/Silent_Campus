@@ -67,6 +67,35 @@ public final class StudyQuiz {
         return StudyQuizText.format(questions);
     }
 
+    /**
+     * A model-facing view, not the answer binding. One-line fields are literal data, even
+     * if they include Markdown headings or HTML. Preserve exact formula spelling.
+     */
+    public static String markdown(List<Question> questions) {
+        var entries = List.copyOf(questions);
+        if (entries.isEmpty() || entries.size() > 40) throw new IllegalArgumentException("题目数量无效");
+        var result = new StringBuilder("# 小测\n");
+        for (int i = 0; i < entries.size(); i++) {
+            var question = entries.get(i);
+            var kind = switch (question.kind()) {
+                case SINGLE -> "单选";
+                case MULTIPLE -> "多选";
+                case TRUE_FALSE -> "判断";
+                case FILL -> "填空";
+                case OPEN -> "简答";
+            };
+            result.append("\n## [Q").append(i + 1).append("] ").append(kind).append("\n\n    ")
+                    .append(question.prompt()).append('\n');
+            if (!question.options().isEmpty()) result.append('\n');
+            for (int j = 0; j < question.options().size(); j++) {
+                result.append("    ").append((char) ('A' + j)).append(". ")
+                        .append(question.options().get(j)).append('\n');
+            }
+            if (result.length() > 32_000) throw new IllegalArgumentException("题面超过长度限制");
+        }
+        return result.toString();
+    }
+
     public static Suggestion suggest(Question question) {
         if (question == null) throw new IllegalArgumentException("缺少题目");
         if (question.kind() == Kind.OPEN) {

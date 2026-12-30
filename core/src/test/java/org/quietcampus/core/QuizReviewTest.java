@@ -47,6 +47,10 @@ class QuizReviewTest {
             assertTrue(caps.quizInput());
             assertFalse(caps.output() || caps.pull() || caps.push());
             var quiz = plugins.readQuiz(TARGET, Origin.DEMO);
+            assertTrue(quiz.markdown().contains("## [Q1] 单选\n\n    1+2=?\n\n    A. 2\n    B. 3"));
+            assertTrue(quiz.markdown().contains("## [Q3] 简答"));
+            assertFalse(quiz.markdown().contains("private"));
+            assertFalse(quiz.markdown().contains("sample.quiz"));
             assertEquals(TARGET, quiz.target());
             assertEquals("B", StudyQuiz.suggest(quiz.questions().getFirst()).answer().orElseThrow());
             var second = plugins.readQuiz(TARGET, Origin.DEMO);

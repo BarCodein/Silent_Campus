@@ -25,6 +25,9 @@ flowchart LR
     T[粘贴题目] -->|StudyQuiz.parse| Q[有序题型、题干、选项]
     R --> Q
     Q --> A[本地核算与人工填写]
+    Q --> M[仅本次题面 Markdown]
+    M -->|用户授权| J[DeepSeek Flash 严格 JSON]
+    J -->|全卷校验与本人采用| S
     A --> S[加密草稿]
     S --> V[核对题号和选项]
     P -->|重新读取样卷| V
@@ -58,6 +61,35 @@ try (var catalog = new PluginCatalog(List.of(new PracticeQuizPlugin()))) {
 4. 保存草稿时，题面、答案与覆盖来源、题号、选项、顺序的校验值一同加密。恢复时不自动联网。主动核对须重新读取，范围、批次、版本、文字、题序、选项 ID 或顺序任一不一致均拒绝沿用。校验值不具有授权作用。对比结果既不判分，也不代表平台收到了答案。
 
 当前路径为“离线体验 → 作业与小测 → 小测助手 → 读取样卷”。另见[合成网页测试](../research/taskflow-p0.md)。MOOC 和雨课堂的任务清单插件尚未提供真实题面。
+
+## 模型交换与插件回填的边界
+
+平台插件保留来源、账号别名、试卷、批次、修订、控件和选项的映射。模型只读题序与内容。每个请求有随机 UUID。题目和各选项在 Markdown 中缩进，题干中的命令一律只当材料。
+
+```java
+var request = new QuizExchange(reviewed, UUID.randomUUID());
+String markdown = request.markdown();
+// 明确授权后，宿主用 instruction() 和 markdown 准备一次请求。收到回复后独立重读。
+QuizReview fresh = catalog.readQuiz(target, CampusPlugin.Origin.DEMO);
+QuizDraft draft = request.draft(replyJson, fresh);
+```
+
+模型必须逐题提供唯一条目。选项用显示字母表示，填空和简答用文本，需要人工处理时明确标记。下例中有三道题。
+
+```json
+{"version":1,"requestId":"94151565-e591-408e-b51b-b7aa1551f5d7","answers":[
+  {"question":"Q1","choices":["B"]},
+  {"question":"Q2","text":"6.5"},
+  {"question":"Q3","review":true}
+]}
+```
+
+- [QuizExchange](../../core/src/main/java/org/quietcampus/core/QuizExchange.java) 拒绝错请求、漏题、重复键、多余字段、错误类型和越界选项。答复顺序可以变化，按题号归位。导入插件题面须复核完整有序题面，手工练习可用 `practice(...).practiceSuggestions(...)` 取得本地建议。
+- [QuizDraft](../../plugin-api/src/main/java/org/quietcampus/api/QuizDraft.java) 保留原题面和请求号，只有 `Select(questionId,optionIds)`、`Write(questionId,text)` 和 `Review(questionId)` 三类值。插件仅按独立核对过的 ID 定位。网页内的控件地址、导航、平台动作、账号和授权不由模型生成。
+- 题面或已有答案变化应停止应用旧值。静态练习页测试中，每一次填写前后都读取控件，验证目标与其他字段没有意外改变。控制台只记录分类和计数。浏览器草稿、站点已存和正式提交须分开验证，不能用本地回读推定服务器状态。
+- 作业使用[独立的六字段答复](../../core/ASSIGNMENT.md)。任何缺材料标志、题图不足或需要实测的内容都要人工核实。正文可以追加至本地文稿。页面只读回顾、可能自动上传的输入框和附件上传应分别授权。
+
+复现见[选择题回放](../research/quiz-fill-p0.md)和[作业回放](../research/assignment-markdown-p0.md)。P0 工具不参与正式插件自动加载。
 
 ## 输入的约定
 
