@@ -29,6 +29,7 @@ import java.util.regex.Pattern;
 
 /** 本地独占工作区。所有访问在同一个内存连接上串行执行，调用方负责密钥保管。 */
 public final class PrivateWorkspace implements AutoCloseable {
+    public static final int MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024;
     public static final int MAX_PROCESSOR_BYTES = 24 * 1024 * 1024;
     private static final String LEGACY_PROCESSOR = "rules.state.v1";
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
@@ -39,9 +40,25 @@ public final class PrivateWorkspace implements AutoCloseable {
     private final TaskStore tasks;
     private final SqliteHistory history;
 
+    /** 首次初始化可建库。已有授权绑定恢复时优先使用 openExisting。 */
     public PrivateWorkspace(Path encryptedFile, SecretKey key) {
+        this(encryptedFile, key, false);
+    }
+
+    /** 必须存在可验证的密文，不能把文件缺失解释为空白工作区。 */
+    public static PrivateWorkspace openExisting(Path encryptedFile, SecretKey key) {
+        return new PrivateWorkspace(encryptedFile, key, true);
+    }
+
+    public static final class CapacityExceededException extends IllegalStateException {
+        private CapacityExceededException() {
+            super("Private workspace snapshot limit exceeded");
+        }
+    }
+
+    private PrivateWorkspace(Path encryptedFile, SecretKey key, boolean existingOnly) {
         Path file = encryptedFile.toAbsolutePath().normalize();
-        session = new Session(file, key, null);
+        session = new Session(file, key, null, existingOnly);
         database = new SqliteDatabase(session);
         inbox = new SqliteInboxStore(database);
         tasks = new SqliteTaskRepository(file, database);
@@ -123,7 +140,7 @@ public final class PrivateWorkspace implements AutoCloseable {
     }
 
     static Health inspectSnapshot(byte[] data, SecretKey key) {
-        try (var verified = new Session(null, key, data);
+        try (var verified = new Session(null, key, data, true);
              var sql = verified.memory.createStatement();
              var row = sql.executeQuery("""
                      SELECT (SELECT count(*) FROM sources), (SELECT count(*) FROM items),
@@ -401,7 +418,7 @@ public final class PrivateWorkspace implements AutoCloseable {
         private EncryptedSnapshot disk;
         private boolean failed;
 
-        Session(Path file, SecretKey key, byte[] snapshot) {
+        Session(Path file, SecretKey key, byte[] snapshot, boolean existingOnly) {
             try {
                 if (snapshot == null) {
                     disk = new EncryptedSnapshot(file, key);
@@ -414,6 +431,7 @@ public final class PrivateWorkspace implements AutoCloseable {
                 }
                 byte[] bytes = snapshot == null ? disk.load() : EncryptedSnapshot.decrypt(snapshot, key);
                 if (bytes == null) {
+                    if (existingOnly) throw new IllegalStateException("Missing private workspace");
                     SqliteDatabase.transaction(memory, "BEGIN IMMEDIATE", connection -> {
                         Schema.migrate(connection);
                         try (var sql = connection.createStatement()) {
@@ -504,8 +522,21 @@ public final class PrivateWorkspace implements AutoCloseable {
             if (failed || memory == null) {
                 throw new IllegalStateException("Private workspace unavailable");
             }
-            T result = SqliteDatabase.transaction(memory, begin, operation);
-            if (begin.equals("BEGIN IMMEDIATE")) {
+            boolean write = begin.equals("BEGIN IMMEDIATE");
+            T result = SqliteDatabase.transaction(memory, begin, connection -> {
+                T value = operation.run(connection);
+                if (write) {
+                    // 序列化包含空闲页。可预知的容量不足必须在内存 COMMIT 之前撤销。
+                    try (var sql = connection.createStatement();
+                         var row = sql.executeQuery(
+                                 "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size")) {
+                        if (!row.next()) throw new IllegalStateException("Cannot determine workspace size");
+                        if (row.getLong(1) > MAX_SNAPSHOT_BYTES) throw new CapacityExceededException();
+                    }
+                }
+                return value;
+            });
+            if (write) {
                 // 内存已提交。替换密文成功之前不向上游确认，失败后要求关闭重开。
                 persist();
             }

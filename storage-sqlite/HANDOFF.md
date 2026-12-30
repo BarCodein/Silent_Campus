@@ -1,5 +1,13 @@
 # 04 数据存储交接
 
+## R · 挂载与增长审查
+
+- 已有工作区重开可改用 `PrivateWorkspace.openExisting(path,key)`，在取得同一把独占锁后复查文件存在性。文件缺失时报错，不会新建空白库，可能保留空锁文件。首次合法建库仍用原构造器；宿主必须区分真正首次初始化和历史数据遗失，尤其不能仅凭文件缺失自动重建。空白但有效的加密库能正常打开。已有零字节文件、截短、错误密钥和认证损坏均拒绝且保留原件。
+- `WorkspaceMountTest` 临时库实测两个首次启动者和两个重开者都只有一个所有者，释放后能再次打开并读到胜者写入。此项为同一 JVM 竞争，未模拟其他程序不遵循文件锁协议的并发替换。
+- 复现 129 条各 1 MiB 的消息使快照超限，旧实现写入在内存提交后失败，导致本会话连原游标都无法再读。现于写事务内计算页数乘页大小，超过 `MAX_SNAPSHOT_BYTES`（128 MiB）即抛出 `PrivateWorkspace.CapacityExceededException` 并回滚。可读旧记录、导出备份并在容量允许时缩小批次重试。真实磁盘替换失败仍按原规则停用会话，禁止确认进度。文件大小包含空闲页，分批不能突破总容量，未启用自动删除。保存前校验旧密文从整份读取改成最大 64 KiB 分块，常规读取在同一文件句柄上核对大小并限制分配。
+- `& ./storage-sqlite/src/test/verify-load.ps1` 2 项通过，超限后原密文逐字节不变、无需重开即可小页重试、重启复核一致。合成万条库首次 319 ms，追加 32 条逐页 2186 ms、事务合批 94 ms、单页 74 ms。此轮共享机器计时仅作参考。未测长期实际增长率或断电。
+- `& ./tools/dev.ps1 verify -Module storage-sqlite -Offline` 本轮前 core 215、存储 105，最终 core 220、存储 107，均为零失败、错误和跳过。P7 已验收的 app/target-app 快照早于 R，更新宿主后应重新生成及复验交付包。
+
 ## K · TaskProcessor 大状态
 
 - 01 将 PersonalTimeline 原来的 `db.metadata("rules.state.v1")` 和 `db.putMetadata("rules.state.v1", state)` 分别换成 `db.processorState()` 与 `db.putProcessorState(state)`。一个工作区只配一个串行写入的处理器，使用返回的 Optional<String> 初始化 TaskProcessor。处理器导出的字符串内容不由存储解析。恢复失败须停下核对，不可悄悄丢弃旧决议。

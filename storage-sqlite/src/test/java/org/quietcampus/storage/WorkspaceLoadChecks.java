@@ -42,6 +42,29 @@ class WorkspaceLoadChecks {
     }
 
     @Test
+    void excessivePageRollsBackWithoutLosingTheLastReadableSnapshot() throws Exception {
+        var file = dir.resolve("growth.qc");
+        var key = PrivateMetadataTest.key();
+        String body = "f".repeat(1024 * 1024);
+        var oversized = IntStream.range(1, 130).mapToObj(i ->
+                new RawItem(new ItemKey(SOURCE, Integer.toString(i)), 0, RawItem.Kind.MESSAGE, "合成增长",
+                        body, TIME, Optional.empty(), RawItem.Progress.UNKNOWN)).toList();
+        try (var db = new PrivateWorkspace(file, key)) {
+            db.inbox().commit(SOURCE, state(1), List.of(item(0)));
+            byte[] previous = Files.readAllBytes(file);
+            assertThrows(PrivateWorkspace.CapacityExceededException.class, () -> db.inbox().commit(SOURCE, state(2), oversized));
+            assertArrayEquals(previous, Files.readAllBytes(file));
+            assertEquals(state(1), db.inbox().state(SOURCE));
+            assertEquals(List.of(item(0)), db.inbox().items(SOURCE));
+            db.inbox().commit(SOURCE, state(2), List.of(item(1)));
+        }
+        try (var db = new PrivateWorkspace(file, key)) {
+            assertEquals(state(2), db.inbox().state(SOURCE));
+            assertEquals(List.of(item(0), item(1)), db.inbox().items(SOURCE));
+        }
+    }
+
+    @Test
     void bulkLoadCompareAndReopen() throws Exception {
         var key = PrivateMetadataTest.key();
         var one = dir.resolve("single.qc");

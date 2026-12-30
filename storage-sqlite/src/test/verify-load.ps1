@@ -12,11 +12,11 @@ try {
     $report = Join-Path $moduleRoot "target-storage-sqlite/surefire-reports/TEST-$suite.xml"
     [xml]$result = Get-Content -LiteralPath $report -Raw -Encoding UTF8
     $run = $result.testsuite
-    if ($run.name -ne $suite -or $run.tests -ne '1' -or $run.failures -ne '0' -or
+    if ($run.name -ne $suite -or $run.tests -ne '2' -or $run.failures -ne '0' -or
             $run.errors -ne '0' -or $run.skipped -ne '0') {
         throw 'Workspace load check did not pass.'
     }
-    Write-Output 'STORAGE_LOAD_OK tests=1'
+    Write-Output 'STORAGE_LOAD_OK tests=2'
 } finally {
     $env:MAVEN_ARGS = $previousArgs
 }

@@ -24,7 +24,7 @@ final class EncryptedSnapshot implements AutoCloseable {
     private static final int NONCE_SIZE = 12;
     private static final int TAG_SIZE = 16;
     private static final int OVERHEAD = HEADER.length + NONCE_SIZE + TAG_SIZE;
-    private static final int MAX = 128 * 1024 * 1024;
+    private static final int MAX = PrivateWorkspace.MAX_SNAPSHOT_BYTES;
 
     private final Path file;
     private final SecretKey key;
@@ -87,11 +87,39 @@ final class EncryptedSnapshot implements AutoCloseable {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Expected regular workspace file");
         }
-        long size = Files.size(file);
-        if (size <= OVERHEAD || size > MAX + OVERHEAD) {
-            throw new IOException("Invalid workspace size");
+        try (var input = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            int size = checkedSize(input);
+            var data = ByteBuffer.allocate(size);
+            while (data.hasRemaining()) {
+                if (input.read(data) < 0) throw new IOException("Truncated workspace");
+            }
+            if (input.size() != size) throw new IOException("Workspace size changed");
+            return data.array();
         }
-        return Files.readAllBytes(file);
+    }
+
+    private static int checkedSize(FileChannel input) throws IOException {
+        long size = input.size();
+        if (size <= OVERHEAD || size > MAX + OVERHEAD) throw new IOException("Invalid workspace size");
+        return (int) size;
+    }
+
+    // 保存时已有完整内存库、序列化副本和待写密文，校验旧文件时不再整份分配。
+    private byte[] diskFingerprint() throws IOException, GeneralSecurityException {
+        var hash = MessageDigest.getInstance("SHA-256");
+        try (var input = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            int remaining = checkedSize(input);
+            var block = ByteBuffer.allocate(Math.min(remaining, 64 * 1024));
+            while (remaining > 0) {
+                block.clear().limit(Math.min(remaining, block.capacity()));
+                int read = input.read(block);
+                if (read < 0) throw new IOException("Truncated workspace");
+                remaining -= read;
+                hash.update(block.flip());
+            }
+            if (input.position() != input.size()) throw new IOException("Workspace size changed");
+            return hash.digest();
+        }
     }
 
     private static Cipher cipher(int mode, byte[] nonce, SecretKey key) throws GeneralSecurityException {
@@ -127,7 +155,7 @@ final class EncryptedSnapshot implements AutoCloseable {
             // 即便不遵循锁协议的外部程序改写了目标，也不能悄悄覆盖异常文件。
             if (!lock.isValid() || (fingerprint == null
                     ? !Files.notExists(file, LinkOption.NOFOLLOW_LINKS)
-                    : !MessageDigest.isEqual(fingerprint, digest(readFile(file))))) {
+                    : !MessageDigest.isEqual(fingerprint, diskFingerprint()))) {
                 throw new IOException("Workspace changed on disk");
             }
             Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
