@@ -1,0 +1,197 @@
+package org.quietcampus.app;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.quietcampus.core.SourceState;
+import org.quietcampus.desktop.WorkspaceCommand;
+import org.quietcampus.desktop.WorkspaceSettings;
+import org.quietcampus.desktop.WorkspaceSnapshot;
+import org.quietcampus.domain.ItemKey;
+import org.quietcampus.domain.SourceKey;
+import org.quietcampus.domain.Task;
+import org.quietcampus.storage.PrivateWorkspace;
+import org.quietcampus.storage.SqliteActivityStore;
+
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class PersonalHostTest {
+    @TempDir Path dir;
+    private final TestClock clock = new TestClock();
+    private final Instant origin = clock.instant().minusSeconds(60);
+
+    static class TestClock extends Clock {
+        private volatile Instant now = Instant.parse("2026-12-30T02:20:00Z");
+        void advance(int seconds) { now = now.plusSeconds(seconds); }
+        public Instant instant() { return now; }
+        public ZoneId getZone() { return ZoneId.of("Asia/Shanghai"); }
+        public Clock withZone(ZoneId zone) { return Clock.fixed(now, zone); }
+    }
+
+    private static final class Recording implements PersonalHost.Screen {
+        private final BlockingQueue<WorkspaceSnapshot> snapshots = new LinkedBlockingQueue<>();
+        private final BlockingQueue<String> events = new LinkedBlockingQueue<>();
+        public void publish(WorkspaceSnapshot snapshot) { snapshots.add(snapshot); }
+        public void task(String id, UUID task) { events.add(id); }
+        public void message(String id, ItemKey key) { events.add(id); }
+
+        WorkspaceSnapshot settled() throws Exception {
+            for (int i = 0; i < 10; i++) {
+                var current = snapshots.poll(5, TimeUnit.SECONDS);
+                assertNotNull(current, "Missing refresh result");
+                if (current.activity().values().stream().noneMatch(a -> a.syncing())) return current;
+            }
+            throw new AssertionError("Source never settled");
+        }
+    }
+
+    private PrivateWorkspace database() {
+        return new PrivateWorkspace(dir.resolve("sealed.qc"), new SecretKeySpec(new byte[32], "AES"));
+    }
+
+    private PersonalHost start(Recording recording) throws Exception {
+        var db = database();
+        var host = new PersonalHost(db, dir.resolve("state.db"), WorkspaceApplication.samples(), clock,
+                WorkspaceApplication.practice(db, clock, origin), callback -> {
+                    throw new AssertionError("Foreground monitor not authorized");
+                });
+        host.attach(recording).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        return host;
+    }
+
+    @Test void fullPipelineRetainsCompletionPauseAndAcknowledgementAcrossRestart() throws Exception {
+        var screen = new Recording();
+        UUID completed;
+        SourceKey source;
+        try (var host = start(screen)) {
+            var snapshot = screen.settled();
+            assertEquals(5, snapshot.items().size());
+            assertTrue(snapshot.states().values().stream().allMatch(s -> s.status() == SourceState.Status.CURRENT));
+            assertEquals(2, snapshot.tasks().size());
+            assertTrue(snapshot.tasks().stream().allMatch(t -> t.dueAt().isPresent()));
+            String event = screen.events.poll(3, TimeUnit.SECONDS);
+            assertNotNull(event);
+            assertTrue(event.startsWith("msg:"));
+            host.execute(new WorkspaceCommand.Reminder(event, Optional.empty())).toCompletableFuture().join();
+            var task = snapshot.tasks().getFirst();
+            completed = task.id();
+            var after = host.execute(new WorkspaceCommand.Status(task, Task.Status.COMPLETED)).toCompletableFuture().join();
+            assertTrue(after.tasks().stream().anyMatch(t -> t.id().equals(completed) && t.status() == Task.Status.COMPLETED));
+            source = task.evidence().getFirst().source();
+            assertTrue(host.setPaused(source, true).toCompletableFuture().join().activity().get(source).paused());
+            assertThrows(java.util.concurrent.CompletionException.class, () -> host.setPaused(
+                    new SourceKey("dingtalk", "school", "unknown"), true).toCompletableFuture().join());
+        }
+        clock.advance(9);
+        var reopened = new Recording();
+        try (var host = start(reopened)) {
+            var snapshot = reopened.settled();
+            assertTrue(snapshot.activity().get(source).paused());
+            assertEquals(5, snapshot.items().size());
+            assertEquals(2, snapshot.tasks().size());
+            assertTrue(snapshot.tasks().stream().anyMatch(t -> t.id().equals(completed) && t.status() == Task.Status.COMPLETED));
+            host.setPaused(source, false).toCompletableFuture().join();
+            assertFalse(reopened.settled().activity().get(source).paused());
+            assertTrue(reopened.events.isEmpty());
+        }
+        try (var files = Files.list(dir)) {
+            for (var file : files.toList()) {
+                var content = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+                assertFalse(content.contains("光学实验报告"));
+                assertFalse(content.contains("办公室"));
+            }
+        }
+    }
+
+    @Test void snoozeSurvivesRestartAndDoesNotChangeTaskStatus() throws Exception {
+        var screen = new Recording();
+        String id;
+        try (var host = start(screen)) {
+            screen.settled();
+            id = screen.events.poll(3, TimeUnit.SECONDS);
+            assertNotNull(id);
+            host.execute(new WorkspaceCommand.Reminder(id, Optional.of(clock.instant().plusSeconds(300))))
+                    .toCompletableFuture().join();
+            assertTrue(screen.events.isEmpty());
+        }
+        clock.advance(299);
+        var next = new Recording();
+        try (var host = start(next)) {
+            next.settled();
+            assertTrue(next.events.isEmpty());
+            clock.advance(1);
+            var result = host.execute(new WorkspaceCommand.Focus(25)).toCompletableFuture().join();
+            assertTrue(result.focus().until().isPresent());
+            assertEquals(id, next.events.poll(3, TimeUnit.SECONDS));
+            assertTrue(result.tasks().stream().allMatch(t -> t.status() == Task.Status.OPEN));
+            clock.advance(35);
+            assertEquals(Duration.ofSeconds(35), host.execute(new WorkspaceCommand.Focus(0))
+                    .toCompletableFuture().join().focus().today());
+        }
+    }
+
+    @Test void focusOnlyCapturesWhileOptedInAndStopsAtGaps() throws Exception {
+        var active = new AtomicReference<Consumer<String>>();
+        var activity = new SqliteActivityStore(dir.resolve("local.db"));
+        try (var db = database();
+             var focus = new PersonalFocus(clock, db, activity, receive -> {
+                 assertTrue(active.compareAndSet(null, receive));
+                 return () -> active.set(null);
+             })) {
+            focus.change(1);
+            assertNull(active.get());
+            clock.advance(5);
+            focus.setCollect(true);
+            var sample = active.get();
+            sample.accept("sample-editor.exe");
+            focus.tick();
+            clock.advance(1);
+            sample.accept("");
+            focus.tick();
+            clock.advance(10);
+            sample.accept("sample-editor.exe");
+            focus.tick();
+            clock.advance(12);
+            focus.setCollect(false);
+            assertNull(active.get());
+            sample.accept("never-recorded.exe");
+            clock.advance(60);
+            var end = focus.snapshot();
+            assertTrue(end.until().isEmpty());
+            assertEquals(Duration.ofMinutes(1), end.today());
+            assertEquals(java.util.Map.of("sample-editor.exe", Duration.ofSeconds(3)), end.applications());
+        }
+        assertFalse(new String(Files.readAllBytes(dir.resolve("local.db")), StandardCharsets.UTF_8).contains("sample-editor"));
+    }
+
+    @Test void preferencesRoundTripAndLegacyFormatNeverEnablesMonitoring() {
+        try (var db = database()) {
+            var settings = new WorkspaceSettings(false, true, false, 18, List.of("补交"), List.of("日常"),
+                    true, true, false, true);
+            WorkspacePreferences.save(db, settings);
+            assertEquals(settings, WorkspacePreferences.load(db));
+            byte[] data = Base64.getDecoder().decode(db.metadata("workspace.settings").orElseThrow());
+            data[0] = 1;
+            db.putMetadata("workspace.settings", Base64.getEncoder().encodeToString(java.util.Arrays.copyOf(data, data.length - 1)));
+            assertFalse(WorkspacePreferences.load(db).collectUsage());
+            assertEquals(List.of("补交"), WorkspacePreferences.load(db).urgentKeywords());
+        }
+    }
+}

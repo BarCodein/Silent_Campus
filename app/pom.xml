@@ -40,6 +40,11 @@
             <artifactId>demo</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>org.quietcampus</groupId>
+            <artifactId>dingtalk</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>

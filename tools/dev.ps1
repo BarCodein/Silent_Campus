@@ -1,8 +1,8 @@
 # PowerShell 7, Windows. Keep all build state in the workspace.
 [CmdletBinding()]
 param(
-    [ValidateSet('verify', 'test', 'demo', 'smoke', 'ui-smoke')][string]$Task = 'verify',
-    [ValidateSet('domain','plugin-api','core','storage-sqlite','desktop','plugins/demo','app')][string]$Module,
+    [ValidateSet('verify', 'test', 'demo', 'smoke', 'ui-smoke', 'task-smoke', 'start', 'practice', 'personal', 'workspace-smoke')][string]$Task = 'verify',
+    [ValidateSet('domain','plugin-api','core','storage-sqlite','desktop','plugins/demo','plugins/dingtalk','plugins/teaching','app')][string]$Module,
     [switch]$Offline,
     [string]$Jdk = $env:JAVA_HOME
 )
@@ -23,6 +23,7 @@ try {
         $goals += '-o'
     }
     if ($Module) {
+        if ($Module -eq 'plugins/teaching') { $goals += '-Pteaching' }
         if ($Task -notin 'test','verify') { throw 'Module selection only applies to test or verify.' }
         # Separate upstream compilation and test outputs for parallel module owners.
         $lane = $Module.Replace('/', '-')
@@ -34,12 +35,32 @@ try {
     & .\mvnw.cmd @goals
     if ($LASTEXITCODE) { throw "Build failed ($LASTEXITCODE)." }
 
-    if ($Task -in 'demo','smoke','ui-smoke') {
+    if ($Task -in 'demo','smoke','ui-smoke','task-smoke','start','practice','personal','workspace-smoke') {
         $libs = Get-ChildItem "app/target-$Task/dependency" -Filter '*.jar'
         $fx = ($libs | Where-Object Name -Like 'javafx-*-win.jar').FullName -join ';'
-        $cp = "app/target-$Task/classes;" + (($libs | Where-Object Name -NotLike 'javafx-*').FullName -join ';')
+        $cp = (Resolve-Path "app/target-$Task/classes").Path + ';' + (($libs | Where-Object Name -NotLike 'javafx-*').FullName -join ';')
+        if ($Task -eq 'workspace-smoke') {
+            $cp += ';' + (Resolve-Path 'app/target-workspace-smoke/test-classes').Path
+            & "$Jdk/bin/java.exe" '--enable-native-access=ALL-UNNAMED,javafx.graphics' --module-path $fx --add-modules javafx.controls -cp $cp org.quietcampus.app.WorkspaceWorkflowCheck
+            if ($LASTEXITCODE) { throw "Workspace workflow failed ($LASTEXITCODE)." }
+            return
+        }
+        if ($Task -eq 'task-smoke') {
+            $cp += ';' + (Resolve-Path 'app/target-task-smoke/test-classes').Path
+            $work = [IO.Directory]::CreateDirectory((Join-Path $PWD 'app/target-task-smoke/work'))
+            Push-Location $work.FullName
+            try {
+                foreach ($step in 'complete','reopen') {
+                    & "$Jdk/bin/java.exe" '--enable-native-access=ALL-UNNAMED,javafx.graphics' --module-path $fx --add-modules javafx.controls -cp $cp org.quietcampus.app.DemoWorkflowCheck $step
+                    if ($LASTEXITCODE) { throw "Task workflow failed at $step ($LASTEXITCODE)." }
+                }
+            } finally {
+                Pop-Location
+            }
+            return
+        }
         & "$Jdk/bin/java.exe" '--enable-native-access=ALL-UNNAMED,javafx.graphics' --module-path $fx --add-modules javafx.controls -cp $cp org.quietcampus.app.Main "--$Task"
-        if ($LASTEXITCODE) { throw "Demo failed ($LASTEXITCODE)." }
+        if ($LASTEXITCODE) { throw "QuietCampus failed ($LASTEXITCODE)." }
     }
 } finally {
     $env:JAVA_HOME = $oldJava

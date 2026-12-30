@@ -1,0 +1,127 @@
+package org.quietcampus.app;
+
+import org.quietcampus.core.MessageDecision;
+import org.quietcampus.core.ReminderPlanner;
+import org.quietcampus.core.TaskStore;
+import org.quietcampus.desktop.WorkspaceCommand;
+import org.quietcampus.desktop.WorkspaceSnapshot;
+import org.quietcampus.domain.ItemKey;
+import org.quietcampus.domain.RawItem;
+import org.quietcampus.domain.Task;
+import org.quietcampus.storage.SqliteReminderStore;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/** Only anonymous delivery IDs and leases enter the reminder DB. Content stays in the encrypted store. */
+final class PersonalReminders {
+    interface Sink {
+        void task(String eventId, UUID task);
+        void message(String eventId, ItemKey item);
+    }
+
+    private final SqliteReminderStore store;
+    private final Clock clock;
+    private final ReminderPlanner planner;
+    private final TaskStore tasks;
+    private final Map<String, SqliteReminderStore.Lease> shown = new HashMap<>();
+    private final Map<String, ItemKey> messages = new HashMap<>();
+    private final Set<String> scheduled = new HashSet<>();
+    private final Set<String> relevant = new HashSet<>();
+
+    PersonalReminders(SqliteReminderStore store, Clock clock, TaskStore tasks) {
+        this.store = store;
+        this.clock = clock;
+        this.tasks = tasks;
+        this.planner = new ReminderPlanner(clock);
+    }
+
+    void reconcile(WorkspaceSnapshot snapshot) {
+        relevant.clear();
+        messages.clear();
+        var kept = new HashSet<ItemKey>();
+        var imminent = new HashSet<UUID>();
+        var plan = planner.plan(tasks, snapshot.focus().until().isPresent());
+        plan.urgent().forEach(entry -> imminent.add(entry.task().id()));
+        var items = new HashMap<ItemKey, RawItem>();
+        for (var item : snapshot.items()) items.put(item.key(), item);
+        for (var task : snapshot.tasks()) {
+            kept.addAll(task.evidence());
+            if (task.status() != Task.Status.OPEN && task.status() != Task.Status.NEEDS_CONFIRMATION) continue;
+            if (task.dueAt().filter(due -> !due.isAfter(clock.instant())).isPresent()) continue;
+            boolean urgent = task.evidence().stream().anyMatch(key -> urgent(snapshot, key));
+            if (!urgent && !imminent.contains(task.id())) continue;
+            var latest = task.evidence().stream().map(items::get).filter(java.util.Objects::nonNull)
+                    .map(RawItem::observedAt).max(Instant::compareTo).orElse(Instant.EPOCH);
+            String key = "task:" + task.id() + ":" + tasks.find(task.id()).orElseThrow().version();
+            enqueue(key, SqliteReminderStore.Ref.task(task.id()), latest);
+        }
+        for (var item : snapshot.items()) {
+            if (kept.contains(item.key()) || !urgent(snapshot, item.key())) continue;
+            var source = item.key().source();
+            String opaque = String.join("\0", source.pluginId(), source.account(), source.scope(), item.key().localId());
+            String key = "msg:" + UUID.nameUUIDFromBytes(opaque.getBytes(StandardCharsets.UTF_8)) + ":" + item.revision();
+            messages.put(key, item.key());
+            enqueue(key, SqliteReminderStore.Ref.source(source), item.observedAt());
+        }
+        shown.keySet().removeIf(key -> !relevant.contains(key));
+    }
+
+    private static boolean urgent(WorkspaceSnapshot snapshot, ItemKey key) {
+        var flags = snapshot.flags().get(key);
+        return flags != null && flags.delivery() == MessageDecision.Delivery.URGENT;
+    }
+
+    private void enqueue(String key, SqliteReminderStore.Ref ref, Instant at) {
+        relevant.add(key);
+        if (!scheduled.contains(key)) {
+            store.enqueue(key, ref, at);
+            scheduled.add(key);
+        }
+    }
+
+    void deliver(Sink sink, boolean enabled) {
+        if (!enabled) return;
+        shown.values().removeIf(lease -> !lease.expiresAt().isAfter(clock.instant()));
+        for (int i = 0; i < 12 && shown.size() < 12; i++) {
+            var claimed = store.claim(Duration.ofMinutes(5));
+            if (claimed.isEmpty()) break;
+            var lease = claimed.get();
+            String key = lease.key();
+            if (!relevant.contains(key)) {
+                store.cancel(key);
+                continue;
+            }
+            shown.put(key, lease);
+            try {
+                if (lease.ref().taskId().isPresent()) sink.task(key, lease.ref().taskId().get());
+                else sink.message(key, messages.get(key));
+            } catch (RuntimeException failure) {
+                shown.remove(key);
+                store.fail(lease);
+                throw failure;
+            }
+        }
+    }
+
+    void reply(WorkspaceCommand.Reminder command) {
+        var lease = shown.get(command.eventId());
+        if (lease == null) throw new IllegalStateException("Unknown reminder");
+        boolean accepted = command.snoozeUntil().map(until -> store.snooze(lease, until))
+                .orElseGet(() -> store.acknowledge(lease));
+        if (!accepted) throw new IllegalStateException("Expired reminder");
+        shown.remove(command.eventId());
+    }
+
+    void release() {
+        for (var lease : shown.values()) store.fail(lease);
+        shown.clear();
+    }
+}

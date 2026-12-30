@@ -1,0 +1,205 @@
+package org.quietcampus.app;
+
+import org.quietcampus.desktop.WorkspaceCommand;
+import org.quietcampus.desktop.WorkspaceHost;
+import org.quietcampus.desktop.WorkspaceSnapshot;
+import org.quietcampus.desktop.WorkspaceWindow;
+import org.quietcampus.dingtalk.DwsBinding;
+import org.quietcampus.domain.ItemKey;
+import org.quietcampus.domain.SourceKey;
+import org.quietcampus.storage.PrivateWorkspace;
+import org.quietcampus.storage.SqliteActivityStore;
+import org.quietcampus.storage.SqliteReminderStore;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+/** Owns a single workspace. I/O and presentation are ordered here, transport runs separately. */
+final class PersonalHost implements WorkspaceHost {
+    interface Screen extends PersonalReminders.Sink {
+        void publish(WorkspaceSnapshot snapshot);
+    }
+
+    private final java.util.concurrent.ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().name("quietcampus-workspace").factory());
+    private final PrivateWorkspace db;
+    private final Clock clock;
+    private final PersonalTimeline timeline;
+    private final PersonalSync sync;
+    private final PersonalFocus focus;
+    private final PersonalReminders reminders;
+    private final Set<SourceKey> sources;
+    private final Set<SourceKey> paused = new HashSet<>();
+    private final Set<SourceKey> busy = new HashSet<>();
+    private Screen screen;
+    private Instant lastRefresh;
+    private Instant lastPlan;
+    private volatile boolean closing;
+    private CompletableFuture<Void> cleanup;
+
+    PersonalHost(PrivateWorkspace db, Path localState, Map<SourceKey, DwsBinding> bindings, Clock clock,
+                 PersonalSync sync, PersonalFocus.Monitor monitor) {
+        this.db = db;
+        this.clock = clock;
+        this.sync = sync;
+        sources = Set.copyOf(bindings.keySet());
+        timeline = new PersonalTimeline(db, bindings, clock);
+        reminders = new PersonalReminders(new SqliteReminderStore(localState, clock), clock, db.tasks());
+        focus = new PersonalFocus(clock, db, new SqliteActivityStore(localState), monitor);
+        focus.setCollect(timeline.settings().collectUsage());
+        for (var source : sources) {
+            boolean disabled = db.metadata(pauseKey(source)).map(value -> switch (value) {
+                case "1" -> true;
+                case "0" -> false;
+                default -> throw new IllegalStateException("Invalid pause state");
+            }).orElse(false);
+            if (disabled) paused.add(source);
+            sync.setEnabled(source, !disabled);
+        }
+    }
+
+    private static String pauseKey(SourceKey source) {
+        return "paused." + source.pluginId() + "." + source.scope();
+    }
+
+    WorkspaceWindow.Handle open() {
+        var handle = WorkspaceWindow.open(current(), clock, this);
+        handle.ready().thenRun(() -> attach(new Screen() {
+            public void publish(WorkspaceSnapshot value) { handle.publish(value); }
+            public void task(String id, UUID task) { handle.notifyUrgent(id, task); }
+            public void message(String id, ItemKey key) { handle.notifyUrgent(id, key); }
+        }));
+        return handle;
+    }
+
+    CompletionStage<WorkspaceSnapshot> attach(Screen target) {
+        return submit(() -> {
+            if (screen != null) throw new IllegalStateException("Already connected");
+            screen = target;
+            worker.scheduleWithFixedDelay(this::pulse, 1, 1, TimeUnit.SECONDS);
+            refresh();
+            return publish();
+        });
+    }
+
+    @Override public Set<WorkspaceCommand.Kind> capabilities() {
+        return EnumSet.allOf(WorkspaceCommand.Kind.class);
+    }
+
+    private synchronized CompletionStage<WorkspaceSnapshot> submit(Supplier<WorkspaceSnapshot> action) {
+        if (closing) return CompletableFuture.failedStage(new IllegalStateException("Workspace closed"));
+        return CompletableFuture.supplyAsync(action, worker).minimalCompletionStage();
+    }
+
+    private WorkspaceSnapshot current() {
+        return timeline.snapshot(paused, busy, focus.snapshot());
+    }
+
+    private WorkspaceSnapshot publish() {
+        var snapshot = current();
+        if (screen != null) {
+            screen.publish(snapshot);
+            reminders.reconcile(snapshot);
+            reminders.deliver(screen, snapshot.settings().remindersEnabled());
+            lastPlan = clock.instant();
+        }
+        return snapshot;
+    }
+
+    private void refresh() {
+        lastRefresh = clock.instant();
+        for (var source : sources) request(source);
+    }
+
+    private void request(SourceKey source) {
+        if (closing || paused.contains(source) || !busy.add(source)) return;
+        sync.request(source).whenComplete((result, failure) -> submit(() -> {
+            busy.remove(source);
+            if (failure != null) System.err.println("Workspace sync failed");
+            return publish();
+        }).exceptionally(problem -> {
+            if (!closing) System.err.println("Workspace update failed");
+            return null;
+        }));
+    }
+
+    private void pulse() {
+        if (closing) return;
+        try {
+            Instant now = clock.instant();
+            boolean changed = focus.tick();
+            if (lastRefresh == null || now.isBefore(lastRefresh) || !now.isBefore(lastRefresh.plusSeconds(120))) {
+                refresh();
+                changed = true;
+            }
+            if (changed || lastPlan == null || now.isBefore(lastPlan) || !now.isBefore(lastPlan.plusSeconds(30))) {
+                publish();
+            } else {
+                reminders.deliver(screen, timeline.settings().remindersEnabled());
+            }
+        } catch (RuntimeException failure) {
+            // A transient read or UI failure must not cancel future scheduler ticks.
+            System.err.println("Workspace update failed: " + failure.getClass().getSimpleName());
+        }
+    }
+
+    @Override public CompletionStage<WorkspaceSnapshot> execute(WorkspaceCommand command) {
+        return submit(() -> {
+            switch (command) {
+                case WorkspaceCommand.Refresh ignored -> refresh();
+                case WorkspaceCommand.Status status -> timeline.apply(status);
+                case WorkspaceCommand.Deadline deadline -> timeline.apply(deadline);
+                case WorkspaceCommand.Reminder reminder -> reminders.reply(reminder);
+                case WorkspaceCommand.Focus session -> focus.change(session.minutes());
+                case WorkspaceCommand.Settings settings -> {
+                    timeline.apply(settings);
+                    focus.setCollect(settings.settings().collectUsage());
+                    if (!settings.settings().remindersEnabled()) reminders.release();
+                }
+            }
+            return publish();
+        });
+    }
+
+    @Override public CompletionStage<WorkspaceSnapshot> setPaused(SourceKey source, boolean pause) {
+        return submit(() -> {
+            if (!sources.contains(source) || busy.contains(source)) throw new IllegalStateException("Unavailable source");
+            if (pause != paused.contains(source)) {
+                db.putMetadata(pauseKey(source), pause ? "1" : "0");
+                sync.setEnabled(source, !pause);
+                if (pause) paused.add(source);
+                else {
+                    paused.remove(source);
+                    request(source);
+                }
+            }
+            return publish();
+        });
+    }
+
+    @Override public void close() {
+        synchronized (this) {
+            if (!closing) {
+                closing = true;
+                cleanup = CompletableFuture.runAsync(() -> {
+                    try (db; focus; sync) {
+                        reminders.release();
+                    }
+                }, worker);
+                worker.shutdown();
+            }
+        }
+        cleanup.join();
+    }
+}
