@@ -40,7 +40,7 @@ function Assert-ReleaseJar([string]$Path, [bool]$Internal) {
 }
 
 $files = @(Get-ChildItem -LiteralPath $lib -File -Filter '*.jar' -Force)
-$internal = @('domain','plugin-api','core','storage-sqlite','desktop','demo','dingtalk')
+$internal = @('domain','plugin-api','core','storage-sqlite','desktop','demo','dingtalk','mooc','yuketang')
 $external = @{
     'json-simple' = 'com/github/cliftonlabs/json-simple/3.0.2/json-simple-3.0.2.jar'
     'sqlite-jdbc' = 'org/xerial/sqlite-jdbc/3.49.1.0/sqlite-jdbc-3.49.1.0.jar'
@@ -124,7 +124,7 @@ try {
 if (Get-ChildItem -LiteralPath $image -File -Recurse | Where-Object Name -Match '^(javac|jpackage|jdeps|jlink|jdb|jar|java|javaw)\.exe$|\.(java|ps1|log|db|pfx|qc|pem|key)$') {
     throw 'Unexpected payload in the application image.'
 }
-& "$PSScriptRoot/Test-ReleaseInventory.ps1" -Image $image -RequireModelDependencies
+& "$PSScriptRoot/Test-ReleaseInventory.ps1" -Image $image -RequireModelDependencies -RequireTeachingPlugins
 # Freeze exactly this clean tree before any launch. Installers never re-collect a used image.
 $zipPath = Join-Path $run "QuietCampus-$Version-windows-x64.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($image, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)

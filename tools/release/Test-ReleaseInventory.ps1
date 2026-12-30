@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Image, [switch]$RequireModelDependencies)
+param([Parameter(Mandatory)][string]$Image, [switch]$RequireModelDependencies, [switch]$RequireTeachingPlugins)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -58,7 +58,9 @@ $config = Get-Content -LiteralPath "$path/app/QuietCampus.cfg" -Encoding UTF8
 # Legacy images predate these dependencies. A partial or stripped current image must not pass as legacy.
 $hasModel = $RequireModelDependencies -or $notice -match 'Gson|Error Prone|error_prone_annotations' -or
     ($libs.Name -match '^(gson|error_prone_annotations)-') -or ($config -match '(gson|error_prone_annotations)-')
-if ($libs.Count -notin 13,15) { throw 'Unexpected class path.' }
+$hasTeaching = $RequireTeachingPlugins -or ($libs.Name -match '^(mooc|yuketang)-') -or
+    ($config -match '(mooc|yuketang)-\d')
+if ($libs.Count -notin 13,15,17) { throw 'Unexpected class path.' }
 foreach ($lib in $libs) {
     $archive = [IO.Compression.ZipFile]::OpenRead($lib.FullName)
     try {
@@ -66,6 +68,7 @@ foreach ($lib in $libs) {
             throw 'Unexpected bundled data in JAR.'
         }
         if ($lib.Name -eq 'quietcampus.jar') {
+            if ($archive.GetEntry('org/quietcampus/app/PracticeCourses.class')) { $hasTeaching = $true }
             $location = $archive.GetEntry('org/quietcampus/app/DwsLocation.class')
             if (!$location) { $location = $archive.GetEntry('org/quietcampus/app/PersonalCheck.class') }
             $reader = [IO.StreamReader]::new($location.Open(),[Text.Encoding]::ASCII)
@@ -92,8 +95,23 @@ foreach ($lib in $libs) {
         }
     } finally { $archive.Dispose() }
 }
-if ($hasModel) {
-    if ($libs.Count -ne 15) { throw 'Expected both model dependencies.' }
+$platformCount = 0
+if ($hasTeaching) {
+    $platformCount = 2
+    foreach ($id in 'mooc','yuketang') {
+        $matchesForId = @($libs | Where-Object Name -Match ('^' + $id + '-\d+\.\d+\.\d+(-SNAPSHOT)?\.jar$'))
+        if ($matchesForId.Count -ne 1) { throw "Missing or duplicate platform $id" }
+        $archive = [IO.Compression.ZipFile]::OpenRead($matchesForId[0].FullName)
+        try {
+            $type = if ($id -eq 'mooc') { 'Mooc' } else { 'Yuketang' }
+            foreach ($suffix in 'Plugin','Practice') {
+                if (!$archive.GetEntry("org/quietcampus/$id/$type$suffix.class")) { throw "Incomplete platform $id" }
+            }
+        } finally { $archive.Dispose() }
+    }
+}
+if ($hasModel -or $hasTeaching) {
+    if ($libs.Count -ne (15 + $platformCount)) { throw 'Unexpected model or platform dependencies.' }
     if ($RequireModelDependencies -and 'java.compiler' -notin $modules) { throw 'Missing annotation API runtime module.' }
     $pair = @{
         'gson-2.12.1.jar' = 'com/google/code/gson/gson/2.12.1'
@@ -116,7 +134,7 @@ if ($hasModel) {
     $actual = @($config | Where-Object { $_ -match '^\s*app\.classpath\s*=' })
     $expected = @($libs | Where-Object DirectoryName -EQ (Join-Path $path 'app') |
         ForEach-Object { 'app.classpath=$APPDIR\' + $_.Name })
-    if ($expected.Count -ne 12 -or $actual.Count -ne $expected.Count -or
+    if ($expected.Count -ne (12 + $platformCount) -or $actual.Count -ne $expected.Count -or
         (Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive)) {
         throw 'Launcher class path differs from packaged JARs.'
     }

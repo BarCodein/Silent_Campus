@@ -7,7 +7,7 @@
 1. 将源码 ZIP 完整解压到一个新的本地目录。不要在压缩包中直接编辑。
 2. 选择「打开」，指定解压目录下的根 `pom.xml`，按 Maven 工程加载。选择完整 JDK，实测环境为 Windows x64 和 JDK 25。Project SDK 和 Maven Runner 建议使用同一套 JDK。
 3. 让 Maven 解析依赖。离线机器需要事先准备匹配版本的 Maven 3.9.11 与依赖缓存。源码包不含可直接运行的 JDK 或依赖。有缓存时在 Maven 设置中选择对应的本地仓库并启用离线模式。
-4. 默认构建包括 domain、plugin-api、core、storage-sqlite、desktop、plugins/demo、plugins/dingtalk 和 app。原教学模块使用 `teaching`，两个独立插件使用 `mooc` 和 `yuketang`。可分别选择，也可用 `-Pteaching,mooc,yuketang` 一起构建。这些配置不会在桌面中启用真实课程。独立模块只有构建文件时只验证依赖和公共契约。
+4. 默认构建包括 domain、plugin-api、core、storage-sqlite、desktop、plugins/demo、plugins/dingtalk、plugins/mooc、plugins/yuketang 和 app。旧清单适配器只在 `-Pteaching` 下构建，不与新插件同时注册。MOOC 的断网浏览器测试需要已安装的 Chrome 和测试依赖 Playwright 1.55.0。运行便携版无需安装浏览器测试工具。
 
 ## 用命令行验收
 
