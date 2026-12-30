@@ -1,0 +1,129 @@
+package org.quietcampus.dingtalk;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.quietcampus.api.InputFailure;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** The only child process used in these tests is the same JDK running the synthetic fixture. */
+class DwsProcessTest {
+    private static final Duration LIMIT = Duration.ofSeconds(10);
+    @TempDir Path directory;
+
+    public static void main(String[] args) throws Exception {
+        Files.writeString(Path.of(args[1]), Long.toString(ProcessHandle.current().pid()));
+        switch (args[0]) {
+            case "split" -> {
+                byte[] response = "示例📘".getBytes(StandardCharsets.UTF_8);
+                System.out.write(response, 0, 1);
+                System.out.flush();
+                System.err.write(new byte[512 * 1024]);
+                System.err.flush();
+                System.out.write(response, 1, response.length - 1);
+                System.out.flush();
+            }
+            case "oversized" -> {
+                System.out.write(new byte[256 * 1024]);
+                System.out.flush();
+                Thread.sleep(30_000);
+            }
+            case "block" -> Thread.sleep(30_000);
+            case "no-eof" -> {
+                System.out.close();
+                Thread.sleep(30_000);
+            }
+            case "bad-encoding" -> {
+                System.out.write(0xe6);
+                System.out.flush();
+            }
+            case "error" -> {
+                System.err.print("private stderr");
+                System.exit(2);
+            }
+            default -> throw new IllegalArgumentException("Invalid synthetic scenario");
+        }
+    }
+
+    private ProcessBuilder child(String scenario) throws Exception {
+        var java = Path.of(System.getProperty("java.home"), "bin", "java.exe");
+        if (!Files.exists(java)) java = java.resolveSibling("java");
+        var classes = Path.of(getClass().getProtectionDomain().getCodeSource().getLocation().toURI());
+        return new ProcessBuilder(java.toString(), "-cp", classes.toString(), getClass().getName(),
+                scenario, directory.resolve("started").toString());
+    }
+
+    private void assertReaped() throws Exception {
+        long pid = Long.parseLong(Files.readString(directory.resolve("started")));
+        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    @Test
+    void drainsDiagnosticsAndDecodesUtf8AcrossFragments() throws Exception {
+        var reply = DwsProcess.capture(child("split"), LIMIT, 100);
+        assertEquals(0, reply.exitCode());
+        assertEquals("示例📘", reply.output());
+        assertReaped();
+    }
+
+    @Test
+    void oversizedInputIsReapedEvenIfWriterDoesNotExit() throws Exception {
+        var failure = assertThrows(InputFailure.class,
+                () -> DwsProcess.capture(child("oversized"), LIMIT, 100));
+        assertEquals(InputFailure.Reason.INVALID_DATA, failure.reason());
+        assertReaped();
+    }
+
+    @Test
+    void truncatedUtf8IsNotConvertedToReplacementCharacter() throws Exception {
+        var failure = assertThrows(InputFailure.class,
+                () -> DwsProcess.capture(child("bad-encoding"), LIMIT, 100));
+        assertEquals(InputFailure.Reason.INVALID_DATA, failure.reason());
+        assertReaped();
+    }
+
+    @Test
+    void exitStatusIsPreservedWithoutStderr() throws Exception {
+        var reply = DwsProcess.capture(child("error"), LIMIT, 100);
+        assertEquals(2, reply.exitCode());
+        assertEquals("", reply.output());
+        assertReaped();
+    }
+
+    @Test
+    void deadlineAlsoAppliesAfterStdoutCloses() throws Exception {
+        var failure = assertThrows(InputFailure.class,
+                () -> DwsProcess.capture(child("no-eof"), Duration.ofSeconds(2), 100));
+        assertEquals(InputFailure.Reason.UNAVAILABLE, failure.reason());
+        assertReaped();
+    }
+
+    @Test
+    void cancellationDuringReadReapsChild() throws Exception {
+        var error = new AtomicReference<Throwable>();
+        ProcessBuilder child = child("block");
+        var worker = Thread.ofVirtual().start(() -> {
+            try {
+                DwsProcess.capture(child, LIMIT, 100);
+            } catch (Throwable failure) {
+                error.set(failure);
+            }
+        });
+        var marker = directory.resolve("started");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7);
+        while ((!Files.exists(marker) || Files.size(marker) == 0) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        worker.interrupt();
+        assertTrue(worker.join(Duration.ofSeconds(5)));
+        assertInstanceOf(InterruptedException.class, error.get());
+        assertReaped();
+    }
+}

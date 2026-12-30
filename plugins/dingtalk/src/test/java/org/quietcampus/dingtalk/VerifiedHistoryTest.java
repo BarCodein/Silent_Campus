@@ -1,0 +1,81 @@
+package org.quietcampus.dingtalk;
+
+import org.junit.jupiter.api.Test;
+import org.quietcampus.api.InputFailure;
+import org.quietcampus.domain.SourceKey;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class VerifiedHistoryTest {
+    private final DwsBinding group = new DwsBinding("org", "user", DwsBinding.Kind.GROUP, "cid", "cid");
+    private final SourceKey source = new SourceKey("dingtalk", "campus", "sample");
+    private final HistoryReader.Query query = new HistoryReader.Query(source, Instant.parse("2026-11-15T00:00:00Z"),
+            Instant.parse("2026-11-16T00:00:00Z"), Optional.empty());
+
+    private String page() {
+        var sent = LocalDateTime.ofInstant(query.fromInclusive().plusSeconds(1200), ZoneId.systemDefault());
+        return """
+                {"complete":true,"hasMore":false,"count":1,"paginationKnown":true,
+                "queryRange":{"order":"desc","startTime":"2026-11-15T00:00:00Z","endTime":"2026-11-16T00:00:00Z"},
+                "messages":[{"messageId":"one","conversationId":"cid","messageType":"interactiveCard",
+                "text":"课堂签到","createTime":"%s"}]}
+                """.formatted(sent.format(java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss",
+                java.util.Locale.ROOT)));
+    }
+
+    private HistoryReader.Batch decode(String json) throws InputFailure {
+        return DwsHistoryDecoder.decodeVerified(new DwsHistoryReader.Reply(0, json), group, query, 1);
+    }
+
+    @Test
+    void verifiesPositiveProfileAndRejectsWrongUserOrganizationOrLogin() throws Exception {
+        String status = """
+                {"success":true,"authenticated":true,"corp_id":"org","user_id":"user"}
+                """;
+        DwsHistoryDecoder.verifyProfile(new DwsHistoryReader.Reply(0, status), group);
+        for (String bad : List.of(status.replace("org", "other"), status.replace("user", "other"),
+                status.replace("true", "false"), "{}", status.replace("org", "org\",\"corp_id\":\"org"))) {
+            assertThrows(InputFailure.class, () ->
+                    DwsHistoryDecoder.verifyProfile(new DwsHistoryReader.Reply(0, bad), group));
+        }
+        var loggedOut = status.replace("\"authenticated\":true", "\"authenticated\":false");
+        assertEquals(InputFailure.Reason.LOGIN_REQUIRED, assertThrows(InputFailure.class, () ->
+                DwsHistoryDecoder.verifyProfile(new DwsHistoryReader.Reply(0, loggedOut), group)).reason());
+    }
+
+    @Test
+    void localWallTimeAndInteractiveCardAreVisibleOnlyThroughVerifiedReads() throws Exception {
+        var first = decode(page()).messages().getFirst();
+        assertEquals(query.fromInclusive().plusSeconds(1200), first.createdAt());
+        assertEquals(HistoryReader.Type.INTERACTIVE_CARD, first.type());
+        assertThrows(InputFailure.class, () ->
+                DwsHistoryDecoder.decode(new DwsHistoryReader.Reply(0, page()), group, source));
+    }
+
+    @Test
+    void rejectsWrongConversationContradictoryScopeAndBadCoverage() {
+        String page = page();
+        for (String bad : List.of(page.replace("cid", "other"), page.replace("2026-11-16T", "2026-11-17T"),
+                page.replace("desc", "asc"), page.replace("\"count\":1", "\"count\":0"),
+                page.replace("\"paginationKnown\":true", "\"paginationKnown\":false"),
+                page.replace("\"count\":1", "\"corpId\":\"other\",\"count\":1"),
+                page.replace("\"createTime\":\"", "\"createTime\":\"bad"))) {
+            assertThrows(InputFailure.class, () -> decode(bad));
+        }
+    }
+
+    @Test
+    void emptyRequiresBoundProfileAndWindowAndDeclaredCoverage() throws Exception {
+        String empty = page().split("\"messages\"")[0].replace("\"count\":1", "\"count\":0") + "\"messages\":[]}";
+        assertTrue(decode(empty).messages().isEmpty());
+        assertThrows(InputFailure.class, () -> decode(empty.replace("queryRange", "missing")));
+        assertThrows(InputFailure.class, () -> DwsHistoryDecoder.decode(
+                new DwsHistoryReader.Reply(0, empty), group, source));
+    }
+}
