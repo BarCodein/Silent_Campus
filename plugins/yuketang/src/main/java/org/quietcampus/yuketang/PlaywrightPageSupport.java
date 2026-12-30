@@ -380,6 +380,14 @@ final class PlaywrightPageSupport {
      */
     static Locator associatedClassroomPanel(Page page) {
         try {
+            Locator explicit = page.locator("#pane-log")
+                    .filter(new Locator.FilterOptions().setVisible(true));
+            if (explicit.count() > 1) {
+                return null;
+            }
+            if (explicit.count() == 1) {
+                return explicit.first();
+            }
             Locator named = uniqueVisible(page.getByRole(AriaRole.TABPANEL,
                     new Page.GetByRoleOptions().setName("课堂").setExact(true)));
             if (named != null) {
@@ -504,6 +512,12 @@ final class PlaywrightPageSupport {
 
     private static Locator directoryTab(Page page) {
         try {
+            Locator stable = page.locator("#tab-student[role='tab']")
+                    .filter(new Locator.FilterOptions().setVisible(true));
+            if (stable.count() == 1 && safeInnerText(stable.first())
+                    .replaceAll("\\s+", " ").strip().matches("我听的课\\s*\\d*")) {
+                return stable.first();
+            }
             return uniqueVisible(page.getByRole(AriaRole.TAB,
                     new Page.GetByRoleOptions().setName("我听的课").setExact(true)));
         } catch (RuntimeException failure) {

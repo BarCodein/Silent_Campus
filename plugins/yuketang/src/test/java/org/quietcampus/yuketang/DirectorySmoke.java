@@ -27,7 +27,11 @@ public final class DirectorySmoke {
     private static final List<String> COUNT_ORDER = List.of("BLOCK_DOCUMENT", "BLOCK_METHOD", "BLOCK_POST",
             "BLOCK_RESOURCE", "BLOCK_SCRIPT", "BLOCK_STYLE", "BLOCK_DATA", "BLOCK_DATA_SAME_SITE",
             "BLOCK_DATA_OTHER_SOURCE", "BLOCK_DATA_GET", "BLOCK_DATA_POST", "BLOCK_DATA_OTHER_METHOD",
-            "BLOCK_OTHER", "BLOCK_SOCKET", "LOAD_FAILED", "LOGIN_VISIBLE", "LOGIN_TRANSIENT",
+            "BLOCK_OTHER", "BLOCK_SOCKET", "IDENTITY_REQUEST_SEEN", "IDENTITY_REQUEST_BLOCKED",
+            "IDENTITY_REQUEST_LOAD_FAILED", "IDENTITY_REQUEST_RESPONSE_OK", "COURSE_REQUEST_SEEN",
+            "COURSE_REQUEST_BLOCKED", "COURSE_REQUEST_LOAD_FAILED", "COURSE_REQUEST_RESPONSE_OK",
+            "OTHER_REQUEST_SEEN", "OTHER_REQUEST_BLOCKED", "OTHER_REQUEST_LOAD_FAILED",
+            "OTHER_REQUEST_RESPONSE_OK", "LOAD_FAILED", "LOGIN_VISIBLE", "LOGIN_TRANSIENT",
             "LOGIN_PERSISTENT", "LOGIN_CONFLICT", "LOGIN_DATA_BLOCKED", "SHELL_VISIBLE",
             "LIST_VISIBLE", "EMPTY_VISIBLE",
             "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");
@@ -148,6 +152,9 @@ public final class DirectorySmoke {
                     + " login=" + loginOutcome(totals)
                     + " blockedData=" + blockedDataSource(totals)
                     + " blockedMethods=" + blockedDataMethods(totals)
+                    + " identity=" + endpointOutcome(totals, "IDENTITY_REQUEST")
+                    + " courses=" + endpointOutcome(totals, "COURSE_REQUEST")
+                    + " other=" + endpointOutcome(totals, "OTHER_REQUEST")
                     + " elapsedMs=" + Math.max(0L, (System.nanoTime() - started) / 1_000_000L));
         }
         StringBuilder line = new StringBuilder("YUKETANG_DIAGNOSTICS");
@@ -221,5 +228,13 @@ public final class DirectorySmoke {
         }
         if (categories > 1) return "MIXED";
         return only;
+    }
+
+    static String endpointOutcome(Map<String, Integer> totals, String prefix) {
+        if (totals.getOrDefault(prefix + "_SEEN", 0) == 0) return "NOT_SEEN";
+        if (totals.getOrDefault(prefix + "_BLOCKED", 0) > 0) return "BLOCKED";
+        if (totals.getOrDefault(prefix + "_LOAD_FAILED", 0) > 0) return "LOAD_FAILED";
+        if (totals.getOrDefault(prefix + "_RESPONSE_OK", 0) > 0) return "RESPONSE_OK";
+        return "PENDING";
     }
 }

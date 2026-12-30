@@ -43,7 +43,7 @@ final class YuketangPlaywrightPage {
             "[data-task-id]", "[class*='exam-item']", "[class*='assignment-item']", "[class*='homework-item']"
     };
     private static final String[] PANEL_SELECTORS = {
-            "[data-classroom-panel]", "[data-log-panel]", "[class*='classroom-panel']",
+            "#pane-log", "[data-classroom-panel]", "[data-log-panel]", "[class*='classroom-panel']",
             "[class*='classroomPanel']", "[class*='log-panel']", "[class*='logPanel']",
             "[role='tabpanel']"
     };
@@ -76,21 +76,56 @@ final class YuketangPlaywrightPage {
             return new YuketangDirectoryView(YuketangPageState.LOGIN_REQUIRED, "", "", List.of());
         }
         PlaywrightPageSupport.shellVisible(page, diagnostics);
+        boolean ready = awaitDirectoryReady(timeoutMillis, true);
+        if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+            return new YuketangDirectoryView(YuketangPageState.LOGIN_REQUIRED, "", "", List.of());
+        }
         diagnostics.enter(YuketangDiagnostics.Stage.IDENTITY);
         String account = accountLabel();
         String deployment = deploymentLabel();
         if (account.isBlank() || deployment.isBlank()) {
             return new YuketangDirectoryView(YuketangPageState.INVALID, account, deployment, List.of());
         }
-        if (!awaitDirectoryReady(timeoutMillis)) {
+        if (!ready || !PlaywrightPageSupport.directoryTabSelected(page)) {
             return new YuketangDirectoryView(YuketangPageState.UNAVAILABLE, account, deployment, List.of());
         }
+        return directoryContent(courseHint, account, deployment);
+    }
+
+    /**
+     * Uses the identity parsed from the official userinfo/course-list responses, while
+     * keeping the existing DOM card extraction and its uniqueness checks.
+     */
+    YuketangDirectoryView directoryViewWithIdentity(String courseHint, double timeoutMillis,
+                                                    String officialAccount, String officialDeployment)
+            throws InputFailure {
         if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
             return new YuketangDirectoryView(YuketangPageState.LOGIN_REQUIRED, "", "", List.of());
         }
-        if (!PlaywrightPageSupport.directoryTabSelected(page)) {
+        PlaywrightPageSupport.shellVisible(page, diagnostics);
+        boolean ready = awaitDirectoryReady(timeoutMillis, false);
+        if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+            return new YuketangDirectoryView(YuketangPageState.LOGIN_REQUIRED, "", "", List.of());
+        }
+        String account = officialAccount == null ? "" : officialAccount;
+        String deployment = officialDeployment == null ? "" : officialDeployment;
+        if (account.isBlank() || deployment.isBlank()) {
+            return new YuketangDirectoryView(YuketangPageState.INVALID, account, deployment, List.of());
+        }
+        String visibleAccount = accountLabel();
+        String visibleDeployment = deploymentLabel();
+        if ((!visibleAccount.isBlank() && !visibleAccount.equals(account))
+                || (!visibleDeployment.isBlank() && !visibleDeployment.equals(deployment))) {
+            return new YuketangDirectoryView(YuketangPageState.INVALID, account, deployment, List.of());
+        }
+        if (!ready || !PlaywrightPageSupport.directoryTabSelected(page)) {
             return new YuketangDirectoryView(YuketangPageState.UNAVAILABLE, account, deployment, List.of());
         }
+        return directoryContent(courseHint, account, deployment);
+    }
+
+    private YuketangDirectoryView directoryContent(String courseHint, String account, String deployment)
+            throws InputFailure {
         Locator panel = PlaywrightPageSupport.directoryPanel(page);
         if (panel == null) {
             return new YuketangDirectoryView(YuketangPageState.UNAVAILABLE, account, deployment, List.of());
@@ -144,9 +179,14 @@ final class YuketangPlaywrightPage {
     }
 
     boolean awaitDirectoryReady(double timeoutMillis) {
+        return awaitDirectoryReady(timeoutMillis, true);
+    }
+
+    private boolean awaitDirectoryReady(double timeoutMillis, boolean requireVisibleIdentity) {
         try {
             page.waitForCondition(() -> Thread.currentThread().isInterrupted()
-                            || PlaywrightPageSupport.loginPromptVisible(page) || directoryReady(),
+                            || PlaywrightPageSupport.loginPromptVisible(page)
+                            || directoryReady(requireVisibleIdentity),
                     new Page.WaitForConditionOptions().setTimeout(Math.max(1.0, timeoutMillis)));
             return true;
         } catch (TimeoutError failure) {
@@ -155,8 +195,12 @@ final class YuketangPlaywrightPage {
         }
     }
 
-    private boolean directoryReady() {
+    private boolean directoryReady(boolean requireVisibleIdentity) {
         if (!PlaywrightPageSupport.directoryTabSelected(page)) {
+            return false;
+        }
+        if (requireVisibleIdentity
+                && (accountLabel().isBlank() || deploymentLabel().isBlank())) {
             return false;
         }
         Locator panel = PlaywrightPageSupport.directoryPanel(page);

@@ -409,6 +409,79 @@ class YuketangConnectorTest {
     }
 
     @Test
+    void logFailureAfterSuccessKeepsCommittedCursorAndEarlierEvidence() throws Exception {
+        ConnectorTestSupport.ScriptedFactory factory = ConnectorTestSupport.factory()
+                .header(ConnectorTestSupport.header())
+                .batches(ConnectorTestSupport.batch(ConnectorTestSupport.rows("lesson", 1, 20), false),
+                        ConnectorTestSupport.batch(ConnectorTestSupport.rows("lesson", 21, 31), true));
+        CourseConnector.Binding binding = ConnectorTestSupport.binding(Set.of(CourseConnector.Access.LOGS));
+        List<RawItem> first;
+        Optional<String> committed;
+        try (YuketangLiveSession session = open(connector(factory), binding)) {
+            PullInput.Page page = session.pull(SOURCE, Optional.empty());
+            first = page.items();
+            committed = page.nextCursor();
+            assertEquals(31, first.size());
+            assertTrue(committed.isPresent());
+
+            // The next read stops after a partial batch and must not replace the committed page.
+            factory.batches(ConnectorTestSupport.batch(ConnectorTestSupport.rows("lesson", 1, 20), false));
+            InputFailure failure = assertThrows(InputFailure.class,
+                    () -> session.pull(SOURCE, committed));
+            assertEquals(InputFailure.Reason.UNAVAILABLE, failure.reason());
+            assertTrue(session.evidence().stream().anyMatch(item ->
+                    item.kind() == Evidence.Kind.CONNECTOR_CLASSROOM_LOG
+                            && item.outcome() == Evidence.Outcome.FAILED));
+            assertTrue(session.evidence().stream().anyMatch(item ->
+                    item.kind() == Evidence.Kind.CONNECTOR_CLASSROOM_LOG
+                            && item.outcome() == Evidence.Outcome.OK && item.count() == 31));
+
+            factory.batches(ConnectorTestSupport.batch(ConnectorTestSupport.rows("lesson", 1, 20), false),
+                    ConnectorTestSupport.batch(ConnectorTestSupport.rows("lesson", 21, 31), true));
+            PullInput.Page retry = session.pull(SOURCE, committed);
+            assertEquals(first, retry.items());
+            assertEquals(committed, retry.nextCursor());
+        }
+        try (YuketangLiveSession reopened = open(connector(factory), binding)) {
+            PullInput.Page replay = reopened.pull(SOURCE, committed);
+            assertEquals(first, replay.items());
+            assertEquals(committed, replay.nextCursor());
+            assertEquals(31, replay.items().stream().map(RawItem::key).distinct().count());
+        }
+    }
+
+    @Test
+    void overlappingBatchConflictRejectsWholePullWithoutPartialCommit() throws Exception {
+        ConnectorTestSupport.ScriptedFactory factory = ConnectorTestSupport.factory()
+                .header(ConnectorTestSupport.header())
+                .batches(ConnectorTestSupport.batch(List.of(
+                                ConnectorTestSupport.row("lesson-1", 1L, "课堂 1", "课堂日志")), false),
+                        ConnectorTestSupport.batch(List.of(
+                                ConnectorTestSupport.row("lesson-1", 2L, "课堂 1", "课堂日志")), true));
+        CourseConnector.Binding binding = ConnectorTestSupport.binding(Set.of(CourseConnector.Access.LOGS));
+        try (YuketangLiveSession session = open(connector(factory), binding)) {
+            InputFailure failure = assertThrows(InputFailure.class,
+                    () -> session.pull(SOURCE, Optional.empty()));
+            assertEquals(InputFailure.Reason.INVALID_DATA, failure.reason());
+            assertTrue(session.evidence().stream().anyMatch(item ->
+                    item.kind() == Evidence.Kind.CONNECTOR_CLASSROOM_LOG
+                            && item.outcome() == Evidence.Outcome.REJECTED));
+            assertTrue(session.evidence().stream().noneMatch(item ->
+                    item.kind() == Evidence.Kind.CONNECTOR_CLASSROOM_LOG
+                            && item.outcome() == Evidence.Outcome.OK));
+
+            factory.batches(ConnectorTestSupport.batch(List.of(
+                            ConnectorTestSupport.row("lesson-1", 1L, "课堂 1", "课堂日志")), false),
+                    ConnectorTestSupport.batch(List.of(
+                            ConnectorTestSupport.row("lesson-1", 1L, "课堂 1", "课堂日志")), true));
+            PullInput.Page page = session.pull(SOURCE, Optional.empty());
+            assertEquals(1, page.items().size());
+            assertTrue(page.nextCursor().isPresent());
+            assertFalse(page.hasMore());
+        }
+    }
+
+    @Test
     void liveKeysDistinguishDeploymentAccountCourseGroupAndLesson() {
         String base = YuketangLiveKeys.lessonLocalId("d1", "a", "course", "group", "lesson");
         assertEquals(base, YuketangLiveKeys.lessonLocalId("d1", "a", "course", "group", "lesson"));
@@ -797,6 +870,149 @@ class YuketangConnectorTest {
         assertFalse(YuketangNavigationPolicy.allowedClick("上课", COURSE));
         assertFalse(YuketangNavigationPolicy.allowedClick("直播", COURSE));
         assertFalse(YuketangNavigationPolicy.allowedClick("签到", COURSE));
+
+        assertTrue(YuketangNavigationPolicy.exactReadOnlyRequest(
+                YuketangNavigationPolicy.BINDING_PROBE, "GET", "xhr", false, false));
+        assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                YuketangNavigationPolicy.BINDING_PROBE, "POST", "xhr", false, false));
+        assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                YuketangNavigationPolicy.BINDING_PROBE, "GET", "fetch", false, false));
+        assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                YuketangNavigationPolicy.BINDING_PROBE + "1", "GET", "xhr", false, false));
+        assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                YuketangNavigationPolicy.BINDING_PROBE, "GET", "xhr", false, true));
+        assertTrue(YuketangNavigationPolicy.exactReadOnlyRequest(
+                YuketangNavigationPolicy.STUDENT_WEB, "GET", "document", true, false));
+        assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                YuketangNavigationPolicy.STUDENT_WEB, "GET", "document", false, false));
+        assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                YuketangNavigationPolicy.STUDENT_WEB, "GET", "document", true, true));
+        assertTrue(YuketangNavigationPolicy.allowedPageUrl(YuketangNavigationPolicy.STUDENT_WEB));
+        assertFalse(YuketangNavigationPolicy.allowedPageUrl(
+                YuketangNavigationPolicy.STUDENT_WEB + "?x=1"));
+        assertFalse(YuketangNavigationPolicy.allowedPageUrl(
+                YuketangNavigationPolicy.STUDENT_WEB + "/"));
+        assertFalse(YuketangNavigationPolicy.allowedPageUrl(
+                YuketangNavigationPolicy.STUDENT_WEB + "#x"));
+        for (String script : java.util.List.of(
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/manifest.535be0da.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/vendors.22e487ed.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/pc.6007c53f.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/lang-zh_CN-js.dd90445e.js")) {
+            assertTrue(YuketangNavigationPolicy.exactReadOnlyRequest(
+                    script, "GET", "script", false, false));
+            assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                    script + "?x=1", "GET", "script", false, false));
+            assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                    script, "GET", "fetch", false, false));
+            assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                    script, "GET", "script", false, true));
+        }
+        assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.401/js/pc.6007c53f.js",
+                "GET", "script", false, false));
+        assertFalse(YuketangNavigationPolicy.exactReadOnlyRequest(
+                "https://www.yuketang.cn/api/web/checkin/other?user_id=", "GET", "xhr", false, false));
+        assertTrue(YuketangNavigationPolicy.studentPageLocation(
+                "https://www.yuketang.cn/v2/web/index"));
+        assertTrue(YuketangNavigationPolicy.allowedPageUrl(
+                "https://www.yuketang.cn/v2/web/index"));
+        assertFalse(YuketangNavigationPolicy.studentPageLocation(
+                "https://www.yuketang.cn/v2/web/index?x=1"));
+        assertFalse(YuketangNavigationPolicy.studentPageLocation(
+                "https://www.yuketang.cn/v2/web/index#x"));
+        assertFalse(YuketangNavigationPolicy.allowedPageUrl(
+                "https://www.yuketang.cn/v2/web/index?x=1"));
+        assertFalse(YuketangNavigationPolicy.allowedPageUrl(
+                "https://www.yuketang.cn/v2/web/index/lesson"));
+        assertFalse(YuketangNavigationPolicy.allowedRequest(
+                "https://www.yuketang.cn/v2/web/index", "GET", true));
+        assertFalse(YuketangNavigationPolicy.studentPageLocation(
+                "https://www.yuketang.cn/v2/web/index/"));
+        assertFalse(YuketangNavigationPolicy.studentPageLocation(
+                "https://www.yuketang.cn/v2/web/studentLog/123"));
+        assertFalse(YuketangNavigationPolicy.studentPageLocation(
+                "https://www.yuketang.cn/v2/web/other"));
+        YuketangOfficialDirectory.Course target = new YuketangOfficialDirectory.Course(
+                "123", "课", "班", "19", "3", "");
+        String logPageBase = "https://www.yuketang.cn/v2/web/studentLog/123"
+                + "?university_id=19&platform_id=3&classroom_id=123&content_url=";
+        assertTrue(YuketangNavigationPolicy.logPageLocation(logPageBase, target));
+        assertTrue(YuketangNavigationPolicy.logPageLocation(logPageBase + "&agent_id=7",
+                new YuketangOfficialDirectory.Course("123", "课", "班", "19", "3", "7")));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(logPageBase + "&agent_id=7", target));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(
+                logPageBase.replace("classroom_id=123", "classroom_id=124"), target));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(
+                logPageBase.replace("university_id=19", "university_id=20"), target));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(
+                logPageBase.replace("platform_id=3", "platform_id=4"), target));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(
+                logPageBase.replace("content_url=", "content_url=x"), target));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(
+                "https://www.yuketang.cn/v2/web/studentLog/123"
+                        + "?university_id=19&platform_id=3&classroom_id=123", target));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(logPageBase + "&x=1", target));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(
+                logPageBase.replace("/studentLog/123", "/studentLog/124"), target));
+        assertFalse(YuketangNavigationPolicy.logPageLocation(
+                "https://www.yuketang.cn/v2/web/studentLog/123", target));
+        String classroom = "https://www.yuketang.cn/v2/api/web/classrooms/123?role=5";
+        assertTrue(YuketangNavigationPolicy.logClassroomSummary(classroom, "123"));
+        assertFalse(YuketangNavigationPolicy.logClassroomSummary(
+                "https://www.yuketang.cn/v2/api/web/classrooms/123?role=4", "123"));
+        assertFalse(YuketangNavigationPolicy.logClassroomSummary(
+                "https://www.yuketang.cn/v2/api/web/classrooms/123?role=5&x=1", "123"));
+        assertFalse(YuketangNavigationPolicy.logClassroomSummary(
+                "https://www.yuketang.cn/v2/api/web/classrooms/123", "123"));
+        String logs = "https://www.yuketang.cn/v2/api/web/logs/learn/123";
+        assertTrue(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?actype=-1&page=0&offset=20&sort=-1", "123"));
+        assertTrue(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?sort=-1&offset=20&page=3&actype=14", "123"));
+        assertFalse(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?actype=100&page=0&offset=20&sort=-1", "123"));
+        assertFalse(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?actype=14&page=-1&offset=20&sort=-1", "123"));
+        assertFalse(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?actype=14&page=0&offset=10&sort=-1", "123"));
+        assertFalse(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?actype=14&page=0&offset=20&sort=1", "123"));
+        assertFalse(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?actype=14&page=0&offset=20&sort=-1&x=1", "123"));
+        assertFalse(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?actype=14&page=0&offset=20", "123"));
+        assertFalse(YuketangNavigationPolicy.logLearnRequest(
+                logs + "?actype=14&page=0&offset=20&sort=-1", "124"));
+        assertEquals(-1, YuketangNavigationPolicy.logLearnActype(
+                logs + "?actype=-1&page=0&offset=20&sort=-1", "123"));
+        assertEquals(14, YuketangNavigationPolicy.logLearnActype(
+                logs + "?actype=14&page=2&offset=20&sort=-1", "123"));
+        assertEquals(2, YuketangNavigationPolicy.logLearnPage(
+                logs + "?actype=14&page=2&offset=20&sort=-1", "123"));
+        assertEquals(-1, YuketangNavigationPolicy.logLearnPage(
+                logs + "?actype=100&page=2&offset=20&sort=-1", "123"));
+        String staticBase = "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/";
+        assertTrue(YuketangNavigationPolicy.logResource(
+                staticBase + "js/923.b8caa175.js", "GET", "script", false, false));
+        assertTrue(YuketangNavigationPolicy.homeStyle(
+                staticBase + "css/pc.a6f15c93.css", "GET", "stylesheet", false, false));
+        assertTrue(YuketangNavigationPolicy.homeStyle(
+                staticBase + "css/vendors.263866e2.css", "GET", "stylesheet", false, false));
+        assertFalse(YuketangNavigationPolicy.logResource(
+                staticBase + "css/pc.a6f15c93.css", "GET", "stylesheet", false, false));
+        assertTrue(YuketangNavigationPolicy.logResource(
+                staticBase + "css/44304.e2cbc65a.css", "GET", "stylesheet", false, false));
+        assertFalse(YuketangNavigationPolicy.logResource(
+                staticBase + "css/pc.a6f15c93.css", "GET", "script", false, false));
+        assertFalse(YuketangNavigationPolicy.logResource(
+                staticBase + "js/923.b8caa175.js?x=1", "GET", "script", false, false));
+        assertFalse(YuketangNavigationPolicy.logResource(
+                staticBase + "js/923.b8caa175.js", "POST", "script", false, false));
+        assertFalse(YuketangNavigationPolicy.logResource(
+                staticBase + "js/923.b8caa175.js", "GET", "script", true, false));
+        assertFalse(YuketangNavigationPolicy.logResource(
+                staticBase + "css/other.css", "GET", "stylesheet", false, false));
     }
 
     @Test
@@ -1007,6 +1223,10 @@ class YuketangConnectorTest {
                 "BLOCK_POST", "BLOCK_SCRIPT", "BLOCK_STYLE", "BLOCK_DATA", "BLOCK_DATA_SAME_SITE",
                 "BLOCK_DATA_OTHER_SOURCE", "BLOCK_DATA_GET", "BLOCK_DATA_POST", "BLOCK_DATA_OTHER_METHOD",
                 "BLOCK_OTHER", "BLOCK_SOCKET", "LOAD_FAILED", "LOGIN_VISIBLE", "LOGIN_TRANSIENT",
+                "IDENTITY_REQUEST_SEEN", "IDENTITY_REQUEST_BLOCKED", "IDENTITY_REQUEST_LOAD_FAILED",
+                "IDENTITY_REQUEST_RESPONSE_OK", "COURSE_REQUEST_SEEN", "COURSE_REQUEST_BLOCKED",
+                "COURSE_REQUEST_LOAD_FAILED", "COURSE_REQUEST_RESPONSE_OK", "OTHER_REQUEST_SEEN",
+                "OTHER_REQUEST_BLOCKED", "OTHER_REQUEST_LOAD_FAILED", "OTHER_REQUEST_RESPONSE_OK",
                 "LOGIN_PERSISTENT", "LOGIN_CONFLICT", "LOGIN_DATA_BLOCKED",
                 "SHELL_VISIBLE", "LIST_VISIBLE", "EMPTY_VISIBLE",
                 "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");

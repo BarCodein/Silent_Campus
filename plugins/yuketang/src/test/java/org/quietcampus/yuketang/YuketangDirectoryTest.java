@@ -35,6 +35,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * synthetic pages. Every request is aborted by the test route; no real platform is visited.
  */
 class YuketangDirectoryTest {
+    private static final String IDENTITY_ENDPOINT =
+            "https://www.yuketang.cn/api/v3/user/basic-info";
+    private static final String STUDENT_COURSE_ENDPOINT =
+            "https://www.yuketang.cn/v2/api/web/courses/list?identity=2";
+    private static final String TEACHER_COURSE_ENDPOINT =
+            "https://www.yuketang.cn/v2/api/web/courses/list?identity=1";
     private static Playwright playwright;
     private static Browser browser;
 
@@ -59,7 +65,8 @@ class YuketangDirectoryTest {
                 .setChannel("chrome")
                 .setHeadless(true)
                 .setArgs(List.of("--disable-background-networking", "--disable-extensions",
-                        "--disable-sync", "--disable-notifications")));
+                        "--disable-sync", "--disable-notifications",
+                        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1")));
     }
 
     @AfterAll
@@ -147,7 +154,7 @@ class YuketangDirectoryTest {
                     Map<String, Integer> diagnostics = new LinkedHashMap<>();
                     YuketangPlaywrightPage view = new YuketangPlaywrightPage(page,
                             new YuketangDiagnostics((key, value) -> diagnostics.merge(key, value, Integer::sum)));
-                    assertEquals(YuketangPageState.INVALID, view.directoryView("光学").state());
+                    assertEquals(YuketangPageState.INVALID, view.directoryView("光学", 100.0).state());
                     assertEquals(1, diagnostics.getOrDefault("SHELL_VISIBLE", 0));
                     assertEquals(0, diagnostics.getOrDefault("LIST_VISIBLE", 0));
                 });
@@ -155,7 +162,7 @@ class YuketangDirectoryTest {
                         + "<div data-deployment>示例大学</div></body></html>",
                 (page, blocked) -> {
                     YuketangPlaywrightPage view = new YuketangPlaywrightPage(page, YuketangDiagnostics.noop());
-                    assertEquals(YuketangPageState.INVALID, view.directoryView("光学").state());
+                    assertEquals(YuketangPageState.INVALID, view.directoryView("光学", 100.0).state());
                 });
         withPage(directoryPage("<div class='empty-state'>暂无课程</div>"), (page, blocked) -> {
             Map<String, Integer> diagnostics = new LinkedHashMap<>();
@@ -610,6 +617,10 @@ class YuketangDirectoryTest {
                 "BLOCK_RESOURCE", "BLOCK_SCRIPT", "BLOCK_STYLE", "BLOCK_DATA", "BLOCK_DATA_SAME_SITE",
                 "BLOCK_DATA_OTHER_SOURCE", "BLOCK_DATA_GET", "BLOCK_DATA_POST", "BLOCK_DATA_OTHER_METHOD",
                 "BLOCK_OTHER", "BLOCK_SOCKET", "LOAD_FAILED", "LOGIN_VISIBLE", "LOGIN_TRANSIENT",
+                "IDENTITY_REQUEST_SEEN", "IDENTITY_REQUEST_BLOCKED", "IDENTITY_REQUEST_LOAD_FAILED",
+                "IDENTITY_REQUEST_RESPONSE_OK", "COURSE_REQUEST_SEEN", "COURSE_REQUEST_BLOCKED",
+                "COURSE_REQUEST_LOAD_FAILED", "COURSE_REQUEST_RESPONSE_OK", "OTHER_REQUEST_SEEN",
+                "OTHER_REQUEST_BLOCKED", "OTHER_REQUEST_LOAD_FAILED", "OTHER_REQUEST_RESPONSE_OK",
                 "LOGIN_PERSISTENT", "LOGIN_CONFLICT", "LOGIN_DATA_BLOCKED", "SHELL_VISIBLE", "LIST_VISIBLE",
                 "EMPTY_VISIBLE", "MATCH_COUNT", "ROW_COUNT", "TIMEOUT")) {
             assertTrue(DirectorySmoke.isDiagnosticKey(key));
@@ -642,6 +653,15 @@ class YuketangDirectoryTest {
         assertEquals("MIXED", DirectorySmoke.blockedDataMethods(Map.of(
                 "BLOCK_DATA_GET", 1, "BLOCK_DATA_POST", 1)));
         assertEquals("NONE", DirectorySmoke.blockedDataMethods(Map.of()));
+        assertEquals("NOT_SEEN", DirectorySmoke.endpointOutcome(Map.of(), "IDENTITY_REQUEST"));
+        assertEquals("BLOCKED", DirectorySmoke.endpointOutcome(Map.of(
+                "IDENTITY_REQUEST_SEEN", 1, "IDENTITY_REQUEST_BLOCKED", 1), "IDENTITY_REQUEST"));
+        assertEquals("LOAD_FAILED", DirectorySmoke.endpointOutcome(Map.of(
+                "COURSE_REQUEST_SEEN", 1, "COURSE_REQUEST_LOAD_FAILED", 1), "COURSE_REQUEST"));
+        assertEquals("RESPONSE_OK", DirectorySmoke.endpointOutcome(Map.of(
+                "OTHER_REQUEST_SEEN", 1, "OTHER_REQUEST_RESPONSE_OK", 1), "OTHER_REQUEST"));
+        assertEquals("PENDING", DirectorySmoke.endpointOutcome(Map.of(
+                "OTHER_REQUEST_SEEN", 1), "OTHER_REQUEST"));
     }
 
     @Test
@@ -669,18 +689,18 @@ class YuketangDirectoryTest {
     }
 
     @Test
-    void requestGuardClassifiesBlockedResourcesMethodsAndAllowedLoadFailures() throws Exception {
+    void requestGuardClassifiesBlockedResourcesAndMethods() throws Exception {
         Map<String, Integer> diagnostics = new LinkedHashMap<>();
         YuketangDiagnostics sink = new YuketangDiagnostics(
                 (key, value) -> diagnostics.merge(key, value, Integer::sum));
-        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
+                .setProxy("http://127.0.0.1:9"));
         try {
             new YuketangRequestGuard(sink).install(context);
             Page page = context.newPage();
             page.setContent("<!doctype html><html><head>"
                     + "<link rel='stylesheet' href='https://evil.invalid/blocked.css'>"
                     + "</head><body>"
-                    + "<script src='https://www.yuketang.cn/web/offline-allowed.js'></script>"
                     + "<script src='https://evil.invalid/blocked.js'></script>"
                     + "<img src='https://evil.invalid/blocked.png'>"
                     + "<script>"
@@ -707,9 +727,1161 @@ class YuketangDirectoryTest {
             assertEquals(0, diagnostics.getOrDefault("BLOCK_DATA_OTHER_METHOD", 0));
             assertEquals(1, diagnostics.getOrDefault("BLOCK_METHOD", 0));
             assertEquals(1, diagnostics.getOrDefault("BLOCK_POST", 0));
-            assertEquals(1, diagnostics.getOrDefault("LOAD_FAILED", 0));
+            assertEquals(0, diagnostics.getOrDefault("LOAD_FAILED", 0));
         } finally {
             context.close();
+        }
+    }
+
+    @Test
+    void referenceIdentityAndCourseGetsPassFormalPolicyAndCountByEndpoint() throws Exception {
+        assertTrue(YuketangNavigationPolicy.allowedRequest(IDENTITY_ENDPOINT, "GET", false));
+        assertTrue(YuketangNavigationPolicy.allowedRequest(STUDENT_COURSE_ENDPOINT, "GET", false));
+        assertTrue(YuketangNavigationPolicy.allowedRequest(TEACHER_COURSE_ENDPOINT, "GET", false));
+        assertFalse(YuketangNavigationPolicy.allowedRequest(IDENTITY_ENDPOINT, "POST", false));
+        assertFalse(YuketangNavigationPolicy.allowedRequest(
+                "https://www.yuketang.cn/api/v3/user/basic-info/lesson", "GET", false));
+        assertFalse(YuketangNavigationPolicy.allowedRequest(
+                "https://www.yuketang.cn/v2/api/web/courses/list/lesson?identity=2", "GET", false));
+
+        Sink sink = newSink();
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(sink.diagnostics()).install(context);
+            context.route("**/*", route -> {
+                String url = route.request().url();
+                if (url.startsWith(IDENTITY_ENDPOINT)
+                        || url.startsWith("https://www.yuketang.cn/v2/api/web/courses/list?")) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/json").setBody("{}"));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = context.newPage();
+            page.setContent(referenceFetchPage());
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = sink.totals();
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_RESPONSE_OK", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_RESPONSE_OK", 0));
+            assertTrue(totals.getOrDefault("OTHER_REQUEST_SEEN", 0) >= 1);
+            assertTrue(totals.getOrDefault("OTHER_REQUEST_RESPONSE_OK", 0) >= 1);
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("OTHER_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_LOAD_FAILED", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_LOAD_FAILED", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_METHOD", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_RESOURCE", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+            assertEquals("RESPONSE_OK", DirectorySmoke.endpointOutcome(totals, "IDENTITY_REQUEST"));
+            assertEquals("RESPONSE_OK", DirectorySmoke.endpointOutcome(totals, "COURSE_REQUEST"));
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void blockedMethodPathAndResourceTypeAreAttributedPerEndpoint() throws Exception {
+        Sink methodSink = newSink();
+        BrowserContext methodContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(methodSink.diagnostics()).install(methodContext);
+            Page page = methodContext.newPage();
+            page.setContent(scriptPage("Promise.allSettled(["
+                    + "fetch('" + IDENTITY_ENDPOINT
+                    + "', {method: 'POST', body: 'x', mode: 'no-cors'}),"
+                    + "fetch('" + STUDENT_COURSE_ENDPOINT
+                    + "', {method: 'POST', body: 'x', mode: 'no-cors'})"
+                    + "]).then(() => { window.done = true; });"));
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = methodSink.totals();
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_BLOCKED", 0));
+            assertEquals(2, totals.getOrDefault("BLOCK_METHOD", 0));
+            assertEquals(2, totals.getOrDefault("BLOCK_POST", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_RESOURCE", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+            assertEquals("BLOCKED", DirectorySmoke.endpointOutcome(totals, "IDENTITY_REQUEST"));
+            assertEquals("BLOCKED", DirectorySmoke.endpointOutcome(totals, "COURSE_REQUEST"));
+        } finally {
+            methodContext.close();
+        }
+
+        Sink pathSink = newSink();
+        BrowserContext pathContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(pathSink.diagnostics()).install(pathContext);
+            Page page = pathContext.newPage();
+            page.setContent(scriptPage("Promise.allSettled(["
+                    + "fetch('" + IDENTITY_ENDPOINT + "/lesson', {mode: 'no-cors'}),"
+                    + "fetch('https://www.yuketang.cn/v2/api/web/courses/list/lesson?identity=2',"
+                    + " {mode: 'no-cors'})"
+                    + "]).then(() => { window.done = true; });"));
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = pathSink.totals();
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_BLOCKED", 0));
+            assertEquals(2, totals.getOrDefault("OTHER_REQUEST_SEEN", 0));
+            assertEquals(2, totals.getOrDefault("OTHER_REQUEST_BLOCKED", 0));
+            assertEquals(2, totals.getOrDefault("BLOCK_RESOURCE", 0));
+            assertEquals(2, totals.getOrDefault("BLOCK_DATA", 0));
+            assertEquals(2, totals.getOrDefault("BLOCK_DATA_SAME_SITE", 0));
+            assertEquals(2, totals.getOrDefault("BLOCK_DATA_GET", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_METHOD", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+            assertEquals("NOT_SEEN", DirectorySmoke.endpointOutcome(totals, "IDENTITY_REQUEST"));
+            assertEquals("NOT_SEEN", DirectorySmoke.endpointOutcome(totals, "COURSE_REQUEST"));
+        } finally {
+            pathContext.close();
+        }
+
+        Sink typeSink = newSink();
+        BrowserContext typeContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(typeSink.diagnostics()).install(typeContext);
+            Page page = typeContext.newPage();
+            page.setContent("<!doctype html><html><body>"
+                    + "<img src='" + IDENTITY_ENDPOINT + "'>"
+                    + "<img src='" + STUDENT_COURSE_ENDPOINT + "'>"
+                    + "</body></html>");
+            page.waitForTimeout(400.0);
+            Map<String, Integer> totals = typeSink.totals();
+            assertTrue(totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0) >= 1);
+            assertTrue(totals.getOrDefault("COURSE_REQUEST_SEEN", 0) >= 1);
+            assertTrue(totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0) >= 1);
+            assertTrue(totals.getOrDefault("COURSE_REQUEST_BLOCKED", 0) >= 1);
+            assertTrue(totals.getOrDefault("BLOCK_RESOURCE", 0) >= 2);
+            assertTrue(totals.getOrDefault("BLOCK_OTHER", 0) >= 2);
+            assertEquals(0, totals.getOrDefault("BLOCK_METHOD", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_DATA", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+            assertEquals("BLOCKED", DirectorySmoke.endpointOutcome(totals, "IDENTITY_REQUEST"));
+            assertEquals("BLOCKED", DirectorySmoke.endpointOutcome(totals, "COURSE_REQUEST"));
+        } finally {
+            typeContext.close();
+        }
+    }
+
+    @Test
+    void explicitStudentDirectoryGetsCountLoadFailedWithoutBeingBlocked() throws Exception {
+        String index = YuketangNavigationPolicy.STUDENT_WEB_INDEX;
+        Sink sink = newSink();
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
+                .setProxy("http://127.0.0.1:9"));
+        try {
+            new YuketangRequestGuard(sink.diagnostics()).install(context);
+            context.route("**/*", route -> {
+                if (route.request().url().equals(index)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><body><script>"
+                                    + "const a = new XMLHttpRequest();"
+                                    + "a.open('GET','" + YuketangNavigationPolicy.USER_INFO + "');"
+                                    + "a.onloadend = () => { window.a = true; }; a.send();"
+                                    + "const b = new XMLHttpRequest();"
+                                    + "b.open('GET','" + YuketangNavigationPolicy.STUDENT_COURSE_LIST + "');"
+                                    + "b.onloadend = () => { window.b = true; }; b.send();"
+                                    + "const timer = setInterval(() => {"
+                                    + "if (window.a && window.b) { clearInterval(timer); window.done = true; }"
+                                    + "}, 10);</script></body></html>"));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = context.newPage();
+            page.navigate(index);
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = sink.totals();
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("OTHER_REQUEST_LOAD_FAILED", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_LOAD_FAILED", 0));
+            assertTrue(totals.getOrDefault("LOAD_FAILED", 0) >= 2);
+            assertEquals(0, totals.getOrDefault("OTHER_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("OTHER_REQUEST_RESPONSE_OK", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_RESPONSE_OK", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_METHOD", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_RESOURCE", 0));
+            assertEquals("LOAD_FAILED", DirectorySmoke.endpointOutcome(totals, "COURSE_REQUEST"));
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void httpFailureAndDelayedDomKeepEndpointCountersAndStableDirectoryDistinct() throws Exception {
+        Sink failureSink = newSink();
+        BrowserContext failureContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(failureSink.diagnostics()).install(failureContext);
+            failureContext.route("**/*", route -> {
+                String url = route.request().url();
+                if (url.startsWith(IDENTITY_ENDPOINT)
+                        || url.startsWith("https://www.yuketang.cn/v2/api/web/courses/list?")) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(500)
+                            .setContentType("application/json").setBody("{}"));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = failureContext.newPage();
+            page.setContent(scriptPage("Promise.allSettled(["
+                    + "fetch('" + IDENTITY_ENDPOINT + "', {mode: 'no-cors'}),"
+                    + "fetch('" + STUDENT_COURSE_ENDPOINT + "', {mode: 'no-cors'})"
+                    + "]).then(() => { window.done = true; });"));
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = failureSink.totals();
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_LOAD_FAILED", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_LOAD_FAILED", 0));
+            assertTrue(totals.getOrDefault("LOAD_FAILED", 0) >= 2);
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_RESPONSE_OK", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_RESPONSE_OK", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_METHOD", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_RESOURCE", 0));
+            assertEquals("LOAD_FAILED", DirectorySmoke.endpointOutcome(totals, "IDENTITY_REQUEST"));
+            assertEquals("LOAD_FAILED", DirectorySmoke.endpointOutcome(totals, "COURSE_REQUEST"));
+        } finally {
+            failureContext.close();
+        }
+
+        Sink delayedSink = newSink();
+        BrowserContext delayedContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(delayedSink.diagnostics()).install(delayedContext);
+            delayedContext.route("**/*", route -> {
+                String url = route.request().url();
+                if (url.startsWith(IDENTITY_ENDPOINT)
+                        || url.startsWith("https://www.yuketang.cn/v2/api/web/courses/list?")) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/json").setBody("{}"));
+                } else {
+                    route.fallback();
+                }
+            });
+            String late = "<div data-account-label>sample</div>"
+                    + "<div data-deployment>示例大学</div>"
+                    + "<div role='tab' aria-selected='true'>我听的课</div>"
+                    + "<section role='tabpanel' aria-label='我听的课'>"
+                    + card("late", "光学<br>基础", "光电<br>1 班", "")
+                    + "</section>";
+            Page page = delayedContext.newPage();
+            page.setContent("<!doctype html><html><head><meta charset='utf-8'></head><body>"
+                    + "<template id='late'>" + late + "</template>"
+                    + "<script>"
+                    + "Promise.allSettled(["
+                    + "fetch('" + IDENTITY_ENDPOINT + "', {mode: 'no-cors'}),"
+                    + "fetch('" + STUDENT_COURSE_ENDPOINT + "', {mode: 'no-cors'})"
+                    + "]).then(() => setTimeout(() => {"
+                    + "document.body.innerHTML = document.getElementById('late').innerHTML;"
+                    + "window.domReady = true;"
+                    + "}, 300));"
+                    + "</script></body></html>");
+            PlaywrightPageSupport.DirectoryTabObservation observation =
+                    PlaywrightPageSupport.awaitStableDirectoryTab(page, 2_000.0,
+                            delayedSink.diagnostics(), () -> 0);
+            assertEquals(PlaywrightPageSupport.DirectoryTabState.READY, observation.state());
+            YuketangDirectoryView directory = new YuketangPlaywrightPage(page,
+                    delayedSink.diagnostics()).directoryView("光学", 1_000.0);
+            assertEquals(YuketangPageState.READY, directory.state());
+            assertEquals(1, directory.cards().size());
+            assertEquals("光学 基础",
+                    YuketangLiveParser.visibleText(directory.cards().getFirst().title(), 256));
+            page.waitForTimeout(200.0);
+            Map<String, Integer> totals = delayedSink.totals();
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_RESPONSE_OK", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_RESPONSE_OK", 0));
+            assertEquals(1, totals.getOrDefault("LIST_VISIBLE", 0));
+            assertEquals(0, totals.getOrDefault("LOGIN_VISIBLE", 0));
+            assertEquals(0, totals.getOrDefault("LOGIN_PERSISTENT", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_BLOCKED", 0));
+        } finally {
+            delayedContext.close();
+        }
+    }
+
+    @Test
+    void stableLoginWithoutReferenceRequestsKeepsEndpointCountersNotSeen() throws Exception {
+        Sink sink = newSink();
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(sink.diagnostics()).install(context);
+            Page page = context.newPage();
+            page.setContent("<!doctype html><html><body><div>扫码登录</div></body></html>");
+            PlaywrightPageSupport.DirectoryTabObservation observation =
+                    PlaywrightPageSupport.awaitStableDirectoryTab(page, 150.0,
+                            sink.diagnostics(), () -> 0);
+            assertEquals(PlaywrightPageSupport.DirectoryTabState.LOGIN, observation.state());
+            Map<String, Integer> totals = sink.totals();
+            assertEquals(1, totals.getOrDefault("LOGIN_VISIBLE", 0));
+            assertEquals(1, totals.getOrDefault("LOGIN_PERSISTENT", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(0, totals.getOrDefault("OTHER_REQUEST_SEEN", 0));
+            assertEquals("NOT_SEEN", DirectorySmoke.endpointOutcome(totals, "IDENTITY_REQUEST"));
+            assertEquals("NOT_SEEN", DirectorySmoke.endpointOutcome(totals, "COURSE_REQUEST"));
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void officialResponsesUseFixedPathsAndSingleElementUserInfo() throws Exception {
+        String userMeta = "{\"success\":true,\"data\":{\"user_profile\":{\"user_id\":11,"
+                + "\"name\":\"甲\",\"school\":\"校\"}}}";
+        String userInfo = "{\"errcode\":0,\"data\":[{\"user_id\":11,\"name\":\"甲\"}]}";
+        String courses = "{\"errcode\":0,\"data\":{\"list\":["
+                + "{\"classroom_id\":22,\"name\":\"班\",\"course\":{\"name\":\"课\"}},"
+                + "{\"classroom_id\":23,\"name\":\"二班\",\"course\":{\"name\":\"课\"}}]}}";
+        YuketangOfficialDirectory.Snapshot snapshot =
+                YuketangOfficialDirectory.merge(userMeta, userInfo, courses);
+        assertEquals("11", snapshot.userId());
+        assertEquals("甲", snapshot.name());
+        assertEquals("校", snapshot.school());
+        assertEquals(2, snapshot.courses().size());
+        assertEquals("22", snapshot.courses().getFirst().classroomId());
+        assertEquals("23", snapshot.courses().get(1).classroomId());
+        assertEquals("22", YuketangOfficialDirectory.officialTarget(snapshot, "课", "班")
+                .classroomId());
+        assertEquals("23", YuketangOfficialDirectory.officialTarget(snapshot, "课", "二班")
+                .classroomId());
+
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.merge(
+                userMeta, userInfo.replace("\"user_id\":11", "\"user_id\":12"), courses));
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.merge(
+                userMeta, userInfo.replace("\"name\":\"甲\"", "\"name\":\"乙\""), courses));
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.merge(
+                userMeta, userInfo.replace("[{\"user_id\":11,\"name\":\"甲\"}]",
+                        "[{\"user_id\":11,\"name\":\"甲\"},{\"user_id\":11,\"name\":\"甲\"}]"),
+                courses));
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.merge(
+                userMeta, userInfo.replace("[{\"user_id\":11,\"name\":\"甲\"}]", "[]"), courses));
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.merge(
+                userMeta.replace("user_profile", "profile"), userInfo, courses));
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.merge(
+                userMeta.replace("\"school\":\"校\"", "\"school\":\"\""), userInfo, courses));
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.merge(
+                userMeta, userInfo, courses.replace("\"name\":\"班\"", "\"name\":\"\"")));
+
+        String duplicateTarget = courses.replace(
+                "{\"classroom_id\":23,\"name\":\"二班\",\"course\":{\"name\":\"课\"}}",
+                "{\"classroom_id\":23,\"name\":\"班\",\"course\":{\"name\":\"课\"}}");
+        YuketangOfficialDirectory.Snapshot duplicate =
+                YuketangOfficialDirectory.merge(userMeta, userInfo, duplicateTarget);
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.officialTarget(
+                duplicate, "课", "班"));
+        assertThrows(InputFailure.class, () -> YuketangOfficialDirectory.officialTarget(
+                snapshot, "另一课", "班"));
+    }
+
+    @Test
+    void matchUsesOfficialTargetUniquenessAndIgnoresNonTargetDisplayDifferences() throws Exception {
+        String account = ConnectorTestSupport.ACCOUNT;
+        String deployment = ConnectorTestSupport.DEPLOYMENT;
+        String course = ConnectorTestSupport.COURSE;
+        String group = ConnectorTestSupport.GROUP;
+        YuketangOfficialDirectory.Course target =
+                new YuketangOfficialDirectory.Course("22", course, group);
+        CourseConnector.Selection selection = ConnectorTestSupport.selection(profile,
+                Optional.of(group), Optional.of(account));
+        YuketangDirectoryView view = new YuketangDirectoryView(YuketangPageState.READY,
+                account, deployment,
+                List.of(ConnectorTestSupport.card(course, group, "", 1, "")),
+                List.of(target));
+        CourseConnector.Match match = YuketangLiveParser.match(view, selection);
+        assertEquals(course, match.course());
+        assertEquals(group, match.group());
+
+        YuketangDirectoryView extra = new YuketangDirectoryView(YuketangPageState.READY,
+                account, deployment,
+                List.of(ConnectorTestSupport.card(course, group, "", 1, ""),
+                        ConnectorTestSupport.card("", "", "", 1, "")),
+                List.of(target));
+        assertEquals(course, YuketangLiveParser.match(extra, selection).course());
+
+        YuketangDirectoryView duplicateOfficial = new YuketangDirectoryView(YuketangPageState.READY,
+                account, deployment,
+                List.of(ConnectorTestSupport.card(course, group, "", 1, "")),
+                List.of(target, new YuketangOfficialDirectory.Course("23", course, group)));
+        assertThrows(InputFailure.class, () -> YuketangLiveParser.match(duplicateOfficial, selection));
+
+        YuketangDirectoryView duplicateDom = new YuketangDirectoryView(YuketangPageState.READY,
+                account, deployment,
+                List.of(ConnectorTestSupport.card(course, group, "", 1, ""),
+                        ConnectorTestSupport.card(course, group, "", 1, "")),
+                List.of(target));
+        assertThrows(InputFailure.class, () -> YuketangLiveParser.match(duplicateDom, selection));
+    }
+
+    @Test
+    void studentPageExplicitAllowlistAndLogGateStayNarrow() throws Exception {
+        String index = YuketangNavigationPolicy.STUDENT_WEB_INDEX;
+        String staticBase = "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/";
+        Map<String, Boolean> decisions = new java.util.concurrent.ConcurrentHashMap<>();
+        YuketangRequestGuard guard = new YuketangRequestGuard(YuketangDiagnostics.noop());
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            context.route("**/*", route -> {
+                var request = route.request();
+                String url = request.url();
+                if (url.equals(index)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><head><link rel='icon' href='data:,'></head>"
+                                    + "<body></body></html>"));
+                    return;
+                }
+                decisions.put(url, guard.explicitAllowed(request));
+                route.fulfill(new Route.FulfillOptions().setStatus(200)
+                        .setContentType(url.endsWith(".css") ? "text/css" : "application/javascript")
+                        .setBody(""));
+            });
+            Page page = context.newPage();
+            page.navigate(index);
+            page.evaluate("() => {"
+                    + "const a = new XMLHttpRequest();"
+                    + "a.open('GET','" + YuketangNavigationPolicy.USER_INFO + "');a.send();"
+                    + "const b = new XMLHttpRequest();"
+                    + "b.open('GET','https://www.yuketang.cn/api/course/list');b.send();"
+                    + "const c = new XMLHttpRequest();"
+                    + "c.open('GET','" + YuketangNavigationPolicy.BINDING_PROBE + "');c.send();"
+                    + "const d = document.createElement('script');"
+                    + "d.src='" + staticBase + "js/923.b8caa175.js';"
+                    + "document.head.appendChild(d);"
+                    + "const e = document.createElement('link');"
+                    + "e.rel='stylesheet';e.href='" + staticBase + "css/pc.a6f15c93.css';"
+                    + "document.head.appendChild(e);"
+                    + "}");
+            page.waitForTimeout(300.0);
+            assertEquals(Boolean.TRUE, decisions.get(YuketangNavigationPolicy.USER_INFO));
+            assertEquals(Boolean.FALSE, decisions.get("https://www.yuketang.cn/api/course/list"));
+            assertEquals(Boolean.FALSE, decisions.get(YuketangNavigationPolicy.BINDING_PROBE));
+            assertEquals(Boolean.FALSE, decisions.get(staticBase + "js/923.b8caa175.js"));
+            assertEquals(Boolean.TRUE, decisions.get(staticBase + "css/pc.a6f15c93.css"));
+
+            assertTrue(guard.prepareForClassroom(new YuketangOfficialDirectory.Course(
+                    "123", "课", "班", "19", "3", "")));
+            page.evaluate("() => {"
+                    + "const a = new XMLHttpRequest();"
+                    + "a.open('GET','https://www.yuketang.cn/v2/api/web/classrooms/123?role=5');a.send();"
+                    + "const b = new XMLHttpRequest();"
+                    + "b.open('GET','https://www.yuketang.cn/v2/api/web/logs/learn/123"
+                    + "?actype=14&page=0&offset=20&sort=-1');b.send();"
+                    + "const c = new XMLHttpRequest();"
+                    + "c.open('GET','https://www.yuketang.cn/v2/api/web/logs/learn/123"
+                    + "?actype=100&page=0&offset=20&sort=-1');c.send();"
+                    + "const d = document.createElement('script');"
+                    + "d.src='" + staticBase + "js/79381.620422ee.js';"
+                    + "document.head.appendChild(d);"
+                    + "const e = document.createElement('link');"
+                    + "e.rel='stylesheet';e.href='" + staticBase + "css/44304.e2cbc65a.css';"
+                    + "document.head.appendChild(e);"
+                    + "const f = document.createElement('script');"
+                    + "f.src='" + staticBase + "js/923.b8caa175.js?x=1';"
+                    + "document.head.appendChild(f);"
+                    + "}");
+            page.waitForTimeout(300.0);
+            assertEquals(Boolean.TRUE, decisions.get(
+                    "https://www.yuketang.cn/v2/api/web/classrooms/123?role=5"));
+            assertEquals(Boolean.TRUE, decisions.get(
+                    "https://www.yuketang.cn/v2/api/web/logs/learn/123"
+                            + "?actype=14&page=0&offset=20&sort=-1"));
+            assertEquals(Boolean.FALSE, decisions.get(
+                    "https://www.yuketang.cn/v2/api/web/logs/learn/123"
+                            + "?actype=100&page=0&offset=20&sort=-1"));
+            assertEquals(Boolean.TRUE, decisions.get(staticBase + "js/79381.620422ee.js"));
+            assertEquals(Boolean.TRUE, decisions.get(staticBase + "css/44304.e2cbc65a.css"));
+            assertEquals(Boolean.FALSE, decisions.get(staticBase + "js/923.b8caa175.js?x=1"));
+            page.evaluate("() => {"
+                    + "const a = new XMLHttpRequest();"
+                    + "a.open('GET','https://www.yuketang.cn/v2/api/web/logs/learn/123"
+                    + "?actype=14&page=2&offset=20&sort=-1');a.send();"
+                    + "}");
+            page.waitForTimeout(200.0);
+            assertEquals(Boolean.FALSE, decisions.get(
+                    "https://www.yuketang.cn/v2/api/web/logs/learn/123"
+                            + "?actype=14&page=2&offset=20&sort=-1"));
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void paneLogPanelAndViewContainerScrollDriveNextPage() throws Exception {
+        StringBuilder html = new StringBuilder("<!doctype html><html><head><style>"
+                + ".viewContainer{height:70px;overflow-y:auto;} h2{height:18px;}</style></head><body>");
+        html.append("<div data-account-label>sample</div><div data-deployment>示例大学</div>");
+        html.append("<div role='radiogroup'>"
+                + "<label><input type='radio' name='filter'>试卷</label>"
+                + "<label><input type='radio' name='filter' checked>课堂</label></div>");
+        html.append("<div class='viewContainer' id='container'><section id='pane-log'>");
+        for (int index = 1; index <= 20; index++) {
+            html.append("<div>12-30 周二 09:").append(String.format("%02d", index))
+                    .append("</div><h2>课堂 ").append(index).append("</h2><div>已签到</div>");
+        }
+        html.append("</section></div>");
+        StringBuilder extra = new StringBuilder();
+        for (int index = 21; index <= 31; index++) {
+            extra.append("<div>12-30 周二 09:").append(String.format("%02d", index))
+                    .append("</div><h2>课堂 ").append(index).append("</h2><div>已签到</div>");
+        }
+        extra.append("<div>没有更多了</div>");
+        html.append("<script>const container=document.getElementById('container');"
+                + "let appended=false;container.addEventListener('scroll',()=>{if(appended)return;"
+                + "if(container.scrollTop>0){appended=true;"
+                + "document.getElementById('pane-log').insertAdjacentHTML('beforeend', `"
+                + extra + "`);}});</script></body></html>");
+        withPage(html.toString(), (page, blocked) -> {
+            YuketangPlaywrightPage view = new YuketangPlaywrightPage(page, YuketangDiagnostics.noop());
+            Locator panel = view.classroomPanel();
+            assertEquals("pane-log", panel.getAttribute("id"));
+            PlaywrightYuketangLogStream stream = new PlaywrightYuketangLogStream(page, panel,
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop(), 100.0);
+            YuketangLogBatchView first = stream.next();
+            assertEquals(YuketangPageState.READY, first.state());
+            assertEquals(20, first.rows().size());
+            assertFalse(first.endMarkerSeen());
+            YuketangLogBatchView second = stream.next();
+            assertEquals(YuketangPageState.READY, second.state());
+            assertEquals(11, second.rows().size());
+            assertTrue(second.endMarkerSeen());
+        });
+    }
+
+    @Test
+    void logStreamUsesHasMoreToEndAndTreatsMissingNextPageAsIncomplete() throws Exception {
+        String html = "<!doctype html><html><body>"
+                + "<div data-account-label>sample</div><div data-deployment>示例大学</div>"
+                + "<div role='radiogroup'><label><input type='radio' checked>课堂</label></div>"
+                + "<section id='pane-log'>"
+                + "<div>12-30 周二 09:00</div><h2>课堂 1</h2><div>已签到</div>"
+                + "</section></body></html>";
+        withPage(html, (page, blocked) -> {
+            YuketangPlaywrightPage view = new YuketangPlaywrightPage(page, YuketangDiagnostics.noop());
+            Locator panel = view.classroomPanel();
+            PlaywrightYuketangLogStream ended = new PlaywrightYuketangLogStream(page, panel,
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop(), 20.0, () -> 0, () -> 1);
+            YuketangLogBatchView batch = ended.next();
+            assertEquals(YuketangPageState.READY, batch.state());
+            assertEquals(1, batch.rows().size());
+            assertTrue(batch.endMarkerSeen());
+
+            PlaywrightYuketangLogStream waiting = new PlaywrightYuketangLogStream(page, panel,
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop(), 20.0, () -> 0, () -> 2);
+            YuketangLogBatchView partial = waiting.next();
+            assertEquals(1, partial.rows().size());
+            assertFalse(partial.endMarkerSeen());
+            assertEquals(YuketangPageState.PENDING, waiting.next().state());
+            assertEquals(YuketangPageState.UNAVAILABLE, waiting.next().state());
+
+            PlaywrightYuketangLogStream incomplete = new PlaywrightYuketangLogStream(page, panel,
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop(), 20.0, () -> 1);
+            assertEquals(1, incomplete.next().rows().size());
+            assertEquals(YuketangPageState.PENDING, incomplete.next().state());
+            assertEquals(YuketangPageState.UNAVAILABLE, incomplete.next().state());
+
+            PlaywrightYuketangLogStream unknown = new PlaywrightYuketangLogStream(page, panel,
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop(), 20.0, () -> -1, () -> 0);
+            YuketangLogBatchView unknownFirst = unknown.next();
+            assertEquals(1, unknownFirst.rows().size());
+            assertFalse(unknownFirst.endMarkerSeen());
+            assertEquals(YuketangPageState.PENDING, unknown.next().state());
+            assertEquals(YuketangPageState.UNAVAILABLE, unknown.next().state());
+        });
+    }
+
+    @Test
+    void exactC52ReadOnlyRequestsPassOnlyTheirExactShape() throws Exception {
+        String probe = YuketangNavigationPolicy.BINDING_PROBE;
+        String landing = YuketangNavigationPolicy.STUDENT_WEB;
+        String web = YuketangNavigationPolicy.OFFICIAL_WEB;
+        List<String> scripts = List.of(
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/manifest.535be0da.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/vendors.22e487ed.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/pc.6007c53f.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/lang-zh_CN-js.dd90445e.js");
+        assertTrue(YuketangNavigationPolicy.exactReadOnlyRequest(probe, "GET", "xhr", false, false));
+        assertTrue(YuketangNavigationPolicy.exactReadOnlyRequest(landing, "GET", "document", true, false));
+        for (String script : scripts) {
+            assertTrue(YuketangNavigationPolicy.exactReadOnlyRequest(script, "GET", "script", false, false));
+        }
+        assertFalse(YuketangNavigationPolicy.allowedRequest(landing + "/index", "GET", true));
+
+        Sink allowed = newSink();
+        BrowserContext allowedContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(allowed.diagnostics()).install(allowedContext);
+            allowedContext.route("**/*", route -> {
+                String url = route.request().url();
+                if (web.equals(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><head><link rel='icon' href='data:,'></head><body>"
+                                    + "<script>const x = new XMLHttpRequest();"
+                                    + "x.open('GET','" + probe + "');"
+                                    + "x.onloadend = () => { window.done = true; }; x.send();"
+                                    + "</script></body></html>"));
+                } else if (probe.equals(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/json")
+                            .setHeaders(Map.of("Access-Control-Allow-Origin", "*")).setBody("{}"));
+                } else if (landing.equals(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><head><link rel='icon' href='data:,'></head><body>"
+                                    + "<script>history.pushState({}, '', '/v2/web/index');</script>"
+                                    + "<script src='" + scripts.get(0) + "'></script>"
+                                    + "<script src='" + scripts.get(1) + "'></script>"
+                                    + "<script src='" + scripts.get(2) + "'></script>"
+                                    + "<script src='" + scripts.get(3) + "'></script>"
+                                    + "<script>"
+                                    + "const a = new XMLHttpRequest();"
+                                    + "a.open('GET','https://www.yuketang.cn/v2/api/web/courses/list?identity=2');"
+                                    + "a.onloadend = () => { window.courseDone = true; }; a.send();"
+                                    + "const b = new XMLHttpRequest();"
+                                    + "b.open('GET','https://www.yuketang.cn/v2/api/web/userinfo');"
+                                    + "b.onloadend = () => { window.userDone = true; }; b.send();"
+                                    + "</script></body></html>"));
+                } else if (scripts.contains(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/javascript")
+                            .setBody("window.loaded=(window.loaded||0)+1;"));
+                } else if (url.equals("https://www.yuketang.cn/v2/api/web/courses/list?identity=2")
+                        || url.equals("https://www.yuketang.cn/v2/api/web/userinfo")) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/json").setBody("{}"));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = allowedContext.newPage();
+            page.navigate(web);
+            page.waitForFunction("window.done === true");
+            Response response = page.navigate(landing);
+            assertTrue(response != null && response.status() == 200);
+            page.waitForFunction("window.loaded === 4");
+            page.waitForFunction("window.courseDone === true && window.userDone === true");
+            assertEquals("https://www.yuketang.cn/v2/web/index", page.url());
+            assertTrue(YuketangNavigationPolicy.allowedPageUrl(page.url()));
+            page.waitForTimeout(200.0);
+            Map<String, Integer> totals = allowed.totals();
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_RESPONSE_OK", 0));
+            assertTrue(totals.getOrDefault("OTHER_REQUEST_SEEN", 0) >= 8);
+            assertTrue(totals.getOrDefault("OTHER_REQUEST_RESPONSE_OK", 0) >= 8);
+            assertEquals(0, totals.getOrDefault("BLOCK_METHOD", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_RESOURCE", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_SCRIPT", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_DATA", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+        } finally {
+            allowedContext.close();
+        }
+
+        Sink denied = newSink();
+        BrowserContext deniedContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(denied.diagnostics()).install(deniedContext);
+            deniedContext.route("**/*", route -> {
+                String url = route.request().url();
+                if (web.equals(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><body>"
+                                    + "<script src='" + scripts.get(0) + "'></script>"
+                                    + "<script>"
+                                    + "function xhr(url, method) { return new Promise(resolve => {"
+                                    + "const x = new XMLHttpRequest(); x.open(method, url);"
+                                    + "x.onloadend = () => resolve(); x.send(); }); }"
+                                    + "Promise.allSettled(["
+                                    + "fetch('" + probe + "', {mode: 'no-cors'}),"
+                                    + "xhr('https://www.yuketang.cn/api/web/checkin/pro_bind?user_id=1', 'GET'),"
+                                    + "xhr('https://www.yuketang.cn/api/web/checkin/pro_bind', 'GET'),"
+                                    + "xhr('https://www.yuketang.cn/api/web/checkin/pro_bind?user_id=&x=1', 'GET'),"
+                                    + "xhr('https://www.yuketang.cn/api/web/checkin/other?user_id=', 'GET'),"
+                                    + "xhr('" + probe + "', 'POST')"
+                                    + "]).then(() => { window.done = true; });"
+                                    + "</script></body></html>"));
+                } else if (landing.equals(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><body>"
+                                    + "<script>history.pushState({}, '', '/v2/web/index');</script>"
+                                    + "<script src='" + scripts.get(0) + "?x=1'></script>"
+                                    + "<script src='https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/other.js'></script>"
+                                    + "<script src='https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.401/js/pc.6007c53f.js'></script>"
+                                    + "</body></html>"));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = deniedContext.newPage();
+            page.navigate(web);
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> webTotals = denied.totals();
+            assertTrue(webTotals.getOrDefault("BLOCK_SCRIPT", 0) >= 1);
+            assertTrue(webTotals.getOrDefault("BLOCK_DATA_GET", 0) >= 5);
+            assertEquals(1, webTotals.getOrDefault("BLOCK_METHOD", 0));
+            assertEquals(1, webTotals.getOrDefault("BLOCK_POST", 0));
+            assertEquals(0, webTotals.getOrDefault("LOAD_FAILED", 0));
+
+            page.navigate(landing);
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = denied.totals();
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertTrue(totals.getOrDefault("OTHER_REQUEST_BLOCKED", 0) >= 10);
+            assertTrue(totals.getOrDefault("BLOCK_SCRIPT", 0) >= 4);
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+        } finally {
+            deniedContext.close();
+        }
+
+        Sink navigationDenied = newSink();
+        BrowserContext navigationContext = browser.newContext(
+                new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(navigationDenied.diagnostics()).install(navigationContext);
+            Page page = navigationContext.newPage();
+            for (String url : List.of(landing + "?x=1", landing + "/", landing + "/index")) {
+                try {
+                    page.navigate(url);
+                } catch (RuntimeException expected) {
+                    // A blocked synthetic navigation must not reach the site.
+                }
+            }
+            page.waitForTimeout(200.0);
+            Map<String, Integer> totals = navigationDenied.totals();
+            assertTrue(totals.getOrDefault("BLOCK_DOCUMENT", 0) >= 3);
+            assertTrue(totals.getOrDefault("OTHER_REQUEST_BLOCKED", 0) >= 3);
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+        } finally {
+            navigationContext.close();
+        }
+    }
+
+    @Test
+    void exactC52InitiatingPageMustBeTopLevelWebOrStudentPage() throws Exception {
+        String probe = YuketangNavigationPolicy.BINDING_PROBE;
+        String landing = YuketangNavigationPolicy.STUDENT_WEB;
+        String web = YuketangNavigationPolicy.OFFICIAL_WEB;
+        String login = "https://www.yuketang.cn/login";
+        List<String> scripts = List.of(
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/manifest.535be0da.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/vendors.22e487ed.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/pc.6007c53f.js",
+                "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/lang-zh_CN-js.dd90445e.js");
+        Map<String, Boolean> decisions = new java.util.concurrent.ConcurrentHashMap<>();
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            context.route("**/*", route -> {
+                String url = route.request().url();
+                String frameUrl;
+                try {
+                    frameUrl = route.request().frame() == null || route.request().frame().url() == null
+                            ? "" : route.request().frame().url();
+                } catch (RuntimeException failure) {
+                    frameUrl = "";
+                }
+                if (url.equals(landing) || url.equals(probe) || scripts.contains(url)) {
+                    decisions.put(url + "@" + frameUrl,
+                            YuketangRequestGuard.exactAllowed(route.request()));
+                }
+                if (web.equals(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><body>"
+                                    + "<script src='" + scripts.get(0) + "'></script>"
+                                    + "<script>const x = new XMLHttpRequest();"
+                                    + "x.open('GET','" + probe + "');"
+                                    + "x.onloadend = () => { window.done = true; }; x.send();"
+                                    + "</script></body></html>"));
+                } else if (login.equals(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><body>"
+                                    + "<script>const x = new XMLHttpRequest();"
+                                    + "x.open('GET','" + probe + "');"
+                                    + "x.onloadend = () => { window.done = true; }; x.send();"
+                                    + "</script></body></html>"));
+                } else if (landing.equals(url)) {
+                    if (web.equals(frameUrl)) {
+                        route.fulfill(new Route.FulfillOptions().setStatus(200)
+                                .setContentType("text/html; charset=utf-8")
+                                .setBody("<!doctype html><html><body>"
+                                        + "<script>history.pushState({}, '', '/v2/web/index');</script>"
+                                        + "<script src='" + scripts.get(0) + "'></script>"
+                                        + "<script src='" + scripts.get(1) + "'></script>"
+                                        + "<script src='" + scripts.get(2) + "'></script>"
+                                        + "<script src='" + scripts.get(3) + "'></script>"
+                                        + "<script>"
+                                        + "const a = new XMLHttpRequest();"
+                                        + "a.open('GET','https://www.yuketang.cn/v2/api/web/courses/list?identity=2');"
+                                        + "a.onloadend = () => { window.courseDone = true; }; a.send();"
+                                        + "const b = new XMLHttpRequest();"
+                                        + "b.open('GET','https://www.yuketang.cn/v2/api/web/userinfo');"
+                                        + "b.onloadend = () => { window.userDone = true; }; b.send();"
+                                        + "</script></body></html>"));
+                    } else {
+                        route.fulfill(new Route.FulfillOptions().setStatus(200)
+                                .setContentType("text/html; charset=utf-8")
+                                .setBody("<!doctype html><html><body>错误发起页</body></html>"));
+                    }
+                } else if (probe.equals(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/json")
+                            .setHeaders(Map.of("Access-Control-Allow-Origin", "*")).setBody("{}"));
+                } else if (scripts.contains(url)) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/javascript")
+                            .setBody("window.loaded=(window.loaded||0)+1;"));
+                } else if (url.startsWith("https://www.yuketang.cn/v2/api/web/")) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/json").setBody("{}"));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page loginPage = context.newPage();
+            loginPage.navigate(login);
+            loginPage.waitForFunction("window.done === true");
+            loginPage.navigate(landing);
+            loginPage.waitForTimeout(200.0);
+            loginPage.close();
+
+            Page page = context.newPage();
+            page.navigate(web);
+            page.waitForFunction("window.done === true && window.loaded === 1");
+            page.navigate(landing);
+            page.waitForFunction("window.loaded === 4");
+            page.waitForFunction("window.courseDone === true && window.userDone === true");
+            page.waitForTimeout(200.0);
+
+            assertEquals(Boolean.TRUE, decisions.get(probe + "@" + web));
+            assertEquals(Boolean.FALSE, decisions.get(probe + "@" + login));
+            assertEquals(Boolean.FALSE, decisions.get(scripts.get(0) + "@" + web));
+            assertEquals(Boolean.FALSE, decisions.get(landing + "@" + login));
+            assertEquals(Boolean.TRUE, decisions.get(landing + "@" + web));
+            for (String script : scripts) {
+                assertEquals(Boolean.TRUE,
+                        decisions.get(script + "@https://www.yuketang.cn/v2/web/index"));
+            }
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void exactC52SubframesCannotTriggerExactRequests() throws Exception {
+        String probe = YuketangNavigationPolicy.BINDING_PROBE;
+        String landing = YuketangNavigationPolicy.STUDENT_WEB;
+        String web = YuketangNavigationPolicy.OFFICIAL_WEB;
+        String script = "https://fe-static-yuketang.yuketang.cn/fe/static/web/1.2.400/js/pc.6007c53f.js";
+        Sink sink = newSink();
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(sink.diagnostics()).install(context);
+            String subdocument = "<script src='" + script + "'></" + "script>"
+                    + "<script>const x = new XMLHttpRequest();"
+                    + "x.open('GET','" + probe + "');x.send();</" + "script>";
+            String escaped = subdocument.replace("&", "&amp;").replace("\"", "&quot;")
+                    .replace("<", "&lt;").replace(">", "&gt;");
+            context.route("**/*", route -> {
+                if (web.equals(route.request().url())) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("text/html; charset=utf-8")
+                            .setBody("<!doctype html><html><body>"
+                                    + "<iframe src='" + landing + "'></iframe>"
+                                    + "<iframe srcdoc=\"" + escaped + "\"></iframe>"
+                                    + "</body></html>"));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = context.newPage();
+            page.navigate(web);
+            page.waitForTimeout(700.0);
+            Map<String, Integer> totals = sink.totals();
+            assertTrue(totals.getOrDefault("BLOCK_DOCUMENT", 0) >= 1);
+            assertTrue(totals.getOrDefault("BLOCK_SCRIPT", 0) >= 1);
+            assertTrue(totals.getOrDefault("BLOCK_DATA_GET", 0) >= 1);
+            assertTrue(totals.getOrDefault("OTHER_REQUEST_BLOCKED", 0) >= 3);
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void lateAccountAndDeploymentAfterTabAreWaitedForBeforeDirectoryIsAccepted() throws Exception {
+        String html = "<!doctype html><html><body>"
+                + "<div role='tab' id='student-tab' aria-selected='true'>我听的课</div>"
+                + "<section role='tabpanel' aria-label='我听的课'>"
+                + card("late", "光学<br>基础", "光电<br>1 班", "")
+                + "</section>"
+                + "<script>setTimeout(() => {"
+                + "document.body.insertAdjacentHTML('afterbegin',"
+                + " \"<div data-account-label>sample</div><div data-deployment>示例大学</div>\");"
+                + "}, 200);</script></body></html>";
+        withPage(html, (page, blocked) -> {
+            YuketangDirectoryView directory = new YuketangPlaywrightPage(page, YuketangDiagnostics.noop())
+                    .directoryView("光学", 1_000.0);
+            assertEquals(YuketangPageState.READY, directory.state());
+            assertEquals("sample", YuketangLiveParser.visibleText(directory.accountLabel(), 256));
+            assertEquals("示例大学", YuketangLiveParser.visibleText(directory.deployment(), 256));
+            assertEquals(1, directory.cards().size());
+        });
+    }
+
+    @Test
+    void studentTabStableIdAcceptsVisibleLabelWithCountSuffix() throws Exception {
+        String html = "<!doctype html><html><body>"
+                + "<div data-account-label>sample</div>"
+                + "<div data-deployment>示例大学</div>"
+                + "<div role='tab' id='tab-student' aria-selected='true'>我听的课 3</div>"
+                + "<section role='tabpanel' aria-label='我听的课'>"
+                + card("c1", "光学<br>基础", "光电<br>1 班", "")
+                + "</section></body></html>";
+        withPage(html, (page, blocked) -> {
+            assertTrue(PlaywrightPageSupport.directoryTabVisible(page));
+            assertTrue(PlaywrightPageSupport.directoryTabSelected(page));
+            YuketangDirectoryView directory = new YuketangPlaywrightPage(page, YuketangDiagnostics.noop())
+                    .directoryView("光学", 1_000.0);
+            assertEquals(YuketangPageState.READY, directory.state());
+            assertEquals(1, directory.cards().size());
+        });
+        withPage("<!doctype html><html><body>"
+                        + "<div role='tab' id='tab-student' aria-selected='true'>我听的课表</div></body></html>",
+                (page, blocked) -> assertFalse(PlaywrightPageSupport.directoryTabVisible(page)));
+    }
+
+    @Test
+    void exactC52RedirectTargetsAreNotCountedAsSuccess() throws Exception {
+        String probe = YuketangNavigationPolicy.BINDING_PROBE;
+        String landing = YuketangNavigationPolicy.STUDENT_WEB;
+
+        Sink probeSink = newSink();
+        BrowserContext probeContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(probeSink.diagnostics()).install(probeContext);
+            probeContext.route("**/*", route -> {
+                if (probe.equals(route.request().url())) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(302)
+                            .setHeaders(Map.of("Location", IDENTITY_ENDPOINT,
+                                    "Access-Control-Allow-Origin", "*"))
+                            .setBody(""));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = probeContext.newPage();
+            page.setContent(scriptPage("const x = new XMLHttpRequest();"
+                    + "x.open('GET','" + probe + "');"
+                    + "x.onloadend = () => { window.done = true; }; x.send();"));
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = probeSink.totals();
+            assertEquals(1, totals.getOrDefault("OTHER_REQUEST_SEEN", 0));
+            assertEquals(0, totals.getOrDefault("OTHER_REQUEST_RESPONSE_OK", 0));
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_RESPONSE_OK", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_RESOURCE", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+        } finally {
+            probeContext.close();
+        }
+
+        Sink landingSink = newSink();
+        BrowserContext landingContext = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(landingSink.diagnostics()).install(landingContext);
+            landingContext.route("**/*", route -> {
+                if (landing.equals(route.request().url())) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(302)
+                            .setHeaders(Map.of("Location", YuketangNavigationPolicy.OFFICIAL_WEB))
+                            .setBody(""));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = landingContext.newPage();
+            try {
+                page.navigate(landing);
+            } catch (RuntimeException expected) {
+                // A redirected synthetic page must not be credited as an allowed success.
+            }
+            page.waitForTimeout(200.0);
+            Map<String, Integer> totals = landingSink.totals();
+            assertTrue(totals.getOrDefault("OTHER_REQUEST_SEEN", 0) >= 2);
+            assertEquals(0, totals.getOrDefault("OTHER_REQUEST_RESPONSE_OK", 0));
+            assertEquals(0, totals.getOrDefault("BLOCK_DOCUMENT", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+        } finally {
+            landingContext.close();
+        }
+    }
+
+    @Test
+    void endpointClassificationRequiresSameOriginExactPathAndSingleIdentity() throws Exception {
+        Sink sink = newSink();
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(sink.diagnostics()).install(context);
+            context.route("**/*", route -> {
+                if (route.request().url().startsWith("https://www.yuketang.cn/")) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(200)
+                            .setContentType("application/json").setBody("{}"));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = context.newPage();
+            page.setContent(scriptPage("Promise.allSettled(["
+                    + "fetch('" + IDENTITY_ENDPOINT + "', {mode: 'no-cors'}),"
+                    + "fetch('" + IDENTITY_ENDPOINT + "?x=1', {mode: 'no-cors'}),"
+                    + "fetch('" + STUDENT_COURSE_ENDPOINT + "', {mode: 'no-cors'}),"
+                    + "fetch('https://www.yuketang.cn/v2/api/web/courses/list?identity=2&identity=2',"
+                    + " {mode: 'no-cors'}),"
+                    + "fetch('https://www.yuketang.cn/v2/api/web/courses/list?identity=2&x=1',"
+                    + " {mode: 'no-cors'}),"
+                    + "fetch('https://www.yuketang.cn/v2/api/web/courses/list?identity=1',"
+                    + " {mode: 'no-cors'}),"
+                    + "fetch('https://evil.invalid/api/v3/user/basic-info', {mode: 'no-cors'})"
+                    + "]).then(() => { window.done = true; });"));
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = sink.totals();
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_RESPONSE_OK", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_SEEN", 0));
+            assertEquals(1, totals.getOrDefault("COURSE_REQUEST_RESPONSE_OK", 0));
+            assertEquals(5, totals.getOrDefault("OTHER_REQUEST_SEEN", 0));
+            assertEquals(4, totals.getOrDefault("OTHER_REQUEST_RESPONSE_OK", 0));
+            assertEquals(1, totals.getOrDefault("OTHER_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("COURSE_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("LOAD_FAILED", 0));
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void threeXxResponsesAreNotCountedAsEndpointSuccess() throws Exception {
+        Sink sink = newSink();
+        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setOffline(true));
+        try {
+            new YuketangRequestGuard(sink.diagnostics()).install(context);
+            context.route("**/*", route -> {
+                if (IDENTITY_ENDPOINT.equals(route.request().url())) {
+                    route.fulfill(new Route.FulfillOptions().setStatus(302)
+                            .setHeaders(Map.of("Location", "https://evil.invalid/next"))
+                            .setBody(""));
+                } else {
+                    route.fallback();
+                }
+            });
+            Page page = context.newPage();
+            page.setContent("<!doctype html><html><body>"
+                    + "<script src='" + IDENTITY_ENDPOINT + "' "
+                    + "onerror='window.done = true;'></script></body></html>");
+            page.waitForFunction("window.done === true");
+            page.waitForTimeout(300.0);
+            Map<String, Integer> totals = sink.totals();
+            assertEquals(1, totals.getOrDefault("IDENTITY_REQUEST_SEEN", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_RESPONSE_OK", 0));
+            assertEquals(0, totals.getOrDefault("IDENTITY_REQUEST_BLOCKED", 0));
+            assertEquals(0, totals.getOrDefault("OTHER_REQUEST_RESPONSE_OK", 0));
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void exactEntryFetchDoesNotFollowRedirectsAndSharesContextCookies() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<String> receivedCookie =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicInteger targetRequests = new java.util.concurrent.atomic.AtomicInteger();
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/redirect", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/target");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/target", exchange -> {
+            byte[] body = "<!doctype html><html><body>target</body></html>"
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/ok", exchange -> {
+            receivedCookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
+            byte[] body = "<!doctype html><html><body>ok</body></html>"
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            BrowserContext context = browser.newContext();
+            java.util.Set<com.microsoft.playwright.Request> aborted = new java.util.HashSet<>();
+            context.addCookies(List.of(new com.microsoft.playwright.options.Cookie("ctx", "1")
+                    .setUrl(base + "/")));
+            context.onRequest(request -> {
+                if (request.url().endsWith("/target")) {
+                    targetRequests.incrementAndGet();
+                }
+            });
+            context.route("**/*", route -> {
+                String url = route.request().url();
+                if (url.equals(base + "/redirect") || url.equals(base + "/ok")) {
+                    YuketangRequestGuard.fetchWithoutRedirects(route, route.request(), aborted);
+                } else {
+                    route.resume();
+                }
+            });
+            Page page = context.newPage();
+            try {
+                page.navigate(base + "/redirect");
+            } catch (RuntimeException expected) {
+                // A redirect response is aborted by the guarded fetch.
+            }
+            page.waitForTimeout(200.0);
+            assertFalse(page.url().endsWith("/target"));
+            page.navigate(base + "/ok");
+            assertEquals("ok", page.textContent("body"));
+            assertEquals("ctx=1", receivedCookie.get());
+            assertEquals(1, aborted.size());
+            assertEquals(0, targetRequests.get());
+            context.close();
+        } finally {
+            server.stop(0);
         }
     }
 
@@ -918,6 +2090,27 @@ class YuketangDirectoryTest {
         } finally {
             context.close();
         }
+    }
+
+    private static Sink newSink() {
+        Map<String, Integer> totals = new LinkedHashMap<>();
+        return new Sink(new YuketangDiagnostics(
+                (key, value) -> totals.merge(key, value, Integer::sum)), totals);
+    }
+
+    private static String referenceFetchPage() {
+        return scriptPage("Promise.allSettled(["
+                + "fetch('" + IDENTITY_ENDPOINT + "', {mode: 'no-cors'}),"
+                + "fetch('" + STUDENT_COURSE_ENDPOINT + "', {mode: 'no-cors'}),"
+                + "fetch('" + TEACHER_COURSE_ENDPOINT + "', {mode: 'no-cors'})"
+                + "]).then(() => { window.done = true; });");
+    }
+
+    private static String scriptPage(String script) {
+        return "<!doctype html><html><body><script>" + script + "</script></body></html>";
+    }
+
+    private record Sink(YuketangDiagnostics diagnostics, Map<String, Integer> totals) {
     }
 
     private static String directoryPage(String cards) {

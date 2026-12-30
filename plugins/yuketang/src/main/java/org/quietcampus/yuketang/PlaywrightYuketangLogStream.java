@@ -27,6 +27,8 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
     private final YuketangLogHeaderView header;
     private final YuketangDiagnostics diagnostics;
     private final double scrollWaitMillis;
+    private final java.util.function.IntSupplier hasMoreState;
+    private final java.util.function.IntSupplier requiredRows;
     private final Map<String, YuketangLogRowView> seen = new HashMap<>();
     private boolean firstRead = true;
     private boolean finished;
@@ -41,11 +43,26 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
 
     PlaywrightYuketangLogStream(Page page, Locator panel, YuketangLogHeaderView header,
                                 YuketangDiagnostics diagnostics, double scrollWaitMillis) {
+        this(page, panel, header, diagnostics, scrollWaitMillis, () -> -2, () -> 0);
+    }
+
+    PlaywrightYuketangLogStream(Page page, Locator panel, YuketangLogHeaderView header,
+                                YuketangDiagnostics diagnostics, double scrollWaitMillis,
+                                java.util.function.IntSupplier hasMoreState) {
+        this(page, panel, header, diagnostics, scrollWaitMillis, hasMoreState, () -> 0);
+    }
+
+    PlaywrightYuketangLogStream(Page page, Locator panel, YuketangLogHeaderView header,
+                                YuketangDiagnostics diagnostics, double scrollWaitMillis,
+                                java.util.function.IntSupplier hasMoreState,
+                                java.util.function.IntSupplier requiredRows) {
         this.page = java.util.Objects.requireNonNull(page);
         this.panel = java.util.Objects.requireNonNull(panel);
         this.header = java.util.Objects.requireNonNull(header);
         this.diagnostics = java.util.Objects.requireNonNull(diagnostics);
         this.scrollWaitMillis = Math.max(1.0, scrollWaitMillis);
+        this.hasMoreState = java.util.Objects.requireNonNull(hasMoreState);
+        this.requiredRows = java.util.Objects.requireNonNull(requiredRows);
     }
 
     @Override
@@ -84,7 +101,16 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
                 diagnostics.increment(YuketangDiagnostics.Count.ROW_COUNT, newRows.size());
             }
             boolean pendingPanel = PlaywrightPageSupport.logPanelErrorOrLoading(panel);
-            boolean endMarker = !pendingPanel && PlaywrightPageSupport.endMarkerVisible(panel);
+            int hasMore = hasMoreState.getAsInt();
+            int required = requiredRows.getAsInt();
+            boolean endMarker = false;
+            if (!pendingPanel) {
+                if (hasMore == -2) {
+                    endMarker = PlaywrightPageSupport.endMarkerVisible(panel);
+                } else if (hasMore == 0) {
+                    endMarker = required >= 0 && seen.size() >= required;
+                }
+            }
             if (endMarker) {
                 finished = true;
                 return new YuketangLogBatchView(YuketangPageState.READY, newRows, true);
@@ -234,6 +260,16 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
     }
 
     private void scrollToEnd() {
+        try {
+            Locator containers = panel.locator("xpath=ancestor-or-self::*[contains(concat(' ', "
+                    + "normalize-space(@class), ' '), ' viewContainer ')]");
+            if (containers.count() > 0) {
+                containers.first().evaluate("el => { el.scrollTop = el.scrollHeight; }");
+                return;
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to the bounded heading/panel scroll.
+        }
         if (headingMode) {
             try {
                 Locator headings = panel.getByRole(AriaRole.HEADING,

@@ -108,6 +108,18 @@ final class YuketangLiveParser {
             throw invalid();
         }
         NormalizedCard only = candidates.getFirst();
+        if (!view.officialCourses().isEmpty()) {
+            int officialMatches = 0;
+            for (YuketangOfficialDirectory.Course course : view.officialCourses()) {
+                if (course.courseName().equals(only.title())
+                        && course.className().equals(only.classLabel())) {
+                    officialMatches++;
+                }
+            }
+            if (officialMatches != 1) {
+                throw invalid();
+            }
+        }
         CourseConnector.Match match;
         try {
             match = new CourseConnector.Match(account, only.title(), only.classLabel());
@@ -121,11 +133,18 @@ final class YuketangLiveParser {
         List<NormalizedCard> cards = new ArrayList<>();
         for (YuketangCourseCardView card : view.cards()) {
             if (card == null) {
-                throw invalid();
+                continue;
             }
-            String title = visibleText(card.title(), 256);
-            String classLabel = visibleText(card.classLabel(), 256);
-            String openNotice = visibleAllowEmpty(card.openNotice(), 512);
+            String title;
+            String classLabel;
+            String openNotice;
+            try {
+                title = visibleText(card.title(), 256);
+                classLabel = visibleText(card.classLabel(), 256);
+                openNotice = visibleAllowEmpty(card.openNotice(), 512);
+            } catch (InputFailure unreadable) {
+                continue;
+            }
             String noticeKey;
             long noticeRevision;
             if (!activeOpenNotice(openNotice)) {
