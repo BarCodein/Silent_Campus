@@ -228,3 +228,30 @@ try (var plugins = PluginCatalog.discover()) {
 01:31 用公开的来源释放通知验证超时后的安全重入，43 项全过。空闲来源立即完成，无须宿主轮询或等待内部线程。
 
 01:33 增加单页读取检查点时禁用、提交回调中禁用再启用、启动时期限计算失败的回归。旧轮次不被重新激活，启动失败不遗留来源锁或并发占用。任务书内独立事项已完成。
+
+## 本地小测助手
+
+2026-12-30，01 集成入口为 [StudyQuiz](src/main/java/org/quietcampus/core/StudyQuiz.java)。本地解析和精确计算使用 Java 21 标准库。无共享状态、模型调用、平台访问或答案持久化。
+
+```java
+var questions = StudyQuiz.parse(StudyQuiz.sample());
+var first = questions.getFirst();
+var suggestion = StudyQuiz.suggest(first);
+var answer = suggestion.answer(); // Optional.of("B")
+var explanation = suggestion.reason();
+String canonical = StudyQuiz.format(questions);
+boolean unchanged = questions.equals(StudyQuiz.parse(canonical));
+```
+
+**接线约定**
+
+- 每题用 `[单选]`、`[多选]`、`[判断]`、`[填空]`、`[简答]` 起头。选择题的选项从 `A. 内容` 开始，按原顺序连续编号，支持 2 到 26 项。题型可带“题”字，支持中文括号、全角符号、换行、同一行的多个带标点选项和按行复制的制表符分隔选项。判断题可以省略选项，固定 A 正确、B 错误。填空与简答题的选项列表为空。
+- `parse` 返回不可变的 `List<StudyQuiz.Question>`，每项含 `kind()`、`prompt()` 和去掉序号的 `options()`。原文和规范文本均最多 20000 个 UTF-16 代码单元、最多 40 题。格式冲突时整批抛 `IllegalArgumentException`，消息只含原因及可用的行号。宿主应保留原草稿，等待用户修订。
+- `suggest` 对单选和判断给出字母，对多选按选项顺序给出连写字母，对填空给出精确数值。不能确定时 `answer()` 为空，`reason()` 给出原因。每次重新计算。恢复草稿前请同时校验来源、任务、修订及完整题目列表，题干、题型或选项顺序变化时不要沿用旧答案。建议由本人核对，不能作为已交卷的凭证。
+- 仅处理可完整识别的四则算式、括号、负号、`^` 整数次幂、可精确化简的 `√` 或 `sqrt(...)` 及判断题中的单个比较关系。用约分后的分数运算，循环小数保留分数。单个题干或选项最多 256 字符参与计算，每式最多 16 层括号、64 次二元运算或开方，单个数最多 48 位数字，幂指数绝对值最多 32，中间结果约分后分子、分母各最多 256 位二进制。上标、隐式乘法、单位、自然语言推理、多空、歧义和简答题均需人工核对。
+
+**离线实测**
+
+`& ./tools/dev.ps1 verify -Module core -Offline` 从 233 项增至 251 项，全过，零失败、错误和跳过。新增 18 项涵盖五种题型、文本往返、换行和全角符号、输入与运算上限、精确分数、上标误读、诱导文字、选项换位与改题。其中一项用独立整数表达式对照 693 组正负数组合。全部使用合成材料。
+
+[离线浏览器回放](../docs/research/taskflow-p0.md)另行执行，原有草稿与附件 23 项、题目交换与人工回执 19 项通过。未联调 JavaFX、草稿存储或真实课程，正式宿主集成由 01 统一安排。无需用户操作。
