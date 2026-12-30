@@ -12,6 +12,12 @@
 
     <dependencies>
         <dependency>
+            <groupId>com.microsoft.playwright</groupId>
+            <artifactId>playwright</artifactId>
+            <version>1.55.0</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
             <groupId>org.quietcampus</groupId>
             <artifactId>plugin-api</artifactId>
             <version>${project.version}</version>

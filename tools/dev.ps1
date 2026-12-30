@@ -4,6 +4,9 @@ param(
     [ValidateSet('verify', 'test', 'demo', 'smoke', 'ui-smoke', 'task-smoke', 'start', 'practice', 'personal', 'workspace-smoke')][string]$Task = 'verify',
     [ValidateSet('domain','plugin-api','core','storage-sqlite','desktop','plugins/demo','plugins/dingtalk','plugins/teaching','plugins/mooc','plugins/yuketang','app')][string]$Module,
     [switch]$Offline,
+    [switch]$CourseWeb,
+    [switch]$IsolatedMain,
+    [ref]$SnapshotDirectory,
     [string]$Jdk = $env:JAVA_HOME
 )
 $ErrorActionPreference = 'Stop'
@@ -16,6 +19,30 @@ try {
     $env:JAVA_HOME = $Jdk
     $env:MAVEN_USER_HOME = Join-Path $PWD '.local/m2'
     $goals = @('-B', '-ntp', "-Dmaven.repo.local=$env:MAVEN_USER_HOME")
+    if ($IsolatedMain) {
+        if ($Module -ne 'app' -or $Task -notin 'verify','test') { throw 'Expected a host module test.' }
+        # app depends on both platform JARs. Never compile a half-written sibling during lane work.
+        $snapshot = Join-Path $PWD ('target-lane-' + [guid]::NewGuid().ToString('N').Substring(0,12))
+        [void](New-Item -ItemType Directory -Path $snapshot)
+        $pinned = @('pom.xml','domain/pom.xml','domain/src','plugin-api/pom.xml','plugin-api/src',
+            'app/pom.xml','core/pom.xml','desktop/pom.xml','examples/campus-extension/src/main')
+        foreach ($path in 'storage-sqlite','plugins/demo','plugins/dingtalk','plugins/mooc','plugins/yuketang','plugins/teaching') {
+            $pinned += "$path/pom.xml","$path/src"
+        }
+        & git archive --format=zip "--output=$snapshot/base.zip" HEAD -- @pinned
+        if ($LASTEXITCODE) { throw 'Cannot snapshot frozen dependencies.' }
+        [IO.Compression.ZipFile]::ExtractToDirectory("$snapshot/base.zip",$snapshot)
+        foreach ($path in 'app','core','desktop') {
+            Copy-Item -LiteralPath "$path/src" -Destination "$snapshot/$path/src" -Recurse
+        }
+        $goals += @('-f',"$snapshot/pom.xml")
+        if ($null -ne $SnapshotDirectory) { $SnapshotDirectory.Value = $snapshot }
+        Write-Host "MAIN_SNAPSHOT=$snapshot"
+    }
+    if ($CourseWeb) {
+        if ($Module -and $Module -ne 'app') { throw 'CourseWeb is a host runtime profile.' }
+        $goals += '-Pcourse-web'
+    }
     if ($Offline) {
         if (!(Test-Path "$env:MAVEN_USER_HOME/wrapper/dists/apache-maven-3.9.11/*/bin/mvn.cmd")) {
             throw 'Maven not cached. Run verify once online.'
