@@ -210,6 +210,119 @@ class MoocDirectoryTest {
         assertFalse(counts.containsKey("DIRECTORY"));
     }
 
+    @Test void bootstrapFamilyLiteralQueryIsClassifiedAndStillRejected() {
+        String literal = "https://mc.stu.126.net/rc/bootstraps/main/bootstrap.js?t=111";
+        home = "<script src='" + literal + "'></script><p>等待</p>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertEquals(1, counts.get("REQUIRED_SCRIPT"));
+        assertEquals(1, counts.get("BOOTSTRAP_SCRIPT"));
+        assertFalse(counts.containsKey("STATIC_HOST_UNMATCHED"));
+        assertFalse(counts.containsKey("OTHER_SOURCE_SCRIPT"));
+        assertEquals(List.of(HOME), requests);
+    }
+
+    @Test void knownAnalyticsAndPushScriptsStayBlockedAsOtherSources() {
+        home = "<script src='https://hm.baidu.com/hm.js'></script>"
+                + "<script src='https://zz.bdstatic.com/linksubmit/push.js'></script><p>等待</p>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(2, counts.get("BLOCK_SCRIPT"));
+        assertEquals(2, counts.get("REQUIRED_SCRIPT"));
+        assertEquals(2, counts.get("OTHER_SOURCE_SCRIPT"));
+        assertFalse(counts.containsKey("BOOTSTRAP_SCRIPT"));
+        assertFalse(counts.containsKey("STATIC_HOST_UNMATCHED"));
+        assertFalse(counts.containsKey("SHELL_VISIBLE"));
+        assertEquals(List.of(HOME), requests);
+    }
+
+    @Test void blockedScriptWaitsForDelayedEntryWithoutClickingIt() {
+        home = "<script src='https://invalid.example/missing.js'></script>"
+                + "<div id=late></div><script>setTimeout(() => {"
+                + "document.getElementById('late').innerHTML = "
+                + "\"<a role=button target=_blank href='/" + CENTER + "'>我的课程</a>\";"
+                + "}, 300)</script>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertEquals(1, counts.get("SHELL_VISIBLE"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+        assertEquals(List.of(HOME), requests);
+    }
+
+    @Test void blockedScriptWithNoEntryExitsAfterBoundedWaitWithoutTimeout() {
+        home = "<script src='https://invalid.example/missing.js'></script><p>等待</p>";
+        var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(6));
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> connector.match(query)).reason());
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertEquals(1, counts.get("CLOSE"));
+        assertFalse(counts.containsKey("TIMEOUT"));
+        assertFalse(counts.containsKey("SHELL_VISIBLE"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+        assertEquals(List.of(HOME), requests);
+    }
+
+    @Test void blockedScriptWaitsForStableLoginPrompt() {
+        home = "<script src='https://invalid.example/missing.js'></script>"
+                + "<div id=late></div><script>setTimeout(() => {"
+                + "document.getElementById('late').innerHTML = '<button>登录/注册</button>';"
+                + "}, 250)</script>";
+        assertEquals(LOGIN_REQUIRED, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(1, counts.get("LOGIN_VISIBLE"));
+        assertEquals(1, counts.get("SHELL_VISIBLE"));
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+        assertEquals(List.of(HOME), requests);
+    }
+
+    @Test void delayedEntryReplacingTransientLoginIsNotLoginExpiry() throws Exception {
+        home = "<div id=late><button>登录/注册</button></div><script>setTimeout(() => {"
+                + "document.getElementById('late').innerHTML = "
+                + "\"<a role=button target=_blank href='/" + CENTER + "'>我的课程</a>\";"
+                + "}, 300)</script>";
+        smoke();
+        assertEquals(1, counts.get("SHELL_VISIBLE"));
+        assertEquals(1, counts.get("MATCH_COUNT"));
+        assertFalse(counts.containsKey("LOGIN_VISIBLE"));
+    }
+
+    @Test void blockedScriptTransientLoginReplacementIsNotLoginExpiry() {
+        home = "<script src='https://invalid.example/missing.js'></script>"
+                + "<div id=late><button>登录/注册</button></div><script>setTimeout(() => {"
+                + "document.getElementById('late').innerHTML = "
+                + "\"<a role=button target=_blank href='/" + CENTER + "'>我的课程</a>\";"
+                + "}, 300)</script>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertEquals(1, counts.get("SHELL_VISIBLE"));
+        assertFalse(counts.containsKey("LOGIN_VISIBLE"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+        assertEquals(List.of(HOME), requests);
+    }
+
+    @Test void blockedScriptPageErrorIsRecordedSeparatelyFromTimeout() {
+        home = "<script src='https://invalid.example/missing.js'></script>"
+                + "<script>setTimeout(() => { throw new Error('synthetic'); }, 0)</script><p>等待</p>";
+        var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(6));
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> connector.match(query)).reason());
+        assertEquals(1, counts.get("PAGE_ERROR"));
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertFalse(counts.containsKey("TIMEOUT"));
+        assertFalse(counts.containsKey("SHELL_VISIBLE"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+        assertEquals(1, counts.get("CLOSE"));
+    }
+
+    @Test void blockedHomeWithoutKnownEntryDoesNotClickOtherVisibleLinks() {
+        home = "<script src='https://invalid.example/missing.js'></script>"
+                + "<a href='/unreviewed'>其他入口</a>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(List.of(HOME), requests);
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertFalse(counts.containsKey("SHELL_VISIBLE"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+    }
+
     @Test void bootstrapFamilyPatternRejectsFakeHostAndParameterInjection() {
         String fake = "https://mc.stu.126.net.evil.example/rc/bootstraps/main/bootstrap.js%3Ft=111";
         String injected = BOOTSTRAP + "111%26next=1";
@@ -453,6 +566,8 @@ class MoocDirectoryTest {
         assertEquals("HOME=1", DirectorySmoke.diagnosticLine("HOME", 1));
         assertEquals("ROW_COUNT=0", DirectorySmoke.diagnosticLine("ROW_COUNT", 0));
         assertEquals("HOME_REDIRECT=1", DirectorySmoke.diagnosticLine("HOME_REDIRECT", 1));
+        assertEquals("QUERY_REDIRECT_BLOCKED=1",
+                DirectorySmoke.diagnosticLine("QUERY_REDIRECT_BLOCKED", 1));
         assertNull(DirectorySmoke.diagnosticLine("UNKNOWN", 1));
         assertNull(DirectorySmoke.diagnosticLine("HOME", -1));
         assertNull(DirectorySmoke.diagnosticLine("HOME", null));

@@ -24,7 +24,9 @@ final class MoocBrowser implements Pages {
     private static final Pattern TERM = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)|20\\d\\d[-年春秋][^\\n]{0,24}学期");
     private static final Pattern TASK = Pattern.compile("作业|测验|测试");
     private static final Pattern PUBLIC_BOOTSTRAP_URL = Pattern.compile(
-            "https://mc\\.stu\\.126\\.net/rc/bootstraps/main/bootstrap\\.js%3Ft=[0-9]{1,32}");
+            "https://mc\\.stu\\.126\\.net/rc/bootstraps/main/bootstrap\\.js(?:%3Ft=|\\?t=)[0-9]{1,32}");
+    private static final double HOME_BLOCK_GRACE_MS = 2000;
+    private static final double HOME_LOGIN_STABLE_MS = 2000;
     private static final Pattern STATIC_SCRIPT_HOST = Pattern.compile(
             "(?:[a-zA-Z0-9-]+\\.)*(?:icourse163\\.org|edu-image\\.nosdn\\.127\\.net|"
                     + "edu-cms\\.nosdn\\.127\\.net|edu-ws\\.nosdn\\.127\\.net|"
@@ -66,6 +68,16 @@ final class MoocBrowser implements Pages {
         boolean shown = login(page);
         if (shown) visible(LOGIN_VISIBLE);
         return shown;
+    }
+
+    private boolean stableLogin(Page page, Locator mine, Locator personal) {
+        try {
+            page.waitForCondition(() -> mine.isVisible() || personal.isVisible() || !login(page),
+                    new Page.WaitForConditionOptions().setTimeout(HOME_LOGIN_STABLE_MS));
+            return false;
+        } catch (TimeoutError stillVisible) {
+            return !mine.isVisible() && !personal.isVisible() && login(page);
+        }
     }
 
     private boolean publicCourse() { return query.section().equals("mooc"); }
@@ -245,13 +257,37 @@ final class MoocBrowser implements Pages {
         check();
         Signal.HOME.emit(sink, 1);
         var home = browser.newPage();
+        home.onPageError(error -> PAGE_ERROR.emit(sink, 1));
         navigate(home, HOME);
         if (homeAddress(home.url()) && !home.url().equals(HOME)) visible(HOME_REDIRECT);
         var mine = named(home, AriaRole.BUTTON, "我的课程");
         var personal = named(home, AriaRole.LINK, "个人中心");
-        home.waitForCondition(() -> blocked || mine.isVisible() || personal.isVisible() || loginVisible(home));
-        if (mine.isVisible() || personal.isVisible() || loginVisible(home)) visible(SHELL_VISIBLE);
-        if (loginVisible(home)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        while (true) {
+            home.waitForCondition(() -> blocked || mine.isVisible() || personal.isVisible() || login(home));
+            if (mine.isVisible() || personal.isVisible()) break;
+            if (blocked && !login(home)) {
+                try {
+                    home.waitForCondition(() -> mine.isVisible() || personal.isVisible() || login(home),
+                            new Page.WaitForConditionOptions().setTimeout(HOME_BLOCK_GRACE_MS));
+                } catch (TimeoutError ignored) {
+                    // No legal entry was visible during the bounded grace period.
+                }
+                if (mine.isVisible() || personal.isVisible()) break;
+                if (!login(home)) break;
+            }
+            if (!mine.isVisible() && !personal.isVisible() && login(home)) {
+                if (stableLogin(home, mine, personal)) {
+                    visible(LOGIN_VISIBLE);
+                    visible(SHELL_VISIBLE);
+                    throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+                }
+                if (mine.isVisible() || personal.isVisible()) break;
+                if (blocked) break;
+                continue;
+            }
+            break;
+        }
+        if (mine.isVisible() || personal.isVisible()) visible(SHELL_VISIBLE);
         available(!blocked);
         require(homeAddress(home.url()));
         DIRECTORY.emit(sink, 1);
@@ -343,11 +379,48 @@ final class MoocBrowser implements Pages {
             scriptOutcome(request);
             if (essential(request)) blocked = true;
             route.abort();
-        } else {
+        } else if (replay != null) {
             allowedRequests.add(request);
-            if (replay != null) replay.accept(route);
-            else route.resume();
+            replay.accept(route);
+        } else {
+            handleNetworkRequest(route);
         }
+    }
+
+    private void handleNetworkRequest(Route route) {
+        var request = route.request();
+        MoocRedirectGuard.Outcome outcome = MoocRedirectGuard.handle(route);
+        switch (outcome) {
+            case FOLLOWED -> { }
+            case NOT_MODIFIED -> NOT_MODIFIED.emit(sink, 1);
+            case REDIRECT_BLOCKED -> blockRedirect(request, false, false);
+            case LOGIN_REDIRECT_BLOCKED -> blockRedirect(request, true, false);
+            case QUERY_REDIRECT_BLOCKED -> blockRedirect(request, false, true);
+            case LOGIN_QUERY_REDIRECT_BLOCKED -> blockRedirect(request, true, true);
+            case HTTP_ERROR, FAILED -> {
+                loadFailed(request);
+                if (essential(request)) blocked = true;
+            }
+        }
+    }
+
+    private void blockRedirect(Request request, boolean login, boolean query) {
+        REDIRECT_BLOCKED.emit(sink, 1);
+        if (login) LOGIN_REDIRECT_BLOCKED.emit(sink, 1);
+        if (query) QUERY_REDIRECT_BLOCKED.emit(sink, 1);
+        if (request.isNavigationRequest()) {
+            blockedNavigation = true;
+        } else {
+            BLOCK_RESOURCE.emit(sink, 1);
+            switch (request.resourceType()) {
+                case "script" -> BLOCK_SCRIPT.emit(sink, 1);
+                case "stylesheet" -> BLOCK_STYLE.emit(sink, 1);
+                case "xhr", "fetch" -> BLOCK_DATA.emit(sink, 1);
+                default -> BLOCK_OTHER.emit(sink, 1);
+            }
+            scriptOutcome(request);
+        }
+        if (request.isNavigationRequest() || essential(request)) blocked = true;
     }
 
     static boolean publishedAsset(String url, String method, String type) {
