@@ -11,6 +11,7 @@ import org.quietcampus.domain.SourceKey;
 import org.quietcampus.mooc.MoocPlugin;
 import org.quietcampus.mooc.MoocPractice;
 import org.quietcampus.mooc.MoocRehearsal;
+import org.quietcampus.yuketang.YuketangPractice;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -38,7 +39,12 @@ final class PracticeCourses {
                 MoocPractice.CLASS.source(), "同步 SPOC · 班级样本"),
                 Optional.of(draft -> new MoocRehearsal(draft.requestId(), mooc.read(draft.source().target()))
                         .replay(draft)), Optional.of(PracticeCourses::example));
-        return examples(base).withOption("中国大学 MOOC 与 SPOC", courses);
+        var classroom = new YuketangPractice(clock);
+        var yuketang = new CourseSources.Provider(classroom,
+                Map.of(YuketangPractice.SOURCE, "雨课堂 · 大学物理样本"),
+                Optional.of(classroom::replay), Optional.of(PracticeCourses::example));
+        return examples(base).withOption("中国大学 MOOC 与 SPOC", courses)
+                .withOption("雨课堂", yuketang);
     }
 
     static CourseSources examples(Instant base) {

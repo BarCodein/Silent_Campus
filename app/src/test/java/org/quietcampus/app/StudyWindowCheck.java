@@ -302,6 +302,7 @@ public final class StudyWindowCheck {
         }
         System.out.println("STUDY_WINDOW_OK checks=" + checks + " paste=5 plugin=5 png=1 pdf=1 reopened=true taskDraft=true");
         verifyCourses();
+        verifyInstalledPlatforms();
     }
 
     private void verifyCourses() throws Exception {
@@ -376,14 +377,102 @@ public final class StudyWindowCheck {
     }
 
     private void selectCourse() throws Exception {
+        selectCourse("数学小测");
+    }
+
+    private void selectCourse(String query) throws Exception {
         clickText("任务");
-        edit("workspace-search", "数学小测");
+        edit("workspace-search", query);
         until("course selected", () -> {
             if (!(node("entries") instanceof ListView<?> entries) || entries.getItems().size() != 1) return false;
             entries.getSelectionModel().selectFirst();
             return true;
         });
         click("study-course-quiz");
+    }
+
+    private void verifyInstalledPlatforms() throws Exception {
+        var first = start();
+        String[] queries = {"公开课 基础运算测验", "SPOC 基础运算测验", "雨课堂 数学基础"};
+        String written = "首项为 2，公差为 3。\n第十项为 2 + 9 × 3 = 29。";
+        try {
+            first.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            clickText("来源");
+            until("independent platform buttons", () -> visible("load-platform-mooc")
+                    && visible("load-platform-yuketang") && !visible("load-course-samples"));
+            screenshot("platform-choices", "source-summary");
+            click("load-platform-mooc");
+            until("only classroom still offered", () -> visible("load-platform-yuketang")
+                    && !visible("load-platform-mooc"));
+            click("load-platform-yuketang");
+            until("classroom active", () -> !visible("load-platform-yuketang"));
+            clickText("简报");
+            edit("workspace-search", "量子力学");
+            expect("detail-title", "量子力学");
+            for (int index = 0; index < queries.length; index++) {
+                selectCourse(queries[index]);
+                expect("study-note", "已核对课程题面");
+                expect("quiz-count", "1 / 3");
+                expect("quiz-progress", "已填 0 题");
+                click("quiz-rehearse-example");
+                expect("study-note", "已填 2 题，未动 1 题");
+                click(index == 1 ? "quiz-choice-A" : "quiz-choice-B");
+                if (index == 2) {
+                    click("quiz-next");
+                    click("quiz-choice-A");
+                    click("quiz-choice-C");
+                }
+                click("quiz-rehearse");
+                expect("study-note", index == 2 ? "我的答案 · 本地回读一致，已填 2 题" : "我的答案 · 本地回读一致，已填 1 题");
+                if (index == 2) screenshot("platform-yuketang");
+                click("study-save");
+                expect("study-note", "已加密保存");
+                closeStudy();
+            }
+            selectCourse("SPOC 等差数列作业");
+            expect("quiz-count", "1 / 2");
+            until("no unrelated example answer", () -> !visible("quiz-rehearse-example"));
+            edit("quiz-answer", "14");
+            click("quiz-next");
+            edit("quiz-answer", written);
+            click("quiz-rehearse");
+            expect("study-note", "本地回读一致，已填 2 题，未动 0 题");
+            screenshot("platform-written");
+            click("study-save");
+            expect("study-note", "已加密保存");
+            closeStudy();
+        } finally {
+            first.close();
+            first.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
+        var reopened = start();
+        try {
+            reopened.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            clickText("来源");
+            until("all choices restored", () -> !visible("load-platform-mooc") && !visible("load-platform-yuketang"));
+            for (int index = 0; index < queries.length; index++) {
+                selectCourse(queries[index]);
+                expect("study-note", "已核对题面并恢复加密草稿");
+                String choice = index == 1 ? "quiz-choice-A" : "quiz-choice-B";
+                until("answer isolated by binding", () -> node(choice) instanceof RadioButton b && b.isSelected());
+                expect("quiz-progress", index == 2 ? "已填 2 题" : "已填 1 题");
+                closeStudy();
+            }
+            selectCourse("SPOC 等差数列作业");
+            expect("study-note", "已核对题面并恢复加密草稿");
+            until("fill text recovered", () -> field("quiz-answer").equals("14"));
+            click("quiz-next");
+            until("multiline recovered", () -> field("quiz-answer").equals(written));
+            closeStudy();
+            edit("workspace-search", "公开课 基础运算测验");
+            expect("detail-title", "基础运算测验");
+            screenshot("platform-mooc", "entries");
+        } finally {
+            reopened.close();
+            reopened.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
+        if (sends.get() != 2 || StudyBudget.used(directory) != 800) throw new AssertionError("Unexpected model call");
+        System.out.println("PLATFORM_WINDOW_OK totalChecks=" + checks + " scopes=3 reopened=true sends=0");
     }
 
     private void verifyDelayedPreview() throws Exception {

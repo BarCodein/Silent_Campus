@@ -23,7 +23,7 @@ try {
         $goals += '-o'
     }
     if ($Module) {
-        if ($Module -in 'plugins/teaching','plugins/yuketang') {
+        if ($Module -eq 'plugins/teaching') {
             $goals += '-P' + $Module.Split('/')[-1]
         }
         if ($Task -notin 'test','verify') { throw 'Module selection only applies to test or verify.' }

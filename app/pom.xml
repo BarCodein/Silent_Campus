@@ -55,6 +55,11 @@
             <artifactId>mooc</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>org.quietcampus</groupId>
+            <artifactId>yuketang</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>

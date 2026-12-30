@@ -16,6 +16,7 @@
         <module>plugins/demo</module>
         <module>plugins/dingtalk</module>
         <module>plugins/mooc</module>
+        <module>plugins/yuketang</module>
         <module>app</module>
     </modules>
     <profiles>
@@ -23,12 +24,6 @@
             <id>teaching</id>
             <modules>
                 <module>plugins/teaching</module>
-            </modules>
-        </profile>
-        <profile>
-            <id>yuketang</id>
-            <modules>
-                <module>plugins/yuketang</module>
             </modules>
         </profile>
     </profiles>

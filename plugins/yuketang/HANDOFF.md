@@ -1,5 +1,11 @@
 # DPSK C · 雨课堂交接
 
+## 后续单线集成
+
+原交付 `6815d78`。桌面通过 `YuketangPractice` 使用 `YuketangPlugin` 的目录、分页题面、历史和课堂事件处理，关闭时一并释放传输。新增 `QuizPreviewTest.absentEntryRevokesCachedPreviewWithoutInventingDeletion`。原实现面对后续完整目录缺项，仍可重开缓存题面。现在撤销该来源缺项的预览与布局，保留历史和版本校验，重新出现后再核验。
+
+合成事件在重启时重放，恢复课次和目录。用户可见依据存入加密收件箱，稳定的来源、事件键与修订配合宿主提醒回执防重。未持久化完整内存事件账本，任意实站流断点恢复仍待验证。见[宿主验收](../../app/HANDOFF.md)。以下为 C 线原交付。
+
 **状态：C1–C3 的离线合成实现与测试已完成，真实平台未接入、未实测。** 依据[任务书](../../docs/development/yuketang.md)、[公共样例与冻结边界](../../docs/development/README.md)、[开源选型](../../docs/development/references.md)、[上游复验记录](../../docs/research/yuketang-helper-runtime.md)、[日志与题面 P0](../../docs/research/yuketang-quiz-p0.md) 和[插件 v1](../../docs/architecture/plugins.md)。所有业务实现与测试均为 Java 21 独立编写，包 `org.quietcampus.yuketang` 单层；未复制上游 Python 代码、资源、测试或默认动作。
 
 任务书技术基线为 `8abcdbe`；本机开工时观察到仓库 HEAD 为 `0ad2ef6`，工作树同时包含其他开发线和既有未提交的 P0、研究文档、个人文件。这些内容全部保留，未读取或修改其正文，未使用共享 Git 索引，未提交、推送、切分支、清理或还原任何内容。

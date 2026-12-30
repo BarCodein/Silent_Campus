@@ -21,6 +21,7 @@ import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
 import org.quietcampus.mooc.MoocPractice;
+import org.quietcampus.yuketang.YuketangPractice;
 import org.quietcampus.storage.PrivateWorkspace;
 
 import javax.crypto.spec.SecretKeySpec;
@@ -53,8 +54,12 @@ class CourseWorkspaceTest {
     private static final class Recording implements PersonalHost.Screen {
         private final LinkedBlockingQueue<WorkspaceSnapshot> frames = new LinkedBlockingQueue<>();
         private final AtomicInteger notices = new AtomicInteger();
+        private final LinkedBlockingQueue<String> lessonAlerts = new LinkedBlockingQueue<>();
         @Override public void publish(WorkspaceSnapshot snapshot) { frames.add(snapshot); }
-        @Override public void message(String eventId, ItemKey item) { notices.incrementAndGet(); }
+        @Override public void message(String eventId, ItemKey item) {
+            notices.incrementAndGet();
+            if (item.source().equals(YuketangPractice.SOURCE)) lessonAlerts.add(eventId);
+        }
         @Override public void task(String eventId, UUID task) { notices.incrementAndGet(); }
 
         WorkspaceSnapshot settled() throws Exception {
@@ -222,7 +227,7 @@ class CourseWorkspaceTest {
             assertFalse(study.platformExamples().containsKey("mooc"));
             assertTrue(study.offersCourses());
             assertEquals(4, data.states().size());
-            assertEquals(11, data.items().size());
+            assertEquals(13, data.items().size());
             assertNotEquals(data.states().get(main).cursor(), data.states().get(branch).cursor());
             for (var source : List.of(main, branch)) {
                 assertEquals(SourceState.Status.CURRENT, data.states().get(source).status());
@@ -240,7 +245,7 @@ class CourseWorkspaceTest {
         }
         try (var host = start(record, null)) {
             var data = record.settled();
-            assertEquals(11, data.items().size());
+            assertEquals(13, data.items().size());
             assertTrue(data.activity().get(branch).paused());
             var draft = await(host.study().orElseThrow().load(Optional.of(slot))).draft().orElseThrow();
             assertEquals(draft.quizFingerprint().orElseThrow(), await(openQuiz(host, data, main).read()).fingerprint());
@@ -250,7 +255,7 @@ class CourseWorkspaceTest {
             assertThrows(ExecutionException.class, () -> await(openQuiz(host, current, branch).rehearse(
                     draft.quizFingerprint().orElseThrow(), await(openQuiz(host, current, main).read()).questions(),
                     draft.answers(), false)));
-            assertEquals(11, current.items().size());
+            assertEquals(13, current.items().size());
         }
     }
 
@@ -279,6 +284,91 @@ class CourseWorkspaceTest {
             assertEquals(full.tasks(), repeated.tasks());
             assertEquals(reminders, record.notices.get());
             assertEquals(7, repeated.items().size());
+        }
+    }
+
+    @Test void passiveHomeworkAcceptsWrittenDraftsButAnActiveSubmissionIsNotOpened() throws Exception {
+        var record = new Recording();
+        try (var host = start(record, null)) {
+            record.settled();
+            var study = host.study().orElseThrow();
+            await(study.enablePlatformExample("mooc"));
+            var data = record.settled();
+            var items = data.items().stream().filter(i -> i.key().source().equals(MoocPractice.CLASS.source())
+                    && i.kind() == RawItem.Kind.ASSIGNMENT).toList();
+            var written = items.stream().filter(i -> i.title().equals("等差数列作业")).findFirst().orElseThrow();
+            var preview = study.courseQuiz(linked(data, written), written).orElseThrow();
+            var fresh = await(preview.read());
+            assertFalse(preview.hasExample());
+            assertEquals(new WorkspaceStudy.Readback(2, 0, false), await(preview.rehearse(fresh.fingerprint(),
+                    fresh.questions(), List.of("14", "第十项为 2 + 9 × 3。\n结果是 29。"), false)));
+            var restricted = items.stream().filter(i -> i.title().equals("数列观察报告")).findFirst().orElseThrow();
+            var unsafe = study.courseQuiz(linked(data, restricted), restricted).orElseThrow();
+            var failed = assertThrows(ExecutionException.class, () -> await(unsafe.read()));
+            assertEquals(WorkspaceStudy.NoPreview.Reason.NO_ENTRY,
+                    assertInstanceOf(WorkspaceStudy.NoPreview.class, failed.getCause()).reason());
+        }
+    }
+
+    @Test void classroomRebuildsItsDirectoryAndDoesNotResendAcknowledgedEvents() throws Exception {
+        var record = new Recording();
+        var source = YuketangPractice.SOURCE;
+        UUID slot;
+        try (var host = start(record, null)) {
+            record.settled();
+            var study = host.study().orElseThrow();
+            assertTrue(await(study.enablePlatformExample("yuketang")));
+            var data = record.settled();
+            assertEquals(SourceState.Status.CURRENT, data.states().get(source).status());
+            assertEquals(3, data.states().size());
+            var observations = data.items().stream().filter(i -> i.key().source().equals(source)).toList();
+            assertEquals(4, observations.size());
+            assertEquals(1, observations.stream().filter(i -> i.kind() == RawItem.Kind.LESSON).count());
+            assertEquals(2, observations.stream().filter(i -> i.kind() == RawItem.Kind.ANNOUNCEMENT).count());
+            assertTrue(observations.stream().allMatch(i -> i.progress() == RawItem.Progress.UNKNOWN));
+            assertEquals(3, data.tasks().size());
+            var alert = record.lessonAlerts.poll(3, TimeUnit.SECONDS);
+            assertNotNull(alert);
+            await(host.execute(new WorkspaceCommand.Reminder(alert, Optional.empty())));
+            record.settled();
+            slot = saveAndCheck(host, data, source);
+            await(host.execute(new WorkspaceCommand.Refresh()));
+            var repeated = record.settled();
+            assertEquals(data.tasks(), repeated.tasks());
+            assertEquals(data.items(), repeated.items());
+            assertTrue(record.lessonAlerts.isEmpty());
+        }
+        try (var host = start(record, null)) {
+            var data = record.settled();
+            assertEquals(9, data.items().size());
+            var study = host.study().orElseThrow();
+            var draft = await(study.load(Optional.of(slot))).draft().orElseThrow();
+            assertEquals(draft.quizFingerprint().orElseThrow(), await(openQuiz(host, data, source).read()).fingerprint());
+            assertEquals(List.of("B", "AC", ""), draft.answers());
+            assertTrue(await(study.enablePlatformExample("mooc")));
+            var all = record.settled();
+            assertEquals(5, all.states().size());
+            assertEquals(17, all.items().size());
+            var mooc = openQuiz(host, all, MoocPractice.COURSE.source());
+            var quiz = await(mooc.read());
+            assertEquals(quiz.questions(), await(openQuiz(host, all, source).read()).questions());
+            assertThrows(ExecutionException.class, () -> await(mooc.rehearse(draft.quizFingerprint().orElseThrow(),
+                    quiz.questions(), draft.answers(), false)));
+            assertTrue(study.platformExamples().isEmpty());
+            await(host.setPaused(source, true));
+            record.settled();
+        }
+        try (var host = start(record, null)) {
+            var data = record.settled();
+            assertEquals(17, data.items().size());
+            assertTrue(data.activity().get(source).paused());
+            assertThrows(ExecutionException.class, () -> await(openQuiz(host, data, source).read()));
+            assertEquals(3, await(openQuiz(host, data, MoocPractice.CLASS.source()).read()).questions().size());
+            await(host.setPaused(source, false));
+            var restored = record.settled();
+            assertEquals(3, await(openQuiz(host, restored, source).read()).questions().size());
+            assertEquals(slot, linked(restored, assessment(restored, source)).id());
+            assertTrue(record.lessonAlerts.isEmpty());
         }
     }
 
