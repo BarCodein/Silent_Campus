@@ -5,6 +5,7 @@ import org.quietcampus.api.CampusPlugin;
 import org.quietcampus.api.InputFailure;
 import org.quietcampus.api.PullInput;
 import org.quietcampus.api.PushInput;
+import org.quietcampus.api.QuizInput;
 import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 
@@ -23,14 +24,19 @@ import java.util.function.Consumer;
 /** 只加载已信任的类路径。注册不授予写入权限。 */
 public final class PluginCatalog implements AutoCloseable {
     public record Capabilities(CampusPlugin.Origin origin, boolean pull, boolean push,
-                               boolean output, boolean enabled) {}
+                               boolean output, boolean enabled, boolean quizInput) {
+        public Capabilities(CampusPlugin.Origin origin, boolean pull, boolean push, boolean output, boolean enabled) {
+            this(origin, pull, push, output, enabled, false);
+        }
+    }
 
     record Entry(String id, CampusPlugin plugin, CampusPlugin.Origin origin) {}
     record DemoOutput(ActionOutput plugin, long epoch) {}
 
     private final Map<String, Entry> plugins;
     private final Set<String> enabled = new HashSet<>();
-    private final Map<String, Long> outputEpoch = new HashMap<>();
+    private final Map<String, Long> epochs = new HashMap<>();
+    private final Set<SourceKey> readingQuiz = new HashSet<>();
     private final Map<SourceKey, PullSession> pulls = new HashMap<>();
     private final Map<SourceKey, CompletableFuture<Void>> releaseSignals = new HashMap<>();
     private final Set<ManagedSubscription> subscriptions = new HashSet<>();
@@ -66,7 +72,8 @@ public final class PluginCatalog implements AutoCloseable {
                 || plugin.apiMajor() != CampusPlugin.API_MAJOR) {
             throw new IllegalArgumentException("Invalid or incompatible plugin");
         }
-        if (!(plugin instanceof PullInput || plugin instanceof PushInput || plugin instanceof ActionOutput)) {
+        if (!(plugin instanceof PullInput || plugin instanceof PushInput || plugin instanceof ActionOutput
+                || plugin instanceof QuizInput)) {
             throw new IllegalArgumentException("Plugin declares no capability");
         }
         return new Entry(id, plugin, origin);
@@ -81,7 +88,7 @@ public final class PluginCatalog implements AutoCloseable {
         var result = new HashMap<String, Capabilities>();
         plugins.forEach((id, entry) -> result.put(id, new Capabilities(entry.origin(),
                 entry.plugin() instanceof PullInput, entry.plugin() instanceof PushInput,
-                entry.plugin() instanceof ActionOutput, enabled.contains(id))));
+                entry.plugin() instanceof ActionOutput, enabled.contains(id), entry.plugin() instanceof QuizInput)));
         return Map.copyOf(result);
     }
 
@@ -134,13 +141,54 @@ public final class PluginCatalog implements AutoCloseable {
                 || !(entry.plugin() instanceof ActionOutput output)) {
             throw new SecurityException("Demo output unavailable");
         }
-        return new DemoOutput(output, outputEpoch.getOrDefault(id, 0L));
+        return new DemoOutput(output, epochs.getOrDefault(id, 0L));
+    }
+
+    /** Caller selects an authorized target first. No implicit read from the background scheduler. */
+    public QuizReview readQuiz(QuizInput.Target target, CampusPlugin.Origin origin)
+            throws InputFailure, InterruptedException {
+        var source = target.item().source();
+        var id = source.pluginId();
+        var entry = requireKnown(id);
+        if (entry.origin() != origin || !(entry.plugin() instanceof QuizInput input)) {
+            throw new IllegalArgumentException("Quiz input unavailable in this mode");
+        }
+        long epoch;
+        synchronized (this) {
+            requireEnabled(id);
+            if (Thread.interrupted()) throw new InterruptedException();
+            if (pulls.containsKey(source) || !readingQuiz.add(source)) throw new IllegalStateException("Source busy");
+            epoch = epochs.getOrDefault(id, 0L);
+        }
+        try {
+            QuizReview review;
+            try {
+                var sheet = input.read(target);
+                if (sheet == null || !target.equals(sheet.target())) {
+                    throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+                }
+                review = new QuizReview(sheet);
+            } catch (RuntimeException invalid) {
+                throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+            }
+            synchronized (this) {
+                if (Thread.interrupted() || epoch != epochs.getOrDefault(id, 0L) || !enabled.contains(id)) {
+                    throw new InterruptedException("Quiz input no longer active");
+                }
+                return review;
+            }
+        } finally {
+            synchronized (this) {
+                readingQuiz.remove(source);
+                notifyReleased(source);
+            }
+        }
     }
 
     /** 单页和调度入口共享同一个来源占用表，取消后仍等旧调用退出才可重入。 */
     synchronized PullSession openPull(SourceKey source, CampusPlugin.Origin mode, Clock clock) {
         var input = requirePull(source.pluginId(), mode);
-        if (pulls.containsKey(source)) {
+        if (pulls.containsKey(source) || readingQuiz.contains(source)) {
             throw new IllegalStateException("Source busy");
         }
         var session = new PullSession(this, source, input, clock);
@@ -154,7 +202,7 @@ public final class PluginCatalog implements AutoCloseable {
      */
     public synchronized CompletionStage<Void> whenReleased(SourceKey source) {
         Objects.requireNonNull(source);
-        if (!pulls.containsKey(source)) {
+        if (!pulls.containsKey(source) && !readingQuiz.contains(source)) {
             return CompletableFuture.completedStage(null);
         }
         return releaseSignals.computeIfAbsent(source, ignored -> new CompletableFuture<>()).minimalCompletionStage();
@@ -162,12 +210,13 @@ public final class PluginCatalog implements AutoCloseable {
 
     synchronized void release(PullSession session) {
         if (pulls.remove(session.source(), session)) {
-            var signal = releaseSignals.remove(session.source());
-            if (signal != null) {
-                // 后续回调可能重新拉取或等待本轮结果，不能在持锁的工作线程执行。
-                signal.completeAsync(() -> null, Thread::startVirtualThread);
-            }
+            notifyReleased(session.source());
         }
+    }
+
+    private void notifyReleased(SourceKey source) {
+        var signal = releaseSignals.remove(source);
+        if (signal != null) signal.completeAsync(() -> null, Thread::startVirtualThread);
     }
 
     /** 只转发匹配来源的记录。关闭句柄或禁用插件后，旧回调不再被接纳。 */
@@ -233,7 +282,7 @@ public final class PluginCatalog implements AutoCloseable {
         synchronized (this) {
             closed |= shutdown;
             enabled.removeAll(ids);
-            ids.forEach(id -> outputEpoch.merge(id, 1L, Long::sum));
+            ids.forEach(id -> epochs.merge(id, 1L, Long::sum));
             pulls.forEach((source, session) -> {
                 if (ids.contains(source.pluginId())) {
                     session.cancel();

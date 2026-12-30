@@ -12,7 +12,52 @@
 | --- | --- | --- |
 | `PullInput` | 单个 SourceKey 和可选游标，返回不可变 Page | 已接入同步器 |
 | `PushInput` | 指定来源、记录回调和失败回调，返回可关闭的订阅 | 目录管理回调范围、禁用和关闭，尚无默认实时来源 |
-| `ActionOutput` | 声明操作名，接收幂等操作 UUID、目标、操作名与参数，返回确认、拒绝或未知 | 仅契约，宿主不执行 |
+| [`QuizInput`](../../plugin-api/src/main/java/org/quietcampus/api/QuizInput.java) | 指定一份已可只读查看的试卷，返回带题号及选项标识的完整题面 | 独立离线样卷走通正式工作台，真实教学平台待验证 |
+| `ActionOutput` | 声明操作名，接收幂等操作 UUID、目标、操作名与参数，返回确认、拒绝或未知 | 仅支持独立确认的模拟动作。读题插件无需提供此能力 |
+
+## 小测输入
+
+任务列表的一条 `RawItem.Kind.QUIZ` 说明有测验。它只提供列表中的标题、截止和已知进度。题目要通过额外的只读能力获取。下图中实线对应已有正式代码，样卷是本机固定数据。
+
+```mermaid
+flowchart LR
+    P[离线样卷插件] -->|QuizInput.Sheet| R[QuizReview]
+    T[粘贴题目] -->|StudyQuiz.parse| Q[有序题型、题干、选项]
+    R --> Q
+    Q --> A[本地核算与人工填写]
+    A --> S[加密草稿]
+    S --> V[核对题号和选项]
+    P -->|重新读取样卷| V
+```
+
+| v1 数据 | 语义 |
+| --- | --- |
+| `Target(ItemKey item, long revision, String attemptId)` | 完整来源、账号别名、课程范围及测验标识，另加版本与本次答题或预览批次。预先确认，不能为了发现编号而触发开考 |
+| `Sheet(Target target, List<Question> questions)` | 保留原顺序的 1 至 40 题。相同试卷中题号唯一，合计题面最多 20,000 字符 |
+| `Question(String id, Kind kind, String prompt, List<Choice> choices)` | 题号、题型、单行题干及有序选项。题型为单选、多选、判断、填空、简答 |
+| `Choice(String id, String text)` | 题内唯一的稳定标识和可见内容。判断须提供“正确”“错误”两个有标识的选项。填空或简答留空列表 |
+| `QuizReview.Answer` | 本地核对结果。含题号、选项标识列表或填答文字，二者都空表示未填。这份记录没有提交权限 |
+
+可以只实现一种能力。示例见 [PracticeQuizPlugin](../../plugins/demo/src/main/java/org/quietcampus/demo/PracticeQuizPlugin.java)。插件不依赖 core，也不能把题号替换为 UI 上的字母。宿主限定目标和模式，后台显式加载，不从消息中解析命令。
+
+```java
+var target = PracticeQuizPlugin.target();
+try (var catalog = new PluginCatalog(List.of(new PracticeQuizPlugin()))) {
+    var quiz = catalog.readQuiz(target, CampusPlugin.Origin.DEMO);
+    var idea = StudyQuiz.suggest(quiz.questions().getFirst());
+    // 此处模拟人工选择第一题的 C，其余尚未填答。
+    var fresh = catalog.readQuiz(target, CampusPlugin.Origin.DEMO);
+    var answers = quiz.reviewAgainst(fresh, List.of("C", "", "", "", ""));
+    // answers.getFirst().questionId() 为 q-71，selectedIds() 为 [c-456]。
+}
+```
+
+1. 插件取得的数据必须是可被动查看的题面。登录失效、自动开始计时、进入页面即签到、选择即提交、题干为图片且无法完整提取、标识不可靠或不完整时停止读取。不可填空卷。尚未核实上述边界的真实插件不要声称具备此能力。
+2. 目录按插件、模式和来源占用检查，禁用再启用会丢弃旧调用的返回。插件要响应中断，宿主持有读取线程并限制等待时间。插件目录只校验请求与返回是否相符，授权范围由宿主及适配器各自校验。
+3. [QuizReview](../../core/src/main/java/org/quietcampus/core/QuizReview.java) 直接映射结构化题面。工作台生成可编辑的文字副本时另作无损往返检查。不能无损表示时拒绝替换旧草稿。手动粘贴只产生练习副本，不分配平台标识。
+4. 保存草稿时，题面、答案与覆盖来源、题号、选项、顺序的校验值一同加密。恢复时不自动联网。主动核对须重新读取，范围、批次、版本、文字、题序、选项 ID 或顺序任一不一致均拒绝沿用。校验值不具有授权作用。对比结果既不判分，也不代表平台收到了答案。
+
+当前路径为“离线体验 → 作业与小测 → 小测助手 → 读取样卷”。另见[合成网页测试](../research/taskflow-p0.md)。MOOC 和雨课堂的任务清单插件尚未提供真实题面。
 
 ## 输入的约定
 
