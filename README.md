@@ -47,4 +47,4 @@ Windows 11 x64、PowerShell 7。实测 JDK 25.0.1，编译目标 Java 21。默�
 - [架构与边界](docs/architecture/p1.md)和[如何新增插件](docs/architecture/plugins.md)
 - [平台接口验证](docs/research/platform-interfaces-p0.md)
 
-个人工作区已接钉钉。MOOC、雨课堂各自使用独立的可选构建配置。本轮只准备并行边界，真实教学来源没有在应用中启用。
+个人工作区已接钉钉。MOOC 与雨课堂插件已纳入默认构建，在「离线体验 → 来源」单独启用。可从公开课、SPOC 或雨课堂任务核对题面、试填和重开加密草稿。详见[课程演示](docs/delivery/windows.md#从课程任务进入练习)。两个平台的真实传输仍待验证。

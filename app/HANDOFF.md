@@ -1,5 +1,36 @@
 # QuietCampus 应用交接
 
+## 2026-12-30 · 三线审查与桌面联调
+
+用户批准结束独立阶段后单线实施。审查用[公共样例及边界](../docs/development/README.md)、[平台选型及已验证范围](../docs/development/references.md)和[验收清单](../docs/tasks/coordination.md#平台调研与集成验收)。三个独立提交分别为主体 `7015a9a`、[MOOC](../plugins/mooc/HANDOFF.md) `c1ec41a` 和[雨课堂](../plugins/yuketang/HANDOFF.md) `6815d78`。以下结论仅适用于离线体验。
+
+### 装配与审查结果
+
+- 主体保留原基础样本的选择，给两个新插件各自增加显式启用入口。只有点击[来源页按钮](../docs/delivery/windows.md#从课程任务进入练习)后才同步相应样本。按插件记住启用选择，按完整来源保存暂停和同步状态。退出时宿主关闭教学适配器。个人工作区的钉钉路径、旧库和授权不变。
+- MOOC 在 `f3227da` 接入，`d6420fa` 增加可回顾的填空和多行简答。即使内容学期、测验名和本地编号相同，公开课与班级课的任务状态、草稿及恢复点也独立。两个入口各含四条记录。活动报告与互评可查看依据，未开放题面。样本选择题的演练回复不能用于文字作业。
+- 雨课堂目录取消列出某份测验后，原插件仍可能从旧缓存打开题面。先用 `QuizPreviewTest.absentEntryRevokesCachedPreviewWithoutInventingDeletion` 复现，再在 `9af0a99` 修复。完整目录缺项立即撤销该来源的访问，保留历史记录。演练控件读写串行。
+- `1c4e237` 装配 `YuketangPractice`，合成传输交给实际插件处理历史、倒序两页题面、开课和重复来题事件。重开后重放固定帧重建目录，收件箱及提醒回执经加密保存。验证不重复投递已确认提醒。未实现任意实站事件流的重启恢复。课堂日志、收到开课事件、本人入课和签到各自独立。
+
+### 可复现验收
+
+Windows x64、PowerShell 7、JDK 25.0.1、Java 21 语言级别。独立阶段的 A 线验收见下文，B 线复验模块 15 项，C 线复验模块 49 项，各自另有公共契约 7 项。合并后按下表分别验收，重跑的用例不累加。
+
+| 范围 | 方法及结果 |
+| --- | --- |
+| 默认工程 | `& ./tools/dev.ps1 verify -Offline` 通过 783 项，错误、失败和跳过均为零。含 app 107、MOOC 15、雨课堂 50。 |
+| 宿主与加密库 | [CourseWorkspaceTest](src/test/java/org/quietcampus/app/CourseWorkspaceTest.java) 12 项，含撤权、登录失效、来源间隔离、错误回读、写入草稿后重启、雨课堂目录恢复和重复事件。 |
+| 正式桌面窗口 | `& ./tools/dev.ps1 workspace-smoke -Offline` 通过工作区和扩展检查。[StudyWindowCheck](src/test/java/org/quietcampus/app/StudyWindowCheck.java) 累计 291 项，覆盖三个来源各试填两题留一题、不同手工答案重开不串用、两道文字作业正确回读。截图位于 `app/target-workspace-smoke/study-*/platform-*.png`。 |
+| Windows 本地构建 | 按[交付说明](../tools/release/HANDOFF.md)构建 0.2.0，包内 17 个 JAR，不含浏览器测试框架。安装器自测在新目录校验 194 份文件，便携入口、离线选择、密钥缺失不覆盖与恢复重试均通过。使用包内运行时在专用副本重跑课程窗口，`PACKAGED_PLATFORM_WINDOW_OK totalChecks=291 scopes=3 reopened=true sends=0`。未在个人目录安装或发布。 |
+| 源码包重建 | 从 `71750cb` 导出白名单 398 份文件，按[交付复验记录](../tools/release/HANDOFF.md)在空目录构建。含旧教学模块的 11 个模块共 823 项通过，跳过 0，另验收扩展示例的三个提供者、两次读取与重放、两条模拟命令和重载。 |
+
+### 下一步与边界
+
+本轮没有接触真实课程、模型、平台控件、提交或回执。两个插件均仅开放 DEMO，旧 `plugins/teaching` 仅作可选构建对照。先由后续平台接入负责人用已授权的专用会话独立验证身份、课程与清单，再检查同名入口及安全回顾页，遇到计次或自动保存先停止。雨课堂须另验真实课次及事件恢复。不得按课堂日志推断出勤，也不得重试历史结果未知的提交。跨平台的模型调用和写回另行验收。
+
+---
+
+以下保留独立阶段的记录与当时的交接安排。
+
 ## Astra A · 2026-12-30 · 主体离线验收
 
 按[主程序任务书](../docs/development/main.md)独立实施，代码起点 `0ad2ef6`，技术准备基线 `8abcdbe`。采用[选型记录](../docs/development/references.md)中的只读清单、任务判断与本地演练分离设计。按[平台验收清单](../docs/tasks/coordination.md#平台调研与集成验收)划分证据。本轮是宿主本机合成数据、JavaFX 实窗及内存空白控件验证。未加载第三方实现或 B、C 代码，未接账号、实站、真实控件、模型、提交或独立平台回执。未暂存、提交、推送。

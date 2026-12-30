@@ -1,6 +1,6 @@
 # 开发任务索引
 
-**当前在准备阶段，等待用户批准开工。** [三条开发线](../development/README.md)包括[Astra A 主体](../development/main.md)、[Astra B 中国大学 MOOC](../development/mooc.md)和[DPSK C 雨课堂](../development/yuketang.md)。每条线有独立的启动词、命令、验收表和交接位置。原 01 至 04 对话安排不再生效。
+**主体与两项教学插件的离线联调已通过。** [联调记录](../../app/HANDOFF.md)包含审查修复、打包复验及实站待验项。可按[演示步骤](../delivery/windows.md#从课程任务进入练习)试用。后续先核对真实账号与课程下的只读清单，再核对题面。[三条开发线](../development/README.md)的任务书、提示词和冻结边界保留作为历史记录，不启动并行工作或旧排程。
 
 ## 第一批独立开发对话（历史）
 
