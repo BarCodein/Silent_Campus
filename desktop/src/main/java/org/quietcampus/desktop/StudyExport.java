@@ -1,0 +1,91 @@
+package org.quietcampus.desktop;
+
+import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Clock;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CancellationException;
+
+/** A successful export publishes all pages together. Never replace an existing file or folder. */
+final class StudyExport {
+    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuuMMdd-HHmmss", Locale.ROOT);
+
+    record Result(Path directory, int pages) {
+        @Override public String toString() { return "Result[pages=" + pages + "]"; }
+    }
+
+    @FunctionalInterface
+    interface Encoder {
+        void encode(BufferedImage page, OutputStream output) throws IOException;
+    }
+
+    private StudyExport() {}
+
+    static Result png(StudyPaper paper, Path folder, Clock clock) throws IOException {
+        return write(paper, folder, clock, StudyExport::encode);
+    }
+
+    static Result write(StudyPaper paper, Path folder, Clock clock, Encoder encoder) throws IOException {
+        if (!folder.isAbsolute() || folder.toString().startsWith("\\\\")
+                || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Choose an existing local directory");
+        }
+        var parent = folder.toRealPath();
+        var name = "作业图片-" + STAMP.withZone(clock.getZone()).format(clock.instant());
+        var pending = Files.createTempDirectory(parent, ".qc-export-");
+        List<Path> created = new ArrayList<>();
+        try {
+            for (int i = 0; i < paper.count(); i++) {
+                check();
+                var file = pending.resolve(String.format(Locale.ROOT, "%02d.png", i + 1));
+                var page = paper.render(i);
+                try (var output = Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                    created.add(file);
+                    encoder.encode(page, output);
+                } finally {
+                    page.flush();
+                }
+            }
+            check();
+            for (int index = 1; index <= 100; index++) {
+                var destination = parent.resolve(index == 1 ? name : name + "-" + index);
+                try {
+                    Files.move(pending, destination);
+                    return new Result(destination, paper.count());
+                } catch (FileAlreadyExistsException occupied) {
+                    // A second export in this second gets its own directory, even with the same title.
+                }
+            }
+            throw new IOException("Too many exports in this second");
+        } catch (IOException | RuntimeException error) {
+            for (var file : created) {
+                try { Files.deleteIfExists(file); }
+                catch (IOException cleanup) { error.addSuppressed(cleanup); }
+            }
+            try { Files.deleteIfExists(pending); }
+            catch (IOException cleanup) { error.addSuppressed(cleanup); }
+            throw error;
+        }
+    }
+
+    private static void check() {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+    }
+
+    private static void encode(BufferedImage page, OutputStream output) throws IOException {
+        try (var stream = new MemoryCacheImageOutputStream(output)) {
+            if (!ImageIO.write(page, "png", stream)) throw new IOException("No PNG writer");
+        }
+    }
+}

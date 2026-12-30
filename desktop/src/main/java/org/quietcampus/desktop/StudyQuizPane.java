@@ -1,0 +1,285 @@
+package org.quietcampus.desktop;
+
+import javafx.geometry.Pos;
+import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.RadioButton;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.control.ToggleGroup;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.VBox;
+import org.quietcampus.core.StudyQuiz;
+import org.quietcampus.core.StudyQuiz.Kind;
+
+import java.util.List;
+import java.util.function.Consumer;
+
+import static org.quietcampus.desktop.Controls.*;
+
+final class StudyQuizPane {
+    private final StudyWindow owner;
+    private final Consumer<String> append;
+    private int index;
+    private final TextArea source = new TextArea();
+    private final StudySplit split;
+    private final Label count = label("", "muted");
+    private final Label progress = paragraph("", "accent-text");
+    private final VBox card = new VBox(12);
+    private final ScrollPane sheet = scroll("查看当前题和可用的计算建议");
+    private final Button previous = button("上一题", "回到上一题", "theme", () -> display(index - 1));
+    private final Button next = button("下一题", "查看下一题", "theme", () -> display(index + 1));
+    private final Button adopt = button("采用建议", "采用本题建议，不覆盖现有答案", "theme", this::adopt);
+    private final Button apply = button("填入空题", "仅给未填写且可核算的题目填入建议", "theme", this::apply);
+    private final Button add = button("追加到作业", "在文稿末尾追加当前答题记录，保留已有文稿", "change-status", this::append);
+    private final Button undo = button("还原题目", "还原解析时的原题，保留答题草稿", "text-button", this::restore);
+    private StudyQuizRun run;
+    private String lastAppend;
+
+    StudyQuizPane(StudyWindow owner, Consumer<String> append) {
+        this.owner = owner;
+        this.append = append;
+        source.setId("study-questions");
+        source.setPromptText("请粘贴题目。每道题用题型开头，选项从 A 开始。");
+        source.setAccessibleText("待解析的小测原文");
+        source.setWrapText(true);
+        source.setMinHeight(100);
+        owner.limit(source, 20000);
+        source.textProperty().addListener((o, old, value) -> {
+            owner.changed();
+            refresh();
+        });
+        VBox.setVgrow(source, Priority.ALWAYS);
+        var example = button("载入示例", "载入五类练习题，替换当前题目和答案", "text-button", this::example);
+        example.setId("quiz-sample");
+        var actions = new HBox(5, label("题目原文", "section-title"), spacer(), example);
+        actions.setAlignment(Pos.CENTER_LEFT);
+        var parse = button("解析题目", "解析本地小测，Ctrl + 回车", "change-status", this::parse);
+        parse.setId("quiz-parse");
+        undo.setId("quiz-restore");
+        undo.managedProperty().bind(undo.visibleProperty());
+        var editor = new VBox(10, actions, source,
+                paragraph("支持 [单选]、[多选]、[判断]、[填空]、[简答]。每题单独起行，选择题使用 A. 和 B. 标注选项。", "small"),
+                new FlowPane(8, 6, parse, undo));
+        editor.setMinHeight(0);
+        previous.setId("quiz-prev");
+        next.setId("quiz-next");
+        adopt.setId("quiz-apply-one");
+        apply.setId("quiz-apply-empty");
+        add.setId("quiz-append");
+        count.setId("quiz-count");
+        progress.setId("quiz-progress");
+        var nav = new HBox(9, previous, spacer(), count, spacer(), next);
+        nav.setAlignment(Pos.CENTER_LEFT);
+        card.getStyleClass().add("study-card");
+        sheet.setMinHeight(110);
+        sheet.setContent(card);
+        VBox.setVgrow(sheet, Priority.ALWAYS);
+        var result = new VBox(10, nav, sheet, progress, new FlowPane(10, 5, apply, add));
+        result.setMinHeight(0);
+        split = new StudySplit(editor, result, "编辑题目", "答题草稿");
+        display(0);
+    }
+
+    StudySplit content() { return split; }
+    String text() { return source.getText(); }
+    List<String> answers() { return run == null ? List.of() : run.saveFor(text()); }
+
+    void load(String text, StudyQuizRun saved) {
+        run = saved;
+        source.setText(text);
+        source.positionCaret(0);
+        display(0);
+    }
+
+    private void example() {
+        Runnable load = () -> {
+            load(StudyQuiz.sample(), null);
+            owner.changed();
+            parse();
+        };
+        if (text().isBlank() && (run == null || run.filled() == 0)) load.run();
+        else owner.ask("替换当前小测和答案？", "载入示例", load);
+    }
+
+    private void restore() {
+        if (run == null) return;
+        source.setText(run.source());
+        owner.note("已还原解析时的原题和选项顺序。", false);
+    }
+
+    private boolean current() { return run != null && text().equals(run.source()); }
+
+    void parse() {
+        if (current()) {
+            split.show(true);
+            owner.note("原题没有变化，已保留当前答案。", false);
+            return;
+        }
+        String snapshot = text();
+        Runnable read = () -> {
+            owner.note("正在本地解析题目…", false);
+            owner.work(() -> {
+                try { return StudyQuizRun.read(snapshot, List.of()); }
+                catch (IllegalArgumentException input) {
+                    throw new PaperFormula.LayoutError(input.getMessage());
+                }
+            }, parsed -> {
+                run = parsed;
+                display(0);
+                split.show(true);
+                owner.changed();
+                owner.note("只对可核算的算式给出建议。选择和填写仅修改本地草稿。", false);
+            }, "无法解析题目，请核对格式。");
+        };
+        if (run != null && run.filled() > 0) owner.ask("新题解析成功后将清空旧答案。", "重新解析", read);
+        else read.run();
+    }
+
+    private void refresh() {
+        boolean ready = current();
+        undo.setVisible(!ready && run != null);
+        sheet.setDisable(!ready && run != null);
+        previous.setDisable(!ready || index == 0);
+        next.setDisable(!ready || index == run.items().size() - 1);
+        add.setDisable(!ready || run.filled() == 0);
+        adopt.setDisable(!ready || !run.canApply(index));
+        apply.setDisable(!ready || java.util.stream.IntStream.range(0, run.items().size()).noneMatch(run::canApply));
+        if (ready) {
+            count.setText("第 " + (index + 1) + " / " + run.items().size() + " 题");
+            progress.setText("已填 " + run.filled() + " 题    ·    可核算 " + run.suggested() + " 题    ·    待填 "
+                    + (run.items().size() - run.filled()) + " 题");
+        } else {
+            count.setText(run == null ? "待解析" : "原题已修改");
+            progress.setText(run == null ? "支持四则、整数次幂、精确平方根和比较式。"
+                    : "请重新解析或还原题目。原先的答案不会套用到新题上。");
+        }
+    }
+
+    private void display(int selected) {
+        index = selected;
+        card.getChildren().clear();
+        sheet.setVvalue(0);
+        if (run == null) {
+            card.getChildren().addAll(label("先解析，再核对", "section-title"),
+                    paragraph("解析题目后，可逐题核对推算依据，或手动填写答案。"
+                            + "「填入空题」只会采用可核算的建议，保留你已经填写的内容。", "body"),
+                    paragraph("此处不连接教学网站，也不会提交答卷。", "muted"));
+        } else {
+            var item = run.items().get(index);
+            var q = item.question();
+            var kind = switch (q.kind()) {
+                case SINGLE -> "单选题";
+                case MULTIPLE -> "多选题";
+                case TRUE_FALSE -> "判断题";
+                case FILL -> "填空题";
+                case OPEN -> "简答题";
+            };
+            card.getChildren().addAll(label(kind, "badge", "accent"), paragraph(q.prompt(), "section-title"));
+            if (q.options().isEmpty()) freeText(q.kind() == Kind.OPEN);
+            else options(q);
+            var help = item.suggestion();
+            var answer = label(help.answer().map(a -> "建议答案  " + a).orElse("需人工核对"), "accent-text");
+            answer.setId("quiz-suggestion");
+            var info = new VBox(8, answer, paragraph(help.reason(), "muted"));
+            info.getStyleClass().add("study-explanation");
+            if (help.answer().isPresent()) info.getChildren().add(adopt);
+            card.getChildren().add(info);
+        }
+        refresh();
+    }
+
+    private void options(StudyQuiz.Question q) {
+        var group = new ToggleGroup();
+        for (int i = 0; i < q.options().size(); i++) {
+            String letter = Character.toString('A' + i);
+            String caption = letter + ".   " + q.options().get(i);
+            boolean chosen = run.answer(index).contains(letter);
+            javafx.scene.control.Labeled choice;
+            if (q.kind() == Kind.MULTIPLE) {
+                var check = new CheckBox(caption);
+                check.setSelected(chosen);
+                check.setOnAction(e -> {
+                    var value = run.answer(index);
+                    if (!check.isSelected()) value = value.replace(letter, "");
+                    else value = (value + letter).chars().sorted().collect(StringBuilder::new,
+                            StringBuilder::appendCodePoint, StringBuilder::append).toString();
+                    answer(value);
+                });
+                choice = check;
+            } else {
+                var radio = new RadioButton(caption);
+                radio.setToggleGroup(group);
+                radio.setSelected(chosen);
+                radio.setOnAction(e -> answer(letter));
+                choice = radio;
+            }
+            choice.setId("quiz-choice-" + letter);
+            choice.setWrapText(true);
+            choice.setMaxWidth(Double.MAX_VALUE);
+            choice.setMinHeight(Region.USE_PREF_SIZE);
+            card.getChildren().add(choice);
+        }
+        var clear = button("清除选择", "仅清除此题的选择", "text-button", () -> {
+            answer("");
+            display(index);
+        });
+        clear.setId("quiz-clear");
+        card.getChildren().add(clear);
+    }
+
+    private void freeText(boolean multiline) {
+        var field = multiline ? new TextArea() : new TextField();
+        if (field instanceof TextArea area) {
+            area.setWrapText(true);
+            area.setPrefRowCount(4);
+        } else {
+            field.getStyleClass().add("editor-input");
+        }
+        field.setId("quiz-answer");
+        field.setAccessibleText("填写本题答案");
+        field.setPromptText("在这里写下自己的答案");
+        owner.limit(field, 2000);
+        field.setText(run.answer(index));
+        field.textProperty().addListener((o, old, value) -> answer(value));
+        card.getChildren().add(field);
+    }
+
+    private void answer(String value) {
+        if (!current()) return;
+        run.answer(index, value);
+        owner.changed();
+        refresh();
+    }
+
+    private void adopt() {
+        if (!current() || !run.canApply(index)) return;
+        answer(run.items().get(index).suggestion().answer().orElseThrow());
+        display(index);
+        owner.note("已采用本题建议，仍可编辑。", false);
+    }
+
+    private void apply() {
+        if (!current()) return;
+        int changed = run.applyEmpty();
+        display(index);
+        if (changed > 0) owner.changed();
+        owner.note("已填写 " + changed + " 个空题，原答案已保留。请核对后再整理到文稿。", false);
+    }
+
+    private void append() {
+        if (!current()) return;
+        String addition = run.asDocument();
+        Runnable insert = () -> {
+            append.accept(addition);
+            lastAppend = addition;
+        };
+        if (addition.equals(lastAppend)) owner.ask("已追加过相同内容。", "再次追加", insert);
+        else insert.run();
+    }
+}

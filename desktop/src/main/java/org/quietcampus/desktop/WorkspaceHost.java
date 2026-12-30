@@ -33,6 +33,9 @@ public interface WorkspaceHost extends AutoCloseable {
     /** 仅离线示例显式开放。关闭工作区时由宿主同时释放示例扩展。 */
     default Optional<WorkspaceExtensions> extensions() { return Optional.empty(); }
 
+    /** Host-supplied storage for local work. Personal mode does not enable the lab. */
+    default Optional<WorkspaceStudy> study() { return Optional.empty(); }
+
     default boolean supportsRulePreview() { return false; }
 
     /** 只读比较，不保存草稿、不投递消息、不触发平台操作。 */

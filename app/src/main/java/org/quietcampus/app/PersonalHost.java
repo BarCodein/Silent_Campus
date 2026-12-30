@@ -7,6 +7,7 @@ import org.quietcampus.desktop.RulePreview;
 import org.quietcampus.desktop.WorkspaceSettings;
 import org.quietcampus.desktop.WorkspaceHealth;
 import org.quietcampus.desktop.WorkspaceSnapshot;
+import org.quietcampus.desktop.WorkspaceStudy;
 import org.quietcampus.desktop.WorkspaceWindow;
 import org.quietcampus.desktop.SourceActivity;
 import org.quietcampus.desktop.SourcePreferences;
@@ -250,6 +251,20 @@ final class PersonalHost implements WorkspaceHost {
 
     @Override public Optional<WorkspaceExtensions> extensions() {
         return Optional.ofNullable(extensions);
+    }
+
+    @Override public Optional<WorkspaceStudy> study() {
+        if (!sync.practice()) return Optional.empty();
+        var notebooks = new StudyDraftStore(db);
+        return Optional.of(new WorkspaceStudy() {
+            @Override public CompletionStage<Snapshot> load(Optional<UUID> task) {
+                return submit(() -> notebooks.read(task));
+            }
+
+            @Override public CompletionStage<Snapshot> save(Optional<UUID> task, long expectedVersion, Draft draft) {
+                return submit(() -> notebooks.save(task, expectedVersion, draft));
+            }
+        });
     }
 
     @Override public boolean supportsRulePreview() { return true; }

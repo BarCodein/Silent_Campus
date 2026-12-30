@@ -40,6 +40,12 @@ public final class WorkspaceWindow {
 
     static Handle open(WorkspaceSnapshot initial, Clock clock, WorkspaceHost host, WorkspaceTray tray,
                        Function<Window, Path> chooser, Function<Window, Path> jarChooser) {
+        return open(initial, clock, host, tray, chooser, jarChooser, StudyWindow::chooseFolder);
+    }
+
+    static Handle open(WorkspaceSnapshot initial, Clock clock, WorkspaceHost host, WorkspaceTray tray,
+                       Function<Window, Path> chooser, Function<Window, Path> jarChooser,
+                       Function<Window, Path> studyFolder) {
         var handle = new Handle(Objects.requireNonNull(host));
         Objects.requireNonNull(initial);
         Objects.requireNonNull(clock);
@@ -48,7 +54,8 @@ public final class WorkspaceWindow {
                 var capabilities = Set.copyOf(host.capabilities());
                 boolean manual = host.supportsManualTasks();
                 var services = new WorkspaceServices(host.supportsWorkspaceHealth() ? handle.backup() : null, chooser,
-                        host.extensions(), jarChooser, host.supportsRulePreview() ? host::previewRules : null, handle::query);
+                        host.extensions(), jarChooser, host.supportsRulePreview() ? host::previewRules : null,
+                        handle::query, host.study(), studyFolder);
                 var inbox = new InboxActions.Access(host.supportsInboxActions(), host.supportsFollowUp(),
                         host.supportsFollowUpEditing());
                 var agenda = prepare(initial);

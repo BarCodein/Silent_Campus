@@ -81,6 +81,8 @@ final class WorkspaceView {
     }
 
     private final Clock clock;
+    private final WorkspaceServices services;
+    private StudyWindow studyWindow;
     private final Set<WorkspaceCommand.Kind> available;
     private final Consumer<WorkspaceCommand> submit;
     private final BiConsumer<SourceKey, Boolean> pause;
@@ -133,6 +135,7 @@ final class WorkspaceView {
                   BiConsumer<SourceKey, Boolean> pause, Runnable exit, boolean manual, InboxActions.Access access,
                   WorkspaceEditors.Runner runner, WorkspaceServices services) {
         this.clock = clock;
+        this.services = services;
         this.available = available;
         this.submit = submit;
         this.pause = pause;
@@ -172,6 +175,12 @@ final class WorkspaceView {
             tabs.put(tab, button);
             navigation.getChildren().add(button);
         }
+        if (services.study().isPresent()) {
+            var study = button("作业与小测", "打开离线作业与小测工作台，Ctrl + 8", "nav", () -> openStudy(null));
+            study.setId("study-open");
+            study.setGraphic(WorkspaceIcon.STUDY.graphic());
+            navigation.getChildren().add(study);
+        }
         var top = new VBox(8, header, navigation);
         top.getStyleClass().add("header");
         root.setTop(top);
@@ -201,7 +210,15 @@ final class WorkspaceView {
     void markOffline() { brand.setText("离线体验"); }
     void stop() {
         timer.stop();
+        if (studyWindow != null) studyWindow.dispose();
         editors.close();
+    }
+
+    private void openStudy(Task task) {
+        services.study().ifPresent(study -> {
+            studyWindow = new StudyWindow(scene, dark, study, Optional.ofNullable(task), clock, services.studyFolder());
+            studyWindow.open();
+        });
     }
     void trayStatus(String text) { policy.setText(text); }
     void onNotices(Runnable action) { alerts.setOnAction(event -> action.run()); }
@@ -571,6 +588,11 @@ final class WorkspaceView {
                 edit.disableProperty().bind(busy);
                 actions.getChildren().add(edit);
             }
+            if (services.study().isPresent() && task.status() != Task.Status.CANCELLED) {
+                var study = button("打开任务草稿", "在离线工作台编辑此任务的作业与小测", "theme", () -> openStudy(task));
+                study.setId("study-for-task");
+                actions.getChildren().add(study);
+            }
             if (!actions.getChildren().isEmpty()) {
                 content.getChildren().add(4, actions);
             }
@@ -804,6 +826,8 @@ final class WorkspaceView {
         } else if (event.isShortcutDown() && key.getCode() >= KeyCode.DIGIT1.getCode()
                 && key.getCode() <= KeyCode.DIGIT7.getCode()) {
             navigate(Page.values()[key.getCode() - KeyCode.DIGIT1.getCode()]);
+        } else if (event.isShortcutDown() && key == KeyCode.DIGIT8 && services.study().isPresent()) {
+            openStudy(null);
         } else if (key == KeyCode.F5) {
             refresh();
         } else if (listing() && event.isShortcutDown() && key == KeyCode.F) {

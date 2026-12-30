@@ -46,6 +46,9 @@ try {
                 -ApiJar (Get-ChildItem 'plugin-api/target-workspace-smoke' -Filter 'plugin-api-*.jar').FullName
             & "$Jdk/bin/java.exe" '--enable-native-access=ALL-UNNAMED,javafx.graphics' --module-path $fx --add-modules javafx.controls -cp $cp org.quietcampus.app.WorkspaceWorkflowCheck $sample
             if ($LASTEXITCODE) { throw "Workspace workflow failed ($LASTEXITCODE)." }
+            $fixture = Join-Path $PWD ("app/target-workspace-smoke/study-" + [guid]::NewGuid().ToString('N'))
+            & "$Jdk/bin/java.exe" '--enable-native-access=ALL-UNNAMED,javafx.graphics' --module-path $fx --add-modules javafx.controls -cp $cp org.quietcampus.app.StudyWindowCheck $fixture
+            if ($LASTEXITCODE) { throw "Study workflow failed ($LASTEXITCODE)." }
             return
         }
         if ($Task -eq 'task-smoke') {
