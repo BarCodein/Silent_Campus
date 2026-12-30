@@ -1,6 +1,6 @@
 # 开发任务索引
 
-**第三轮准备，待另行批准开工。** [接口与验收](../development/round3/README.md) · [A 钉钉消息中心](../development/round3/main.md) · [B MOOC](../development/round3/mooc.md) · [C 雨课堂](../development/round3/yuketang.md) · [D QQ 与微信](../development/round3/personal-im.md)。第二轮已完成离线联调，[三处真实目录仍不可用](../../app/HANDOFF.md)。下方是历史记录。
+**第四轮以[协作入口和运行状态](../agents/README.md)为准。** A 验收，B 主程序与钉钉，C 雨课堂，D MOOC 公开课。[第三轮](../development/round3/README.md)已完成集成。私聊和白名单群弹窗已实测，群聊有延迟，两项教学插件的实站目录仍未跑通。下方为历史记录。
 
 **主体与两项教学插件的离线联调已通过。** [联调记录](../../app/HANDOFF.md)包含审查修复、打包复验及实站待验项。可按[演示步骤](../delivery/windows.md#从课程任务进入练习)试用。后续先核对真实账号与课程下的只读清单，再核对题面。[三条开发线](../development/README.md)的任务书、提示词和冻结边界保留作为历史记录，不启动并行工作或旧排程。
 
