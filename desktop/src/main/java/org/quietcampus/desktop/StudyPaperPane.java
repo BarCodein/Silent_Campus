@@ -46,7 +46,8 @@ final class StudyPaperPane {
     private final Button back = button("‹", "上一页", "theme", () -> display(index() - 1));
     private final Button next = button("›", "下一页", "theme", () -> display(index() + 1));
     private final Button zoom = button("放大", "切换整页与原始大小", "text-button", this::zoom);
-    private final Button export = button("导出 PNG", "将所有页面保存到新建的本地目录", "change-status", this::export);
+    private final Button export = button("导出 PNG", "将每页保存为一张普通图片", "theme", () -> export(false));
+    private final Button pdf = button("导出 PDF", "将全部页面合并为一个图片 PDF", "change-status", () -> export(true));
     private Rendered shown;
     private boolean enlarged;
 
@@ -97,6 +98,7 @@ final class StudyPaperPane {
         next.setId("study-next");
         pages.setId("study-page");
         export.setId("study-export");
+        pdf.setId("study-export-pdf");
         preview.setId("study-view");
         preview.setAccessibleText("作业图片预览");
         preview.setFitToHeight(true);
@@ -113,7 +115,7 @@ final class StudyPaperPane {
         preview.setContent(paper);
         preview.viewportBoundsProperty().addListener((o, old, value) -> resize());
         VBox.setVgrow(preview, Priority.ALWAYS);
-        var output = new FlowPane(12, 4, label("1240 × 1754 px  ·  每页一张", "small"), export);
+        var output = new FlowPane(10, 4, label("A4  ·  本地明文文件", "small"), export, pdf);
         output.setAlignment(Pos.CENTER_RIGHT);
         var result = new VBox(10, toolbar, preview, output);
         result.setMinHeight(0);
@@ -176,13 +178,14 @@ final class StudyPaperPane {
             owner.note("当前预览已失效。按 Ctrl + 回车重新排版。", false);
         }
         pages.setText("未排版");
-        for (var button : List.of(back, next, zoom, export)) button.setDisable(true);
+        for (var button : List.of(back, next, zoom, export, pdf)) button.setDisable(true);
         owner.changed();
     }
 
-    Draft draft(String questions, List<String> answers, String requirements, List<String> reviewed) {
+    Draft draft(String questions, List<String> answers, String requirements, List<String> reviewed,
+                java.util.Optional<String> fingerprint) {
         return new Draft(title.getText(), body.getText(), style.getValue(), hand.isSelected(), questions, answers,
-                requirements, reviewed);
+                requirements, reviewed, fingerprint);
     }
 
     boolean hasText() { return !body.getText().isBlank() || !title.getText().isBlank(); }
@@ -209,7 +212,7 @@ final class StudyPaperPane {
     void preview(boolean select) {
         Draft snapshot;
         try {
-            snapshot = draft("", List.of(), "", List.of());
+            snapshot = draft("", List.of(), "", List.of(), java.util.Optional.empty());
         } catch (IllegalArgumentException malformed) {
             owner.note("请检查文稿长度及是否含有不可见的控制符。", true);
             return;
@@ -252,6 +255,7 @@ final class StudyPaperPane {
         next.setDisable(value.index + 1 == value.paper.count());
         zoom.setDisable(false);
         export.setDisable(false);
+        pdf.setDisable(false);
         preview.setVvalue(0);
         preview.setHvalue(.5);
         resize();
@@ -273,7 +277,7 @@ final class StudyPaperPane {
         image.setFitHeight(enlarged ? StudyPaper.HEIGHT : Math.max(1, area.getHeight() - 32));
     }
 
-    private void export() {
+    private void export(boolean document) {
         if (shown == null) return;
         var paper = shown.paper;
         Path parent;
@@ -284,8 +288,9 @@ final class StudyPaperPane {
         }
         if (parent == null) return;
         owner.note("正在生成所有页面…", false);
-        owner.work(() -> StudyExport.png(paper, parent, clock), result ->
-                owner.note("已导出 " + result.pages() + " 张图片到所选目录下的 " + result.directory().getFileName()
-                        + "。仅存本机，未上传。", false), "导出失败。请检查目标目录的写入权限及可用空间。");
+        owner.work(() -> document ? StudyExport.pdf(paper, parent, clock) : StudyExport.png(paper, parent, clock),
+                result -> owner.note("已导出 " + result.pages() + (document ? " 页 PDF" : " 张图片")
+                        + "，位于所选目录下的 " + result.directory().getFileName() + "。未上传。", false),
+                "导出失败。请检查目标目录的写入权限及可用空间。");
     }
 }

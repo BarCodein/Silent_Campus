@@ -28,6 +28,28 @@ class StudyPaperTest {
         return new Draft("", content, Paper.PLAIN, true, "", List.of());
     }
 
+    @Test void pdfPublishesOneFileWithoutOverwritingAnExistingDocument() throws Exception {
+        var paper = StudyPaper.compose(draft("多页练习\n".repeat(32)));
+        var export = StudyExport.pdf(paper, work, CLOCK);
+        var file = export.directory().resolve("作业.pdf");
+        assertTrue(export.pages() > 1);
+        var content = Files.readAllBytes(file);
+        assertTrue(new String(content, java.nio.charset.StandardCharsets.ISO_8859_1).startsWith("%PDF-"));
+        var duplicate = StudyExport.pdf(paper, work, CLOCK);
+        assertNotEquals(export.directory(), duplicate.directory());
+        assertArrayEquals(content, Files.readAllBytes(file));
+        try (var files = Files.list(duplicate.directory())) {
+            assertEquals(List.of(duplicate.directory().resolve("作业.pdf")), files.toList());
+        }
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(CancellationException.class, () -> StudyExport.pdf(paper, work, CLOCK));
+        } finally {
+            Thread.interrupted();
+        }
+        try (var files = Files.list(work)) { assertEquals(2, files.count()); }
+    }
+
     private static PaperFormula.Box formula(String text) { return PaperFormula.parse(text, FONTS, 38); }
 
     @Test void sameBaseSharesScriptColumnWithoutLosingEitherScript() {

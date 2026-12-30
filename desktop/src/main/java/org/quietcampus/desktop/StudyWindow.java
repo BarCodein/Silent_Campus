@@ -82,7 +82,7 @@ final class StudyWindow {
         this.slot = task.map(Task::id);
         this.taskTitle = task.map(Task::title).orElse("");
         paper = new StudyPaperPane(this, clock, choose);
-        quiz = new StudyQuizPane(this, this::append);
+        quiz = new StudyQuizPane(this, this::append, study.sampleQuiz());
         assignment = new StudyAssignmentPane(this, this::transfer);
         window.initOwner(parent.getWindow());
         window.initModality(Modality.WINDOW_MODAL);
@@ -137,7 +137,8 @@ final class StudyWindow {
         work(() -> {
             var saved = study.load(slot).toCompletableFuture().get();
             var draft = saved.draft().orElseGet(this::initialDraft);
-            StudyQuizRun run = draft.answers().isEmpty() ? null : StudyQuizRun.read(draft.questions(), draft.answers());
+            StudyQuizRun run = draft.answers().isEmpty() && draft.quizFingerprint().isEmpty() ? null
+                    : StudyQuizRun.read(draft.questions(), draft.answers(), draft.quizFingerprint());
             return new Loaded(saved, draft, run, StudyAssignmentPane.recover(draft));
         }, loaded -> {
             version = loaded.snapshot.version();
@@ -289,7 +290,7 @@ final class StudyWindow {
         if (!ready || busy) return;
         Draft draft;
         try {
-            draft = paper.draft(quiz.text(), quiz.answers(), assignment.text(), assignment.reviewed());
+            draft = paper.draft(quiz.text(), quiz.answers(), assignment.text(), assignment.reviewed(), quiz.fingerprint());
         } catch (IllegalStateException stale) {
             select(Page.QUIZ);
             note("题目有变化，先重新解析或还原原题再保存。", true);

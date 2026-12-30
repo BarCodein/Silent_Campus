@@ -1,5 +1,7 @@
 package org.quietcampus.desktop;
 
+import org.quietcampus.core.QuizReview;
+
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
@@ -18,9 +20,14 @@ public interface WorkspaceStudy {
     }
 
     record Draft(String title, String body, Paper paper, boolean handwriting, String questions, List<String> answers,
-                 String requirements, List<String> reviewed) {
+                 String requirements, List<String> reviewed, Optional<String> quizFingerprint) {
         public Draft(String title, String body, Paper paper, boolean handwriting, String questions, List<String> answers) {
-            this(title, body, paper, handwriting, questions, answers, "", List.of());
+            this(title, body, paper, handwriting, questions, answers, "", List.of(), Optional.empty());
+        }
+
+        public Draft(String title, String body, Paper paper, boolean handwriting, String questions, List<String> answers,
+                     String requirements, List<String> reviewed) {
+            this(title, body, paper, handwriting, questions, answers, requirements, reviewed, Optional.empty());
         }
 
         public Draft {
@@ -30,6 +37,7 @@ public interface WorkspaceStudy {
             if (!valid(title, 120) || title.codePoints().anyMatch(Character::isISOControl)
                     || !valid(body, 20000) || !valid(questions, 20000)
                     || !valid(requirements, 4000) || requirements.isBlank() && !reviewed.isEmpty()
+                    || quizFingerprint.filter(value -> !value.matches("[0-9a-f]{64}") || questions.isBlank()).isPresent()
                     || reviewed.size() > 16 || reviewed.stream().distinct().count() != reviewed.size()
                     || reviewed.stream().anyMatch(r -> !valid(r, 128) || r.isBlank())
                     || answers.size() > 40 || questions.isBlank() && !answers.isEmpty()
@@ -59,4 +67,12 @@ public interface WorkspaceStudy {
     CompletionStage<Snapshot> load(Optional<UUID> task);
 
     CompletionStage<Snapshot> save(Optional<UUID> task, long expectedVersion, Draft draft);
+
+    @FunctionalInterface
+    interface PracticeQuiz {
+        CompletionStage<QuizReview> read();
+    }
+
+    /** Explicit sample selection only. The host, never the text editor, determines the authorized target. */
+    default Optional<PracticeQuiz> sampleQuiz() { return Optional.empty(); }
 }

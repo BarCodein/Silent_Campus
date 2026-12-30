@@ -161,4 +161,35 @@ class StudyDraftStoreTest {
         }
         assertTrue(study.save(PAD, 1, EDIT).toCompletableFuture().isCompletedExceptionally());
     }
+
+    @Test void structuredSheetReopensWithItsOriginalOptionIdsAndWithoutWriteAccess() throws Exception {
+        var clock = Clock.systemUTC();
+        for (int step = 0; step < 2; step++) {
+            var db = open();
+            var sync = WorkspaceApplication.practice(db, clock, clock.instant().minusSeconds(60));
+            try (var host = new PersonalHost(db, folder.resolve("state.db"), WorkspaceApplication.samples(),
+                    clock, sync, onApp -> () -> {})) {
+                var study = host.study().orElseThrow();
+                var review = study.sampleQuiz().orElseThrow().read().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                if (step == 0) {
+                    var selections = review.questions().stream()
+                            .map(org.quietcampus.core.StudyQuiz::suggest).map(s -> s.answer().orElse("")).toList();
+                    assertEquals(List.of("C", "BD", "B", "7.75", ""), selections);
+                    var typed = new Draft("", "", Paper.RULED, true, org.quietcampus.core.StudyQuiz.format(review.questions()),
+                            selections, "", List.of(), Optional.of(review.fingerprint()));
+                    study.save(PAD, 0, typed).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                } else {
+                    var draft = study.load(PAD).toCompletableFuture().get(5, TimeUnit.SECONDS).draft().orElseThrow();
+                    var mapped = review.reviewSaved(draft.quizFingerprint().orElseThrow(),
+                            org.quietcampus.core.StudyQuiz.parse(draft.questions()), draft.answers());
+                    assertEquals(List.of("c-456"), mapped.get(0).selectedIds());
+                    assertEquals(List.of("c-480", "c-314"), mapped.get(1).selectedIds());
+                    assertEquals(List.of("c-601"), mapped.get(2).selectedIds());
+                    assertEquals(Optional.of("7.75"), mapped.get(3).text());
+                    assertFalse(mapped.get(4).filled());
+                }
+                assertEquals(0, db.health().actions());
+            }
+        }
+    }
 }

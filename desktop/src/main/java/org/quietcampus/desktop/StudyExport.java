@@ -32,31 +32,54 @@ final class StudyExport {
 
     private StudyExport() {}
 
+    @FunctionalInterface
+    private interface FileWriter {
+        void write(Path staging, List<Path> created) throws IOException;
+    }
+
+    static Result pdf(StudyPaper paper, Path folder, Clock clock) throws IOException {
+        return publish(paper, folder, clock, "作业文档-", (staging, files) -> {
+            var destination = staging.resolve("作业.pdf");
+            try (var out = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                files.add(destination);
+                StudyPdf.write(paper, out);
+            }
+        });
+    }
+
     static Result png(StudyPaper paper, Path folder, Clock clock) throws IOException {
         return write(paper, folder, clock, StudyExport::encode);
     }
 
     static Result write(StudyPaper paper, Path folder, Clock clock, Encoder encoder) throws IOException {
-        if (!folder.isAbsolute() || folder.toString().startsWith("\\\\")
-                || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Choose an existing local directory");
-        }
-        var parent = folder.toRealPath();
-        var name = "作业图片-" + STAMP.withZone(clock.getZone()).format(clock.instant());
-        var pending = Files.createTempDirectory(parent, ".qc-export-");
-        List<Path> created = new ArrayList<>();
-        try {
+        return publish(paper, folder, clock, "作业图片-", (staging, files) -> {
             for (int i = 0; i < paper.count(); i++) {
                 check();
-                var file = pending.resolve(String.format(Locale.ROOT, "%02d.png", i + 1));
+                var file = staging.resolve(String.format(Locale.ROOT, "%02d.png", i + 1));
                 var page = paper.render(i);
                 try (var output = Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                    created.add(file);
+                    files.add(file);
                     encoder.encode(page, output);
                 } finally {
                     page.flush();
                 }
             }
+        });
+    }
+
+    private static Result publish(StudyPaper paper, Path folder, Clock clock, String prefix,
+                                  FileWriter writer) throws IOException {
+        check();
+        if (!folder.isAbsolute() || folder.toString().startsWith("\\\\")
+                || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Choose an existing local directory");
+        }
+        var parent = folder.toRealPath();
+        var name = prefix + STAMP.withZone(clock.getZone()).format(clock.instant());
+        var pending = Files.createTempDirectory(parent, ".qc-export-");
+        List<Path> created = new ArrayList<>();
+        try {
+            writer.write(pending, created);
             check();
             for (int index = 1; index <= 100; index++) {
                 var destination = parent.resolve(index == 1 ? name : name + "-" + index);

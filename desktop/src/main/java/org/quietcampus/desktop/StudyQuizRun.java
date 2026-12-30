@@ -1,10 +1,12 @@
 package org.quietcampus.desktop;
 
 import org.quietcampus.core.StudyQuiz;
+import org.quietcampus.core.QuizReview;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 /** Draft answers belong to a snapshot of all questions, including option order. */
 final class StudyQuizRun {
@@ -13,24 +15,40 @@ final class StudyQuizRun {
     private final String source;
     private final List<Item> items;
     private final List<String> answers;
+    private final Optional<String> fingerprint;
 
     static StudyQuizRun read(String source, List<String> saved) {
-        var questions = StudyQuiz.parse(source);
+        return read(source, saved, Optional.empty());
+    }
+
+    static StudyQuizRun read(String source, List<String> saved, Optional<String> fingerprint) {
+        return new StudyQuizRun(source, StudyQuiz.parse(source), saved, fingerprint);
+    }
+
+    static StudyQuizRun from(QuizReview review) {
+        // Formatting serves only the editable copy. The actual suggestions use the structured questions.
+        return new StudyQuizRun(StudyQuiz.format(review.questions()), review.questions(), List.of(),
+                Optional.of(review.fingerprint()));
+    }
+
+    private StudyQuizRun(String source, List<StudyQuiz.Question> questions, List<String> saved,
+                         Optional<String> fingerprint) {
         if (!saved.isEmpty() && saved.size() != questions.size()) {
             throw new IllegalArgumentException("题目和已存答案数量不一致。");
         }
-        var items = questions.stream().map(q -> new Item(q, StudyQuiz.suggest(q))).toList();
-        return new StudyQuizRun(source, items, saved);
-    }
-
-    private StudyQuizRun(String source, List<Item> items, List<String> saved) {
+        this.fingerprint = fingerprint;
         this.source = source;
-        this.items = items;
+        this.items = questions.stream().map(q -> new Item(q, StudyQuiz.suggest(q))).toList();
         answers = new ArrayList<>(Collections.nCopies(items.size(), ""));
         for (int i = 0; i < saved.size(); i++) answer(i, saved.get(i));
     }
 
     String source() { return source; }
+    Optional<String> fingerprint() { return fingerprint; }
+
+    List<QuizReview.Answer> verify(QuizReview current) {
+        return current.reviewSaved(fingerprint.orElseThrow(), items.stream().map(Item::question).toList(), answers());
+    }
     List<Item> items() { return items; }
     List<String> answers() { return List.copyOf(answers); }
     String answer(int i) { return answers.get(i); }
@@ -42,23 +60,7 @@ final class StudyQuizRun {
     }
 
     void answer(int i, String text) {
-        var q = items.get(i).question();
-        if (text.length() > 2000 || text.codePoints().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\t')) {
-            throw new IllegalArgumentException("答案过长或含有不支持的控制字符。");
-        }
-        if (!q.options().isEmpty() && !text.isEmpty()) {
-            if (q.kind() != StudyQuiz.Kind.MULTIPLE && text.length() != 1) {
-                throw new IllegalArgumentException("单选与判断只能保留一个选项。");
-            }
-            int previous = -1;
-            for (int j = 0; j < text.length(); j++) {
-                int index = text.charAt(j) - 'A';
-                if (index <= previous || index >= q.options().size()) {
-                    throw new IllegalArgumentException("选项顺序或编号已变化，请核对题目。");
-                }
-                previous = index;
-            }
-        }
+        QuizReview.validate(items.get(i).question(), text);
         answers.set(i, text);
     }
 

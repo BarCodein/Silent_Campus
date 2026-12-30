@@ -1,5 +1,9 @@
 package org.quietcampus.app;
 
+import org.quietcampus.api.CampusPlugin;
+import org.quietcampus.api.InputFailure;
+import org.quietcampus.core.PluginCatalog;
+import org.quietcampus.demo.PracticeQuizPlugin;
 import org.quietcampus.desktop.WorkspaceCommand;
 import org.quietcampus.desktop.WorkspaceHost;
 import org.quietcampus.desktop.WorkspaceExtensions;
@@ -257,6 +261,19 @@ final class PersonalHost implements WorkspaceHost {
         if (!sync.practice()) return Optional.empty();
         var notebooks = new StudyDraftStore(db);
         return Optional.of(new WorkspaceStudy() {
+            @Override public Optional<PracticeQuiz> sampleQuiz() {
+                return Optional.of(() -> submit(() -> {
+                    try (var catalog = new PluginCatalog(java.util.List.of(new PracticeQuizPlugin()))) {
+                        return catalog.readQuiz(PracticeQuizPlugin.target(), CampusPlugin.Origin.DEMO);
+                    } catch (InterruptedException cancelled) {
+                        Thread.currentThread().interrupt();
+                        throw new java.util.concurrent.CancellationException();
+                    } catch (InputFailure unavailable) {
+                        throw new IllegalStateException("Practice quiz unavailable");
+                    }
+                }));
+            }
+
             @Override public CompletionStage<Snapshot> load(Optional<UUID> task) {
                 return submit(() -> notebooks.read(task));
             }

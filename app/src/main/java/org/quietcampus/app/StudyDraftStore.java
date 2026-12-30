@@ -21,7 +21,7 @@ import java.util.UUID;
 
 /** Stored inside the workspace ciphertext. A scratch pad has no implicit task or source. */
 final class StudyDraftStore {
-    private static final int FORMAT = 2;
+    private static final int FORMAT = 3;
     private final PrivateWorkspace db;
 
     StudyDraftStore(PrivateWorkspace db) { this.db = db; }
@@ -78,6 +78,7 @@ final class StudyDraftStore {
             out.writeUTF(draft.requirements());
             out.writeByte(draft.reviewed().size());
             for (String item : draft.reviewed()) out.writeUTF(item);
+            out.writeUTF(draft.quizFingerprint().orElse(""));
         } catch (IOException unexpected) {
             throw new IllegalStateException("Cannot serialize draft");
         }
@@ -87,7 +88,7 @@ final class StudyDraftStore {
     private static Snapshot decode(String key, String data) {
         try (var in = new DataInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(data)))) {
             int format = in.readUnsignedByte();
-            if ((format != 1 && format != FORMAT) || !in.readUTF().equals(key)) throw new IOException();
+            if (format < 1 || format > FORMAT || !in.readUTF().equals(key)) throw new IOException();
             long version = in.readLong();
             String title = in.readUTF();
             String body = in.readUTF();
@@ -103,9 +104,11 @@ final class StudyDraftStore {
             if (checked > 16) throw new IOException();
             var reviewed = new ArrayList<String>();
             for (int i = 0; i < checked; i++) reviewed.add(in.readUTF());
+            Optional<String> fingerprint = format < 3 ? Optional.empty() : Optional.of(in.readUTF()).filter(s -> !s.isEmpty());
             if (in.read() != -1) throw new IOException();
             return new Snapshot(version,
-                    Optional.of(new Draft(title, body, paper, handwriting == 1, questions, answers, requirements, reviewed)));
+                    Optional.of(new Draft(title, body, paper, handwriting == 1, questions, answers,
+                            requirements, reviewed, fingerprint)));
         } catch (IOException | IllegalArgumentException invalid) {
             throw new IllegalStateException("Cannot restore notebook");
         }

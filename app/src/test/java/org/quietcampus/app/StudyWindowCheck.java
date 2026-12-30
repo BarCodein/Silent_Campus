@@ -79,8 +79,18 @@ public final class StudyWindowCheck {
                 var image = ImageIO.read(files.getFirst().toFile());
                 if (image.getWidth() != 1240 || image.getHeight() != 1754) throw new AssertionError("Wrong A4 size");
             }
+            click("study-export-pdf");
+            expect("study-note", "已导出 1 页 PDF");
+            try (var paths = Files.walk(outputs)) {
+                var pdf = paths.filter(p -> p.endsWith("作业.pdf")).findFirst().orElseThrow();
+                try (var stream = Files.newInputStream(pdf)) {
+                    if (!java.util.Arrays.equals(stream.readNBytes(5), "%PDF-".getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
+                        throw new AssertionError("Invalid PDF");
+                    }
+                }
+            }
             edit("study-body", "练习一\n$\\frac{2}$");
-            until("stale export blocked", () -> node("study-export").isDisabled());
+            until("stale export blocked", () -> node("study-export").isDisabled() && node("study-export-pdf").isDisabled());
             click("study-preview");
             expect("study-note", "第 2 行");
             edit("study-body", "## 练习一\n$$\\frac{3}{2}=1.5$$");
@@ -142,6 +152,18 @@ public final class StudyWindowCheck {
             until("replaced after confirmation", () -> field("study-title").equals("补充练习")
                     && field("study-body").contains("待填写"));
             edit("study-body", "独立任务草稿，未提交。");
+            click("study-quiz-tab");
+            click("quiz-import");
+            expect("study-note", "通过离线插件读入 5 题");
+            expect("quiz-suggestion", "建议答案  C");
+            click("quiz-apply-empty");
+            expect("quiz-progress", "已填 4 题");
+            click("quiz-verify");
+            expect("study-note", "核对 4 / 5 题的答案归属");
+            screenshot("structured");
+            edit("study-questions", "[判断] 1 + 1 = 2");
+            until("no verification after change", () -> !visible("quiz-verify"));
+            click("quiz-restore");
             click("study-save");
             expect("study-note", "已加密保存");
             closeStudy();
@@ -181,6 +203,22 @@ public final class StudyWindowCheck {
             until("discard prompt", () -> visible("study-discard"));
             click("study-discard");
             until("closed", () -> study() == null);
+            clickText("任务");
+            until("saved task", () -> {
+                if (!(node("entries") instanceof ListView<?> entries) || entries.getItems().size() != 2) return false;
+                entries.getSelectionModel().selectFirst();
+                return true;
+            });
+            click("study-for-task");
+            click("study-quiz-tab");
+            expect("quiz-progress", "已填 4 题");
+            click("quiz-verify");
+            expect("study-note", "核对 4 / 5 题的答案归属");
+            click("quiz-import");
+            until("import does not discard", () -> visible("study-confirm"));
+            click("study-paper-tab");
+            until("independent body restored", () -> field("study-body").equals("独立任务草稿，未提交。"));
+            closeStudy();
         } finally {
             second.close();
             second.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
@@ -196,7 +234,7 @@ public final class StudyWindowCheck {
             long separate = tasks.stream().filter(t -> notes.read(Optional.of(t.id())).draft().isPresent()).count();
             if (separate != 1) throw new AssertionError("Task notebook missing");
         }
-        System.out.println("STUDY_WINDOW_OK checks=" + checks + " quiz=5 png=1 reopened=true taskDraft=true");
+        System.out.println("STUDY_WINDOW_OK checks=" + checks + " paste=5 plugin=5 png=1 pdf=1 reopened=true taskDraft=true");
     }
 
     private static Stage study() {

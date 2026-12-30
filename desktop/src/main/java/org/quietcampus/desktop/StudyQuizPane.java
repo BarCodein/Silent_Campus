@@ -18,6 +18,7 @@ import org.quietcampus.core.StudyQuiz;
 import org.quietcampus.core.StudyQuiz.Kind;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 import static org.quietcampus.desktop.Controls.*;
@@ -25,6 +26,7 @@ import static org.quietcampus.desktop.Controls.*;
 final class StudyQuizPane {
     private final StudyWindow owner;
     private final Consumer<String> append;
+    private final Optional<WorkspaceStudy.PracticeQuiz> sample;
     private int index;
     private final TextArea source = new TextArea();
     private final StudySplit split;
@@ -38,12 +40,14 @@ final class StudyQuizPane {
     private final Button apply = button("填入空题", "仅给未填写且可核算的题目填入建议", "theme", this::apply);
     private final Button add = button("追加到作业", "在文稿末尾追加当前答题记录，保留已有文稿", "change-status", this::append);
     private final Button undo = button("还原题目", "还原解析时的原题，保留答题草稿", "text-button", this::restore);
+    private final Button verify = button("核对题号", "通过离线插件重新读取样卷，比对批次、题号和选项顺序", "theme", this::verify);
     private StudyQuizRun run;
     private String lastAppend;
 
-    StudyQuizPane(StudyWindow owner, Consumer<String> append) {
+    StudyQuizPane(StudyWindow owner, Consumer<String> append, Optional<WorkspaceStudy.PracticeQuiz> sample) {
         this.owner = owner;
         this.append = append;
+        this.sample = sample;
         source.setId("study-questions");
         source.setPromptText("请粘贴题目。每道题用题型开头，选项从 A 开始。");
         source.setAccessibleText("待解析的小测原文");
@@ -57,7 +61,11 @@ final class StudyQuizPane {
         VBox.setVgrow(source, Priority.ALWAYS);
         var example = button("载入示例", "载入五类练习题，替换当前题目和答案", "text-button", this::example);
         example.setId("quiz-sample");
-        var actions = new HBox(5, label("题目原文", "section-title"), spacer(), example);
+        var read = button("读取样卷", "从离线示例插件读取有题号的练习卷", "theme", this::importSample);
+        read.setId("quiz-import");
+        read.setVisible(sample.isPresent());
+        read.setManaged(sample.isPresent());
+        var actions = new HBox(5, label("题目原文", "section-title"), spacer(), example, read);
         actions.setAlignment(Pos.CENTER_LEFT);
         var parse = button("解析题目", "解析本地小测，Ctrl + 回车", "change-status", this::parse);
         parse.setId("quiz-parse");
@@ -72,6 +80,8 @@ final class StudyQuizPane {
         adopt.setId("quiz-apply-one");
         apply.setId("quiz-apply-empty");
         add.setId("quiz-append");
+        verify.setId("quiz-verify");
+        verify.managedProperty().bind(verify.visibleProperty());
         count.setId("quiz-count");
         progress.setId("quiz-progress");
         var nav = new HBox(9, previous, spacer(), count, spacer(), next);
@@ -80,7 +90,7 @@ final class StudyQuizPane {
         sheet.setMinHeight(110);
         sheet.setContent(card);
         VBox.setVgrow(sheet, Priority.ALWAYS);
-        var result = new VBox(10, nav, sheet, progress, new FlowPane(10, 5, apply, add));
+        var result = new VBox(10, nav, sheet, progress, new FlowPane(10, 5, apply, verify, add));
         result.setMinHeight(0);
         split = new StudySplit(editor, result, "编辑题目", "答题草稿");
         display(0);
@@ -89,6 +99,36 @@ final class StudyQuizPane {
     StudySplit content() { return split; }
     String text() { return source.getText(); }
     List<String> answers() { return run == null ? List.of() : run.saveFor(text()); }
+    Optional<String> fingerprint() { return current() ? run.fingerprint() : Optional.empty(); }
+
+    private void importSample() {
+        Runnable replace = () -> owner.work(
+                () -> StudyQuizRun.from(sample.orElseThrow().read().toCompletableFuture().get()), parsed -> {
+                    load(parsed.source(), parsed);
+                    owner.changed();
+                    split.show(true);
+                    owner.note("已通过离线插件读入 " + parsed.items().size() + " 题。可在作答后核对题号和选项。", false);
+                }, "无法完整读取样卷，原草稿已保留。");
+        if (text().isBlank() && (run == null || run.filled() == 0)) replace.run();
+        else owner.ask("用插件样卷替换当前小测和答案？", "读取样卷", replace);
+    }
+
+    private void verify() {
+        if (fingerprint().isEmpty() || sample.isEmpty()) return;
+        var original = run;
+        owner.work(() -> {
+            var fresh = sample.get().read().toCompletableFuture().get();
+            try {
+                return original.verify(fresh);
+            } catch (java.util.ConcurrentModificationException changed) {
+                throw new IllegalArgumentException("Quiz changed");
+            }
+        }, mapped -> {
+            long count = mapped.stream().filter(org.quietcampus.core.QuizReview.Answer::filled).count();
+            owner.note("批次、题号与选项一致。已核对 " + count + " / " + mapped.size()
+                    + " 题的答案归属。未判分，未提交。", false);
+        }, "未能核对题号或选项。请检查样卷是否已变化，旧答案已保留。");
+    }
 
     void load(String text, StudyQuizRun saved) {
         run = saved;
@@ -143,6 +183,7 @@ final class StudyQuizPane {
 
     private void refresh() {
         boolean ready = current();
+        verify.setVisible(fingerprint().isPresent() && sample.isPresent());
         undo.setVisible(!ready && run != null);
         sheet.setDisable(!ready && run != null);
         previous.setDisable(!ready || index == 0);
