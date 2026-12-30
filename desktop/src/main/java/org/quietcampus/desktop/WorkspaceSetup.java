@@ -33,6 +33,8 @@ import static org.quietcampus.desktop.Controls.*;
 
 /** 仅用于未配置的个人工作区。目录访问和仅新建写入均由宿主在后台实现。 */
 public final class WorkspaceSetup {
+    private static final int MAX_SOURCES = 64;
+
     public interface Directory {
         /** 必须延迟到此调用才读取目录。返回本轮临时标识及供用户辨认的名称。 */
         CompletionStage<List<Choice>> load();
@@ -169,7 +171,8 @@ public final class WorkspaceSetup {
         });
         explain(Step.CONSENT, "选择要同步的来源",
                 "同意后，QuietCampus 将读取钉钉当前组织的群聊和私聊目录，供你选择。此步骤只读取目录，不拉取聊天正文。",
-                "请先核对当前登录的组织。默认不选任何来源，最后确认后才会启用同步。",
+                "请先单独安装并登录钉钉官方命令行工具（DWS），核对当前组织。无需退出钉钉客户端。",
+                "默认不选任何来源，最后确认后才会启用同步。",
                 "这里仅新建个人工作区，不覆盖已有配置。无需输入或保存登录凭据。");
         if (result.isDone()) {
             return;
@@ -277,7 +280,10 @@ public final class WorkspaceSetup {
                 });
             } catch (Exception | LinkageError unavailable) {
                 deliver(() -> explain(Step.FAILED, "未能读取目录",
-                        "请检查钉钉客户端登录状态、当前组织和连接后重试。未创建工作区。"));
+                        "未创建工作区。钉钉官方命令行工具（DWS）需要单独安装并登录，无需退出钉钉客户端。",
+                        "请将受信任的 dws.exe 放在以下位置，或将环境变量 QUIETCAMPUS_DWS 设为该文件的绝对路径。",
+                        "%LOCALAPPDATA%\\QuietCampus\\Tools\\dws.exe",
+                        "核对 DWS 登录的组织和网络连接后重试。更改环境变量后请重新启动 QuietCampus。"));
             }
         });
     }
@@ -314,7 +320,8 @@ public final class WorkspaceSetup {
         var actions = new HBox(6, count, spacer(), reset);
         actions.setAlignment(Pos.CENTER_LEFT);
         var content = new VBox(10, paragraph("勾选需要同步的群聊和私聊", "heading"),
-                paragraph("筛选会保留已选来源。方向键移动，空格勾选。", "muted"), input, actions, rows(true));
+                paragraph("最多选择 " + MAX_SOURCES + " 个来源。筛选会保留已选项。方向键移动，空格勾选。", "muted"),
+                input, actions, rows(true));
         content.getStyleClass().add("notice");
         root.setCenter(content);
         filter();
@@ -404,7 +411,9 @@ public final class WorkspaceSetup {
 
     private void updateCount() {
         count.setText("已选 " + selected.size() + " 项    ·    当前显示 " + list.getItems().size() + " 项");
-        next.setDisable(selected.isEmpty());
+        boolean excess = selected.size() > MAX_SOURCES;
+        status.setText(excess ? "超出上限，请取消勾选至少 " + (selected.size() - MAX_SOURCES) + " 项。" : "");
+        next.setDisable(selected.isEmpty() || excess);
     }
 
     private List<Choice> selection() {
@@ -412,7 +421,7 @@ public final class WorkspaceSetup {
     }
 
     private void review() {
-        if (selected.isEmpty()) {
+        if (selected.isEmpty() || selected.size() > MAX_SOURCES) {
             return;
         }
         state(Step.REVIEW, "确认新建并启用");

@@ -20,7 +20,13 @@ import java.util.stream.Collectors;
 public record WorkspaceSnapshot(long revision, List<RawItem> items, List<Task> tasks,
                                 Map<SourceKey, SourceState> states, WorkspaceSettings settings, FocusStats focus,
                                 Map<SourceKey, SourceActivity> activity, Map<ItemKey, MessageFlags> flags,
-                                Map<UUID, List<Instant>> deadlineCandidates) {
+                                Map<UUID, List<Instant>> deadlineCandidates, Map<ItemKey, InboxMark> inbox) {
+    public WorkspaceSnapshot(long revision, List<RawItem> items, List<Task> tasks, Map<SourceKey, SourceState> states,
+                             WorkspaceSettings settings, FocusStats focus, Map<SourceKey, SourceActivity> activity,
+                             Map<ItemKey, MessageFlags> flags, Map<UUID, List<Instant>> deadlineCandidates) {
+        this(revision, items, tasks, states, settings, focus, activity, flags, deadlineCandidates, Map.of());
+    }
+
     public WorkspaceSnapshot(long revision, List<RawItem> items, List<Task> tasks, Map<SourceKey, SourceState> states) {
         this(revision, items, tasks, states, WorkspaceSettings.defaults(), FocusStats.empty());
     }
@@ -42,6 +48,7 @@ public record WorkspaceSnapshot(long revision, List<RawItem> items, List<Task> t
         states = Map.copyOf(states);
         activity = Map.copyOf(activity);
         flags = Map.copyOf(flags);
+        inbox = Map.copyOf(inbox);
         deadlineCandidates = deadlineCandidates.entrySet().stream().collect(Collectors.toUnmodifiableMap(
                 Map.Entry::getKey, entry -> List.copyOf(entry.getValue())));
         Objects.requireNonNull(settings);

@@ -1,5 +1,27 @@
 # 03 桌面前端交接
 
+## 2026-12-30 收件箱、直达启动与本地备份（T–Y）
+
+### 操作与回执
+
+- 打开收件箱，默认显示未归档。可按未读、已读、已归档、所有记录筛选，并与搜索、来源及分类组合。仅浏览不会标记已读。Ctrl + U 切换未读筛选，列表或详情内 Ctrl + M 切换阅读状态，Ctrl + E 归档或恢复。恢复保留阅读状态。成功回执分别为“已标为已读”“已标为未读”“已归档，可在“已归档”中恢复”“已恢复到收件箱”。回执前保持原标记，冲突请刷新核对。
+- 选中消息按 Ctrl + T 或点“创建跟进任务”，可改标题和本地截止。重试复用原请求。已有依据的任务直接定位，Ctrl + Enter 可在任务和原文之间跳转，Alt + 左返回筛选位置。跟进成功显示“已关联跟进任务”，单独授权后可再“编辑跟进任务”，保存显示“跟进任务已更新”。自动任务不开放此编辑权限。旧手工任务回执不变。
+- 消息已读或归档后退出待阅队列，重新投递同一已读或已归档消息也不会显示。任务自己的临期提醒独立保留。
+- 在设置页点“检查本地工作区”查看上次成功读取的密文字节数、来源、任务和未决动作数。点“导出密文备份”选择新文件，核对位置再“确认导出”。切页或取消清除未提交的位置。失败需重新选择，不会自动重试。备份不含密钥，丢失原绑定无法解密，没有恢复入口。
+
+### 01 接线
+
+- [WorkspaceSnapshot](src/main/java/org/quietcampus/desktop/WorkspaceSnapshot.java) 在九参后追加 `Map<ItemKey, InboxMark> inbox`，保留全部旧构造。[InboxMark](src/main/java/org/quietcampus/desktop/InboxMark.java) 参数为 `boolean read, boolean archived, Optional<UUID> followUp, long version`。按完整消息键传当前修订的标记版本。仅将处理器 `isFollowUp` 确认的任务编号填入 followUp，自动任务按 evidence 定位。
+- [WorkspaceHost](src/main/java/org/quietcampus/desktop/WorkspaceHost.java) 保留原 Kind。默认能力均关闭。`supportsInboxActions()` 对应 `updateInbox(RawItem item, InboxMark expected, boolean read, boolean archived)`。`supportsFollowUp()` 对应 `createFollowUp(RawItem item, UUID id, String title, Optional<Instant> dueAt)`，UUID 仅标识重试意图，由宿主按消息身份去重。`supportsFollowUpEditing()` 对应 `editFollowUp(Task expected, String title, Optional<Instant> dueAt)`。均在后台执行，返回 `CompletionStage<WorkspaceSnapshot>`。宿主复核修订、版本及权限，原文变化时拒绝旧请求。
+- `supportsWorkspaceHealth()` 对应 `CompletionStage<WorkspaceHealth> workspaceHealth()` 和 `CompletionStage<Void> exportBackup(Path destination)`。[WorkspaceHealth](src/main/java/org/quietcampus/desktop/WorkspaceHealth.java) 参数为 `long encryptedBytes, int sourceCount, int taskCount, int pendingActions`。失败须异常完成。宿主负责排他创建、拒绝覆盖、仅导出密文。UI 只传递用户确认的绝对路径，不记录文件名。
+- `WorkspaceLauncher.direct(Mode mode, Starter starter)` 直接打开指定工作区。启动时暂时保活 JavaFX，成功后恢复调用方退出策略。失败退回选择器。个人首次配置取消时，宿主抛出 `CancellationException`，可由 `ExecutionException` 或 `CompletionException` 包装。选择器提示“已取消首次配置，未写入工作区”。回执不明请按普通失败处理。首次配置最多选择 64 个来源。读取目录失败会说明单独安装、登录官方 DWS 以及可信绝对路径和默认安装位置。
+
+### 本轮实测
+
+按下方命令完成开发前后的离线验证，最终 desktop 61 项、core 233 项通过。200% 缩放下正式窗口 32 项通过。合成测试不访问真实账号、真实目录或数据库，不启动真实采样。系统文件选择器和备份宿主均用替身验证，实际文件拒绝覆盖和密文内容由 01、04 联测。
+
+125% 缩放五组独立进程共 62 项通过，无失败或跳过（正式窗口 32、旧演示 21、首次配置 7、启动生命周期 1、首次配置直达主窗口 1）。直达专项验证配置窗口关闭后零窗口期间仍保活、主窗口就绪恢复 implicitExit、用户退出后最终完成。另用已有 app/target-ui-smoke 类及本轮桌面、核心产物在 desktop/target-desktop 下的独立临时目录执行 `Main --ui-smoke`，得到 `UI_SMOKE_OK items=3 filtered=2`。新增合成场景位于 `desktop/target-desktop/ui-checks/`，包括 `workspace-inbox.png`、`workspace-archived.png`、`workspace-follow.png`、`launcher-cancelled.png`、`setup-directory-error.png`、`workspace-health.png`。构建产物未纳入版本管理。
+
 ## 首次配置（Q–S，单独新增）
 
 北京时间 11:02 最终离线验证通过 desktop 55 项、core 215 项。下方命令的四组 JavaFX 合成窗口在 125% 缩放下共通过 52 项（旧演示 21、正式窗口 24、独立启动 1、首次配置 6），零失败或跳过。独立临时目录复验旧入口 `Main --ui-smoke`，输出 `UI_SMOKE_OK items=3 filtered=2`。新增范围仅限首次配置窗口、合成窗口检查和交接。
@@ -43,7 +65,7 @@
 & ./tools/dev.ps1 verify -Module desktop -Offline
 $previousArgs = $env:MAVEN_ARGS
 try {
-    $env:MAVEN_ARGS = '-Dtest=WorkspaceSetupChecks,WorkspaceLaunchChecks,WorkspaceChecks,InboxViewChecks -DreuseForks=false -Dsurefire.failIfNoSpecifiedTests=false -Dglass.win.uiScale=1.25 -Dqc.checkImages=true'
+    $env:MAVEN_ARGS = '-Dtest=WorkspaceDirectChecks,WorkspaceSetupChecks,WorkspaceLaunchChecks,WorkspaceChecks,InboxViewChecks -DreuseForks=false -Dsurefire.failIfNoSpecifiedTests=false -Dglass.win.uiScale=1.25 -Dqc.checkImages=true'
     & ./tools/dev.ps1 test -Module desktop -Offline
 } finally {
     $env:MAVEN_ARGS = $previousArgs

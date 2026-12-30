@@ -74,6 +74,15 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     private final LinkedBlockingQueue<Pause> pauses = new LinkedBlockingQueue<>();
     private final LinkedBlockingQueue<Manual> edits = new LinkedBlockingQueue<>();
     private final LinkedBlockingQueue<Configure> configs = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<MarkRequest> marks = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<FollowRequest> follows = new LinkedBlockingQueue<>();
+    private boolean inboxActions;
+    private boolean health;
+    private Path choice;
+    private int choices;
+    private final LinkedBlockingQueue<CompletableFuture<WorkspaceHealth>> inspections = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<Export> exports = new LinkedBlockingQueue<>();
+    private record Export(Path path, CompletableFuture<Void> receipt) {}
     private boolean manual;
     private final AtomicInteger closes = new AtomicInteger();
     private final AtomicInteger removals = new AtomicInteger();
@@ -89,6 +98,9 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     private record Call(WorkspaceCommand command, CompletableFuture<WorkspaceSnapshot> result) {}
     private record Pause(SourceKey key, boolean paused, CompletableFuture<WorkspaceSnapshot> result) {}
     private record Manual(ManualChange request, CompletableFuture<WorkspaceSnapshot> result) {}
+    private record MarkRequest(InboxActions.Change change, CompletableFuture<WorkspaceSnapshot> reply) {}
+    private record FollowRequest(RawItem item, UUID id, String title, Optional<Instant> due,
+                                 CompletableFuture<WorkspaceSnapshot> reply) {}
     private record Configure(SourceKey key, SourcePreferences expected, SourcePreferences desired,
                              CompletableFuture<WorkspaceSnapshot> result) {}
 
@@ -129,6 +141,79 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
 
     @Override
     public boolean supportsManualTasks() { return manual; }
+
+    @Override
+    public boolean supportsWorkspaceHealth() { return health; }
+
+    @Override
+    public CompletionStage<WorkspaceHealth> workspaceHealth() {
+        assertFalse(Platform.isFxApplicationThread());
+        var inspect = new CompletableFuture<WorkspaceHealth>();
+        inspections.add(inspect);
+        return inspect;
+    }
+
+    @Override
+    public CompletionStage<Void> exportBackup(Path path) {
+        assertFalse(Platform.isFxApplicationThread());
+        var receipt = new CompletableFuture<Void>();
+        exports.add(new Export(path, receipt));
+        return receipt;
+    }
+
+    @Override
+    public boolean supportsInboxActions() { return inboxActions; }
+
+    @Override
+    public boolean supportsFollowUp() { return inboxActions; }
+
+    @Override
+    public boolean supportsFollowUpEditing() { return inboxActions; }
+
+    @Override
+    public CompletionStage<WorkspaceSnapshot> editFollowUp(Task expected, String title, Optional<Instant> dueAt) {
+        assertEquals(List.of(NEWS.key()), expected.evidence());
+        return manual(new ManualChange(expected.id(), expected, title, dueAt, false));
+    }
+
+    @Override
+    public CompletionStage<WorkspaceSnapshot> updateInbox(RawItem item, InboxMark expected, boolean read, boolean archived) {
+        assertFalse(Platform.isFxApplicationThread());
+        var reply = new CompletableFuture<WorkspaceSnapshot>();
+        marks.add(new MarkRequest(new InboxActions.Change(item, expected, read, archived), reply));
+        return reply;
+    }
+
+    @Override
+    public CompletionStage<WorkspaceSnapshot> createFollowUp(RawItem item, UUID id, String title, Optional<Instant> dueAt) {
+        assertFalse(Platform.isFxApplicationThread());
+        var reply = new CompletableFuture<WorkspaceSnapshot>();
+        follows.add(new FollowRequest(item, id, title, dueAt, reply));
+        return reply;
+    }
+
+    private WorkspaceSnapshot marked(long revision, RawItem raw, InboxMark mark, Task... tasks) {
+        return new WorkspaceSnapshot(revision, List.of(raw, REPORT), List.of(tasks), data(1).states(), DEFAULT,
+                FocusStats.empty(), Map.of(), Map.of(), Map.of(), Map.of(raw.key(), mark));
+    }
+
+    private void folder(InboxActions.Filter filter) throws Exception {
+        run(() -> ((ChoiceBox<?>) scene.lookup("#inbox-folder")).getSelectionModel().select(filter.ordinal()));
+    }
+
+    private void selectNews() throws Exception {
+        click("收件箱");
+        run(() -> {
+            for (int i = 0; i < list().getItems().size(); i++) {
+                if (((AgendaEntry) list().getItems().get(i)).title().equals(NEWS.title())) {
+                    list().getSelectionModel().select(i);
+                    list().requestFocus();
+                    return;
+                }
+            }
+            fail("Missing synthetic notice");
+        });
+    }
 
     private CompletionStage<WorkspaceSnapshot> manual(ManualChange change) {
         assertFalse(Platform.isFxApplicationThread());
@@ -232,7 +317,12 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     }
 
     private void open(WorkspaceSnapshot initial) throws Exception {
-        handle = WorkspaceWindow.open(initial, clock, this, this);
+        handle = WorkspaceWindow.open(initial, clock, this, this, owner -> {
+            assertTrue(Platform.isFxApplicationThread());
+            assertSame(stage, owner);
+            choices++;
+            return choice;
+        });
         handle.ready().toCompletableFuture().get(15, TimeUnit.SECONDS);
         run(() -> {
             stage = find(MAIN).orElseThrow();
@@ -569,6 +659,29 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     }
 
     @Test
+    void readAndArchivedMessagesLeavePendingButTaskRemains() throws Exception {
+        var flags = new MessageFlags(true, false, false, MessageDecision.Delivery.URGENT);
+        var items = List.of(NEWS, REPORT);
+        var marked = Map.of(NEWS.key(), new InboxMark(true, false), REPORT.key(), new InboxMark(false, true));
+        var urgent = Map.of(NEWS.key(), flags, REPORT.key(), flags);
+        open(new WorkspaceSnapshot(1, items, List.of(OPEN), data(0).states(), DEFAULT,
+                FocusStats.empty(), Map.of(), urgent));
+        handle.notifyUrgent("news", NEWS.key());
+        handle.notifyUrgent("report", REPORT.key());
+        handle.notifyUrgent("task", OPEN.id());
+        await(() -> find(POPUP).isPresent() && contains(popup(), "待阅 3 条"));
+        handle.publish(new WorkspaceSnapshot(2, items, List.of(OPEN), data(0).states(), DEFAULT,
+                FocusStats.empty(), Map.of(), urgent, Map.of(), marked));
+        await(() -> contains(popup(), "待阅 1 条"));
+        handle.notifyUrgent("news-again", NEWS.key());
+        handle.notifyUrgent("report-again", REPORT.key());
+        handle.publish(new WorkspaceSnapshot(3, items, List.of(), data(0).states(), DEFAULT,
+                FocusStats.empty(), Map.of(), urgent, Map.of(), marked));
+        await(() -> find(POPUP).isEmpty());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
     void rawMessageIsPrivateAndDirectNavigationResetsOnlyLocalFilters() throws Exception {
         var now = new AtomicReference<>(NOW);
         clock = ((InstantSource) now::get).withZone(CLOCK.getZone());
@@ -767,6 +880,46 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
         scene = fx(this::popup);
         snapshot("workspace-notice");
         scene = main;
+    }
+
+    @Test
+    void directCancellationReturnsToSelectorWithNeutralMessageAndCanRetry() throws Exception {
+        var attempts = new AtomicInteger();
+        var done = WorkspaceLauncher.direct(WorkspaceLauncher.Mode.PERSONAL, mode -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new java.util.concurrent.ExecutionException(
+                        new java.util.concurrent.CancellationException("private-details"));
+            }
+            throw new IllegalArgumentException("private-details");
+        });
+        String title = "QuietCampus · 选择工作区";
+        await(() -> find(title).isPresent());
+        scene = fx(() -> find(title).orElseThrow().getScene());
+        await(() -> contains(scene, "已取消首次配置，未写入工作区"));
+        assertFalse(fx(() -> scene.lookup("#launch-status").getStyleClass().contains("warning-text")));
+        assertFalse(fx(() -> contains(scene, "private-details")));
+        assertFalse(fx(Platform::isImplicitExit));
+        snapshot("launcher-cancelled");
+        click("个人工作区");
+        await(() -> contains(scene, "请核对本地配置后重试"));
+        assertEquals(2, attempts.get());
+        click("退出");
+        done.toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void directOfflineSkipsSelectorAndWaitsForWindowClose() throws Exception {
+        var done = WorkspaceLauncher.direct(WorkspaceLauncher.Mode.OFFLINE, mode -> {
+            assertEquals(WorkspaceLauncher.Mode.OFFLINE, mode);
+            return WorkspaceWindow.open(data(1, OPEN), CLOCK, this, this);
+        }).toCompletableFuture();
+        await(() -> find("QuietCampus · 离线体验").isPresent());
+        assertTrue(fx(() -> find("QuietCampus · 选择工作区").isEmpty()));
+        assertFalse(done.isDone());
+        scene = fx(() -> find("QuietCampus · 离线体验").orElseThrow().getScene());
+        click("退出");
+        done.get(5, TimeUnit.SECONDS);
+        assertEquals(1, closes.get());
     }
 
     @Test
@@ -1004,6 +1157,227 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     }
 
     @Test
+    void inboxRequiresReceiptAndSupportsReadArchiveRestoreKeyboardReplay() throws Exception {
+        inboxActions = true;
+        var initial = new InboxMark(false, false, Optional.empty(), 1);
+        var read = new InboxMark(true, false, Optional.empty(), 2);
+        var archived = new InboxMark(true, true, Optional.empty(), 3);
+        open(marked(1, NEWS, initial));
+        selectNews();
+        key(KeyCode.ENTER, false);
+        assertTrue(marks.isEmpty());
+        key(KeyCode.U, true);
+        key(KeyCode.M, true);
+        key(KeyCode.M, true);
+        var change = marks.poll(4, TimeUnit.SECONDS);
+        assertNotNull(change);
+        assertEquals(new InboxActions.Change(NEWS, initial, true, false), change.change());
+        assertTrue(marks.isEmpty());
+        assertEquals(2, fx(() -> list().getItems().size()));
+        handle.publish(marked(2, NEWS, read, OPEN));
+        handle.notifyUrgent("barrier", OPEN.id());
+        await(() -> find(POPUP).isPresent());
+        assertEquals(2, fx(() -> list().getItems().size()));
+        run(() -> find(POPUP).orElseThrow().hide());
+        change.reply().complete(marked(2, NEWS, read, OPEN));
+        await(() -> feedback().contains("已标为已读") && list().getItems().size() == 1);
+        folder(InboxActions.Filter.READ);
+        assertEquals(NEWS.title(), fx(this::selected));
+        run(() -> list().requestFocus());
+        key(KeyCode.E, true);
+        var archive = marks.poll(4, TimeUnit.SECONDS);
+        assertNotNull(archive);
+        assertEquals(new InboxActions.Change(NEWS, read, true, true), archive.change());
+        archive.reply().completeExceptionally(new IllegalStateException("secret-body"));
+        await(() -> feedback().contains("未能确认收件箱"));
+        assertEquals(NEWS.title(), fx(this::selected));
+        assertFalse(fx(() -> contains(scene, "secret-body")));
+        click("归档");
+        var retry = marks.poll(4, TimeUnit.SECONDS);
+        assertNotNull(retry);
+        assertEquals(archive.change(), retry.change());
+        retry.reply().complete(marked(3, NEWS, archived));
+        await(() -> feedback().contains("已归档") && list().getItems().isEmpty());
+        folder(InboxActions.Filter.ARCHIVED);
+        assertEquals(NEWS.title(), fx(this::selected));
+        snapshot("workspace-archived");
+        click("恢复到收件箱");
+        var restore = marks.poll(4, TimeUnit.SECONDS);
+        assertNotNull(restore);
+        assertEquals(new InboxActions.Change(NEWS, archived, true, false), restore.change());
+        restore.reply().complete(marked(4, NEWS, new InboxMark(true, false, Optional.empty(), 4)));
+        await(() -> list().getItems().isEmpty() && feedback().contains("已恢复到收件箱"));
+        folder(InboxActions.Filter.READ);
+        click("标为未读");
+        var unread = marks.poll(4, TimeUnit.SECONDS);
+        assertNotNull(unread);
+        unread.reply().complete(marked(5, NEWS, new InboxMark(false, false, Optional.empty(), 5)));
+        await(() -> list().getItems().isEmpty() && feedback().contains("已标为未读"));
+        key(KeyCode.ESCAPE, false);
+        assertEquals(2, fx(() -> list().getItems().size()));
+    }
+
+    @Test
+    void newerMessageRevisionWinsOverLateArchiveAndKeepsSearch() throws Exception {
+        inboxActions = true;
+        open(marked(1, NEWS, InboxMark.unread()));
+        selectNews();
+        run(() -> ((TextField) scene.lookup(".text-field")).setText("教室"));
+        click("归档");
+        var archive = marks.poll(4, TimeUnit.SECONDS);
+        assertNotNull(archive);
+        var newer = new RawItem(NEWS.key(), 2, NEWS.kind(), "新教室安排", "新版合成内容", NOW,
+                Optional.empty(), RawItem.Progress.UNKNOWN);
+        handle.publish(marked(4, newer, InboxMark.unread()));
+        await(() -> newer.title().equals(selected()));
+        archive.reply().complete(marked(2, NEWS, new InboxMark(false, true)));
+        await(() -> feedback().contains("未能确认收件箱"));
+        assertEquals(newer.title(), fx(this::selected));
+        assertEquals("教室", fx(() -> ((TextField) scene.lookup(".text-field")).getText()));
+        assertFalse(fx(() -> button(scene, "标为已读").isDisabled()));
+    }
+
+    @Test
+    void followUpRetriesOriginalIntentThenOpensExistingRelationAcrossArchive() throws Exception {
+        inboxActions = true;
+        open(marked(1, NEWS, InboxMark.unread()));
+        selectNews();
+        snapshot("workspace-inbox");
+        key(KeyCode.T, true);
+        var main = scene;
+        scene = fx(() -> find("QuietCampus · 创建跟进任务").orElseThrow().getScene());
+        assertEquals(NEWS.title(), fx(() -> ((TextField) scene.lookup("#manual-title")).getText()));
+        run(() -> {
+            ((TextField) scene.lookup("#manual-title")).setText("确认新的答疑教室");
+            ((TextField) scene.lookup("#manual-due")).setText("2026-12-30 20:00");
+        });
+        snapshot("workspace-follow");
+        click("保存任务");
+        click("保存任务");
+        var change = follows.poll(4, TimeUnit.SECONDS);
+        assertNotNull(change);
+        assertEquals(NEWS, change.item());
+        assertEquals("确认新的答疑教室", change.title());
+        assertEquals(Optional.of(NOW.plusSeconds(14400)), change.due());
+        assertTrue(follows.isEmpty());
+        change.reply().completeExceptionally(new IllegalStateException());
+        await(() -> contains(scene, "原请求重试"));
+        click("重试");
+        var retry = follows.poll(4, TimeUnit.SECONDS);
+        assertNotNull(retry);
+        assertEquals(change.id(), retry.id());
+        assertEquals(change.due(), retry.due());
+        var task = new Task(new UUID(5, 6), change.title(), change.due(), Task.Status.OPEN, Task.Urgency.BRIEFING,
+                Task.Handler.HUMAN, List.of(NEWS.key()));
+        var mark = new InboxMark(false, true, Optional.of(task.id()));
+        retry.reply().complete(marked(2, NEWS, mark, task));
+        scene = main;
+        await(() -> feedback().contains("已关联跟进任务") && task.title().equals(selected()));
+        key(KeyCode.ENTER, true);
+        assertEquals(NEWS.title(), fx(this::selected));
+        assertEquals(InboxActions.Filter.ARCHIVED, fx(() -> ((ChoiceBox<?>) scene.lookup("#inbox-folder")).getValue()));
+        assertTrue(fx(() -> scene.getRoot().lookupAll(".button").stream().filter(Button.class::isInstance)
+                .map(Button.class::cast).noneMatch(button -> "创建跟进任务".equals(button.getText()))));
+        key(KeyCode.T, true);
+        assertEquals(task.title(), fx(this::selected));
+        assertTrue(follows.isEmpty());
+        assertTrue(marks.isEmpty());
+        click("‹  返回上次查看");
+        assertEquals(NEWS.title(), fx(this::selected));
+        assertEquals(InboxActions.Filter.ARCHIVED, fx(() -> ((ChoiceBox<?>) scene.lookup("#inbox-folder")).getValue()));
+        key(KeyCode.ENTER, true);
+        click("编辑跟进任务");
+        scene = fx(() -> find("QuietCampus · 编辑跟进任务").orElseThrow().getScene());
+        run(() -> {
+            ((TextField) scene.lookup("#manual-title")).setText("确认答疑地点与时间");
+            ((TextField) scene.lookup("#manual-due")).clear();
+        });
+        click("保存任务");
+        var edit = edits.poll(4, TimeUnit.SECONDS);
+        assertNotNull(edit);
+        assertEquals(task, edit.request().expected());
+        assertTrue(edit.request().dueAt().isEmpty());
+        var updated = new Task(task.id(), "确认答疑地点与时间", Optional.empty(), task.status(), task.urgency(),
+                task.handler(), task.evidence());
+        edit.result().complete(marked(3, NEWS, mark, updated));
+        scene = main;
+        await(() -> feedback().contains("跟进任务已更新") && updated.title().equals(selected()));
+    }
+
+    @Test
+    void staleFollowUpDraftIsRejected() throws Exception {
+        inboxActions = true;
+        open(marked(1, NEWS, InboxMark.unread()));
+        selectNews();
+        click("创建跟进任务");
+        var main = scene;
+        scene = fx(() -> find("QuietCampus · 创建跟进任务").orElseThrow().getScene());
+        var updated = new RawItem(NEWS.key(), 2, NEWS.kind(), "消息已更新", "", NOW,
+                Optional.empty(), RawItem.Progress.UNKNOWN);
+        handle.publish(marked(2, updated, InboxMark.unread()));
+        await(() -> contains(main, "消息已更新"));
+        click("保存任务");
+        assertTrue(fx(() -> contains(scene, "原文已更新")));
+        assertTrue(follows.isEmpty());
+        click("放弃并返回");
+        scene = main;
+    }
+
+    @Test
+    void healthAndBackupRequireExplicitChoiceAndReceiptAndDoNotExposeFailure() throws Exception {
+        health = true;
+        open(data(1));
+        click("设置");
+        assertTrue(fx(() -> contains(scene, "丢失原绑定后无法解密")));
+        assertTrue(inspections.isEmpty() && exports.isEmpty() && choices == 0);
+        click("检查本地工作区");
+        var check = inspections.poll(4, TimeUnit.SECONDS);
+        assertNotNull(check);
+        assertTrue(fx(() -> button(scene, "导出密文备份").isDisabled()));
+        check.complete(new WorkspaceHealth(98304, 3, 21, 2));
+        await(() -> contains(scene, "98,304 字节") && contains(scene, "未决动作 2"));
+        assertTrue(fx(() -> contains(scene, "来源 3") && contains(scene, "任务 21")));
+        snapshot("workspace-health");
+        click("检查本地工作区");
+        var retry = inspections.poll(4, TimeUnit.SECONDS);
+        assertNotNull(retry);
+        retry.completeExceptionally(new IllegalStateException("private-name"));
+        await(() -> feedback().contains("检查失败"));
+        assertTrue(fx(() -> contains(scene, "98,304 字节") && !contains(scene, "private-name")));
+        click("导出密文备份");
+        assertEquals(1, choices);
+        assertTrue(exports.isEmpty());
+        choice = Path.of("synthetic-example.backup").toAbsolutePath();
+        click("导出密文备份");
+        assertTrue(fx(() -> contains(scene, choice.getFileName().toString())));
+        click("取消导出");
+        assertTrue(exports.isEmpty());
+        click("导出密文备份");
+        click("任务");
+        click("设置");
+        assertFalse(fx(() -> contains(scene, choice.getFileName().toString())));
+        assertTrue(exports.isEmpty());
+        click("导出密文备份");
+        click("确认导出");
+        var failed = exports.poll(4, TimeUnit.SECONDS);
+        assertNotNull(failed);
+        assertEquals(choice, failed.path());
+        assertFalse(fx(() -> feedback().contains("已导出密文备份")));
+        failed.receipt().completeExceptionally(new java.nio.file.FileAlreadyExistsException("private-name"));
+        await(() -> feedback().contains("未占用"));
+        assertFalse(fx(() -> contains(scene, "private-name")));
+        choice = Path.of("synthetic-fresh.backup").toAbsolutePath();
+        click("导出密文备份");
+        click("确认导出");
+        var saved = exports.poll(4, TimeUnit.SECONDS);
+        assertNotNull(saved);
+        assertEquals(choice, saved.path());
+        saved.receipt().complete(null);
+        await(() -> feedback().contains("已导出密文备份，不含密钥"));
+        assertTrue(exports.isEmpty() && inspections.isEmpty() && calls.isEmpty());
+    }
+
+    @Test
     void readOnlyHostDoesNotShowActions() throws Exception {
         readOnly = true;
         open(data(1, OPEN));
@@ -1011,6 +1385,13 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
         assertTrue(fx(() -> scene.getRoot().lookupAll(".change-status").isEmpty()));
         key(KeyCode.F5, false);
         assertTrue(calls.isEmpty());
+        click("收件箱");
+        key(KeyCode.M, true);
+        key(KeyCode.E, true);
+        key(KeyCode.T, true);
+        assertTrue(marks.isEmpty() && follows.isEmpty());
+        click("设置");
+        assertNull(fx(() -> scene.lookup("#workspace-backup")));
         click("退出");
         handle.closed().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }

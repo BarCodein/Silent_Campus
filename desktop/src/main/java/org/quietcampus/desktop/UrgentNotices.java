@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.quietcampus.desktop.Controls.*;
 
@@ -41,8 +42,12 @@ final class UrgentNotices {
     record Message(ItemKey key) implements Target {
         @Override
         public Optional<String> summary(WorkspaceSnapshot data) {
+            return summary(data, data.inbox().getOrDefault(key, InboxMark.unread()));
+        }
+
+        Optional<String> summary(WorkspaceSnapshot data, InboxMark mark) {
             var flags = data.flags().get(key);
-            if (flags == null || flags.delivery() != MessageDecision.Delivery.URGENT
+            if (mark.read() || mark.archived() || flags == null || flags.delivery() != MessageDecision.Delivery.URGENT
                     || data.tasks().stream().anyMatch(task -> task.evidence().contains(key))) {
                 return Optional.empty();
             }
@@ -58,6 +63,7 @@ final class UrgentNotices {
     private final Consumer<WorkspaceCommand> submit;
     private final Consumer<UUID> reveal;
     private final Consumer<ItemKey> revealMessage;
+    private final Function<ItemKey, InboxMark> displayed;
     private final Map<String, Target> pending = new LinkedHashMap<>();
     private final Map<String, Instant> handled = new LinkedHashMap<>();
     private final Label headline = paragraph("", "heading");
@@ -72,13 +78,15 @@ final class UrgentNotices {
     private String current;
 
     UrgentNotices(Clock clock, boolean writable, Consumer<WorkspaceCommand> submit,
-                  Consumer<UUID> reveal, Consumer<ItemKey> revealMessage, Consumer<Integer> count) {
+                  Consumer<UUID> reveal, Consumer<ItemKey> revealMessage, Consumer<Integer> count,
+                  Function<ItemKey, InboxMark> displayed) {
         this.clock = clock;
         this.writable = writable;
         this.submit = submit;
         this.reveal = reveal;
         this.revealMessage = revealMessage;
         this.count = count;
+        this.displayed = displayed;
         acknowledge.setOnAction(event -> send(Optional.empty()));
         snooze.setOnAction(event -> send(Optional.of(clock.instant().plus(data.settings().snoozeMinutes(),
                 ChronoUnit.MINUTES))));
@@ -105,8 +113,12 @@ final class UrgentNotices {
         acknowledge.setDisable(value);
     }
 
+    private Optional<String> summary(Target target) {
+        return target instanceof Message message ? message.summary(data, displayed.apply(message.key())) : target.summary(data);
+    }
+
     void offer(String eventId, Target target) {
-        if (!data.settings().remindersEnabled() || target.summary(data).isEmpty() || pending.containsKey(eventId)
+        if (!data.settings().remindersEnabled() || summary(target).isEmpty() || pending.containsKey(eventId)
                 || clock.instant().isBefore(handled.getOrDefault(eventId, Instant.MIN))) {
             return;
         }
@@ -119,7 +131,11 @@ final class UrgentNotices {
 
     void update(WorkspaceSnapshot snapshot) {
         data = snapshot;
-        pending.values().removeIf(target -> !data.settings().remindersEnabled() || target.summary(data).isEmpty());
+        reconcile();
+    }
+
+    void reconcile() {
+        pending.values().removeIf(target -> !data.settings().remindersEnabled() || summary(target).isEmpty());
         sync();
     }
 
@@ -142,7 +158,7 @@ final class UrgentNotices {
         var target = pending.get(current);
         details.setText(target instanceof Message ? "查看原文" : "查看任务");
         details.setAccessibleText(details.getText());
-        String text = target.summary(data).orElseThrow().replaceAll("\\s+", " ");
+        String text = summary(target).orElseThrow().replaceAll("\\s+", " ");
         if (text.codePointCount(0, text.length()) > 80) {
             text = text.substring(0, text.offsetByCodePoints(0, 80)) + "…";
         }

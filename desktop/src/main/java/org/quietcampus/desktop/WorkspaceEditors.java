@@ -11,6 +11,7 @@ import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
+import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.Task;
 
 import java.time.ZoneId;
@@ -79,10 +80,27 @@ final class WorkspaceEditors {
     }
 
     void task(Task expected, boolean cancel) {
+        task(expected, cancel, null);
+    }
+
+    void followUp(RawItem item) {
+        task(null, false, item);
+    }
+
+    private void task(Task expected, boolean cancel, RawItem item) {
         boolean create = expected == null;
-        String heading = create ? "新建任务" : cancel ? "取消任务" : "编辑任务";
-        var title = field("manual-title", create ? "" : expected.title(), "任务标题");
-        var due = field("manual-due", ManualChange.showDate(expected, zone), "本地截止时间，留空表示无截止");
+        boolean editFollowUp = !create && !expected.evidence().isEmpty();
+        String heading = item != null ? "创建跟进任务" : editFollowUp ? "编辑跟进任务"
+                : create ? "新建任务" : cancel ? "取消任务" : "编辑任务";
+        String name = create ? "" : expected.title();
+        String localDue = ManualChange.showDate(expected, zone);
+        if (item != null) {
+            var preview = AgendaEntry.from(item).preview();
+            name = preview.isBlank() ? item.title() : preview;
+            localDue = item.dueAt().map(time -> TimeLabels.full(time, zone)).orElse("");
+        }
+        var title = field("manual-title", name, "任务标题");
+        var due = field("manual-due", localDue, "本地截止时间，留空表示无截止");
         due.setPromptText("例如 2027-01-08 18:00");
         var content = cancel
                 ? new VBox(12, paragraph(expected.title(), "section-title"),
@@ -90,16 +108,52 @@ final class WorkspaceEditors {
                 : new VBox(10, paragraph("任务标题", "section-title"), title,
                         paragraph("截止时间    ·    " + zone, "section-title"), due,
                         paragraph("留空表示无截止。只保存在本地，不修改平台。", "muted"));
+        if (item != null) {
+            content.getChildren().addFirst(paragraph("跟进所选消息    ·    " + item.title(), "muted"));
+        }
         var form = new Form(heading, content, cancel ? "确认取消任务" : "保存任务");
         title.textProperty().addListener((o, old, text) -> form.warn(""));
         due.textProperty().addListener((o, old, text) -> form.warn(""));
         form.confirm.setOnAction(event -> {
             try {
-                var change = ManualChange.prepare(expected, title.getText(), due.getText(), zone, cancel);
+                if (item != null) {
+                    if (!InboxActions.current(data, item)) {
+                        form.warn("原文已更新，请关闭后重新核对。");
+                        return;
+                    }
+                    if (InboxActions.followUp(data, item.key()).isPresent()) {
+                        form.warn("此消息已有任务，请关闭后查看关联任务。");
+                        return;
+                    }
+                    var change = ManualChange.fields(null, title.getText(), due.getText(), zone, item.dueAt());
+                    form.submit(host -> host.createFollowUp(item, change.id(), change.title(), change.dueAt()),
+                            snapshot -> InboxActions.followUp(snapshot, item.key())
+                                    .filter(id -> snapshot.tasks().stream().anyMatch(task -> task.id().equals(id))).isPresent(),
+                            () -> {
+                                var id = InboxActions.followUp(data, item.key()).orElseThrow();
+                                reveal.accept(id);
+                                feedback.accept("已关联跟进任务", false);
+                            });
+                    return;
+                }
                 if (!create && !data.tasks().contains(expected)) {
                     form.warn("该任务已变化，请关闭后重新核对。");
                     return;
                 }
+                if (editFollowUp) {
+                    if (!InboxActions.editable(data, expected)) {
+                        form.warn("跟进关系已变化，请关闭后重新核对。");
+                        return;
+                    }
+                    var change = ManualChange.fields(expected, title.getText(), due.getText(), zone, expected.dueAt());
+                    var updated = new Task(expected.id(), change.title(), change.dueAt(), expected.status(),
+                            expected.urgency(), expected.handler(), expected.evidence());
+                    form.submit(host -> host.editFollowUp(expected, change.title(), change.dueAt()),
+                            result -> result.tasks().contains(updated) && InboxActions.editable(result, updated),
+                            () -> feedback.accept("跟进任务已更新", false));
+                    return;
+                }
+                var change = ManualChange.prepare(expected, title.getText(), due.getText(), zone, cancel);
                 form.submit(change::submit, change::confirmed, () -> {
                     if (create) {
                         reveal.accept(change.id());

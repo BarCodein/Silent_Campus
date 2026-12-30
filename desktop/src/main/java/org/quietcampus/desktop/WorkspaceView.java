@@ -26,11 +26,13 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.Screen;
+import javafx.stage.Window;
 import javafx.util.Duration;
 import org.quietcampus.domain.ItemKey;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
 
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -42,6 +44,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import static org.quietcampus.desktop.Controls.*;
@@ -85,6 +88,8 @@ final class WorkspaceView {
     private final Consumer<WorkspaceCommand> submit;
     private final BiConsumer<SourceKey, Boolean> pause;
     private final ChoiceBox<MessageFilter> category = new ChoiceBox<>();
+    private final ChoiceBox<InboxActions.Filter> folder = new ChoiceBox<>();
+    private final InboxActions inbox;
     private boolean hasFlags;
     private final BooleanProperty busy = new SimpleBooleanProperty();
     private final Timeline timer;
@@ -125,21 +130,25 @@ final class WorkspaceView {
     private Runnable firstLink;
 
     private record Place(Page page, String query, boolean deadlines, Optional<SourceKey> source,
-                         MessageFilter category, UUID task, ItemKey item, double scroll) {}
+                         MessageFilter category, InboxActions.Filter folder, UUID task, ItemKey item, double scroll) {}
 
     WorkspaceView(Clock clock, Set<WorkspaceCommand.Kind> available, Consumer<WorkspaceCommand> submit,
-                  BiConsumer<SourceKey, Boolean> pause, Runnable exit, boolean manual, WorkspaceEditors.Runner runner) {
+                  BiConsumer<SourceKey, Boolean> pause, Runnable exit, boolean manual, InboxActions.Access access,
+                  WorkspaceEditors.Runner runner, WorkspaceBackup.Operations backup, Function<Window, Path> chooser) {
         this.clock = clock;
         this.available = available;
         this.submit = submit;
         this.pause = pause;
         now = ZonedDateTime.now(clock);
-        tools = new WorkspaceTools(available, submit, busy, () -> navigate(Page.PREFERENCES));
+        tools = new WorkspaceTools(available, submit, busy, () -> navigate(Page.PREFERENCES),
+                backup == null ? null : new WorkspaceBackup(backup, chooser, busy, this::message));
         var bounds = Screen.getPrimary().getVisualBounds();
         scene = new Scene(root, Math.min(1120, bounds.getWidth() * .91), Math.min(760, bounds.getHeight() * .89));
         scene.getStylesheets().add(getClass().getResource("inbox.css").toExternalForm());
         this.manual = manual;
         editors = new WorkspaceEditors(scene, clock.getZone(), busy, runner, this::message, this::showTask);
+        inbox = new InboxActions(access, busy, runner, this::message, this::filter, editors::followUp,
+                id -> jumpFromSelection(() -> showTask(id)));
         create = button("新建任务", "新建本地手工任务，Ctrl + N", "change-status", () -> editors.task(null, false));
         create.disableProperty().bind(busy);
         create.managedProperty().bind(create.visibleProperty());
@@ -191,6 +200,7 @@ final class WorkspaceView {
     }
 
     Scene scene() { return scene; }
+    InboxMark mark(ItemKey key) { return inbox.mark(key); }
     void markOffline() { brand.setText("离线体验"); }
     void stop() {
         timer.stop();
@@ -229,7 +239,7 @@ final class WorkspaceView {
         list.setId("entries");
         list.setFixedCellSize(104);
         list.setCellFactory(ignored -> {
-            var cell = new AgendaCell(() -> now, true);
+            var cell = new AgendaCell(() -> now, true, row -> page == Page.INBOX ? inbox.caption(row) : "");
             cell.setOnMouseClicked(event -> {
                 if (compact && !cell.isEmpty() && event.getButton() == MouseButton.PRIMARY) {
                     openDetail();
@@ -249,17 +259,25 @@ final class WorkspaceView {
         category.setAccessibleText("仅在当前收件箱按本地分类筛选");
         category.setOnAction(event -> filter());
         category.managedProperty().bind(category.visibleProperty());
-        sidebar.getChildren().addAll(title, searchBox, new FlowPane(8, 6, deadlines, category), scope, list);
+        folder.setId("inbox-folder");
+        folder.getItems().setAll(InboxActions.Filter.values());
+        folder.setValue(InboxActions.Filter.ACTIVE);
+        folder.setAccessibleText("本地收件箱状态，Ctrl + U 切换未读");
+        folder.setOnAction(event -> filter());
+        folder.managedProperty().bind(folder.visibleProperty());
+        sidebar.getChildren().addAll(title, searchBox, new FlowPane(8, 6, deadlines, category, folder), scope, list);
     }
 
     void render(WorkspaceSnapshot data, Agenda agenda) {
         var before = previous;
         previous = data;
         editors.update(data);
+        boolean recheck = inbox.update(data, agenda);
         var priorTime = now;
         now = ZonedDateTime.now(clock);
         tools.update(data, now);
-        if (before != null && before.items().equals(data.items()) && before.tasks().equals(data.tasks())
+        if (before != null && !recheck && before.inbox().equals(data.inbox())
+                && before.items().equals(data.items()) && before.tasks().equals(data.tasks())
                 && before.states().equals(data.states()) && before.flags().equals(data.flags())
                 && before.activity().equals(data.activity())
                 && before.deadlineCandidates().equals(data.deadlineCandidates()) && !agenda.timeChanged(priorTime, now)) {
@@ -277,6 +295,7 @@ final class WorkspaceView {
         if (agenda.sources().stream().anyMatch(source -> !source.current())) {
             status.getStyleClass().add("warning-text");
         }
+        boolean readingFocused = reading != null && reading.detail().isFocusWithin();
         double scroll = reading == null ? 0 : reading.detail().getVvalue();
         double health = reading == null ? 0 : reading.health().getVvalue();
         reading = new ReadingPane(agenda, clock.getZone(), selected -> {
@@ -298,6 +317,13 @@ final class WorkspaceView {
         }
         reading.health().setVvalue(health);
         layout();
+        if (readingFocused && listing()) {
+            if (compact && !detailOpen || selected() == null) {
+                list.requestFocus();
+            } else {
+                reading.detail().requestFocus();
+            }
+        }
     }
 
     private Button pauseButton(SourceHealth source) {
@@ -434,6 +460,7 @@ final class WorkspaceView {
         search.clear();
         deadlines.setSelected(false);
         category.setValue(MessageFilter.ALL);
+        folder.setValue(InboxActions.Filter.ACTIVE);
         source = Optional.empty();
         changing = false;
     }
@@ -458,10 +485,18 @@ final class WorkspaceView {
         if (byCategory && page == Page.INBOX) {
             rows = rows.stream().filter(category.getValue().matches).toList();
         }
-        boolean filtered = deadlines.isSelected() || !search.getText().isBlank() || source.isPresent() || byCategory;
+        folder.setVisible(page == Page.INBOX && inbox.supportsMarks());
+        String unread = "";
+        if (folder.isVisible()) {
+            rows = rows.stream().filter(row -> folder.getValue().matches(inbox.mark(row.evidence().getFirst()))).toList();
+            long unreadCount = rows.stream().filter(row -> !inbox.mark(row.evidence().getFirst()).read()).count();
+            unread = "    ·    " + unreadCount + " 未读";
+        }
+        boolean filtered = deadlines.isSelected() || !search.getText().isBlank() || source.isPresent() || byCategory
+                || folder.isVisible() && folder.getValue() != InboxActions.Filter.ACTIVE;
         heading.setText(page.caption);
         create.setVisible(manual && page == Page.TASKS);
-        count.setText((page == Page.TODAY ? TimeLabels.day(now) + "    " : "") + rows.size() + " 项");
+        count.setText((page == Page.TODAY ? TimeLabels.day(now) + "    " : "") + rows.size() + " 项" + unread);
         list.setAccessibleText(page.caption + "，" + rows.size() + " 项");
         scope.setVisible(source.isPresent());
         scope.setText(source.map(key -> "×  " + agenda.sourceName(key)).orElse(""));
@@ -502,6 +537,9 @@ final class WorkspaceView {
             return;
         }
         var content = (VBox) reading.detail().getContent();
+        if (page == Page.INBOX && !entry.localTask()) {
+            inbox.controls(entry, content);
+        }
         if (entry.localTask()) {
             Task task = entry.task().orElseThrow();
             var actions = new VBox(8);
@@ -531,6 +569,10 @@ final class WorkspaceView {
                 edit.disableProperty().bind(busy);
                 cancel.disableProperty().bind(busy);
                 actions.getChildren().add(new FlowPane(8, 6, edit, cancel));
+            } else if (inbox.canEdit(task)) {
+                var edit = button("编辑跟进任务", "编辑跟进任务的标题和截止时间", "theme", () -> editors.task(task, false));
+                edit.disableProperty().bind(busy);
+                actions.getChildren().add(edit);
             }
             if (!actions.getChildren().isEmpty()) {
                 content.getChildren().add(4, actions);
@@ -553,10 +595,24 @@ final class WorkspaceView {
                     link(links, "查看原文 " + number + "  ·  " + raw.get().title(), () -> showRecord(key));
                 }
             }
+            var id = entry.task().orElseThrow().id();
+            previous.inbox().forEach((key, mark) -> {
+                if (mark.followUp().filter(id::equals).isPresent() && !entry.evidence().contains(key)) {
+                    agenda.evidence(key).ifPresent(item -> link(links,
+                            "查看跟进原文  ·  " + item.title(), () -> showRecord(key)));
+                }
+            });
         } else {
-            for (var linked : agenda.linkedTasks(entry.evidence().getFirst())) {
+            var key = entry.evidence().getFirst();
+            var follow = inbox.mark(key).followUp();
+            follow.ifPresent(id -> previous.tasks().stream().filter(task -> task.id().equals(id)).findFirst()
+                    .ifPresentOrElse(task -> link(links, "查看跟进任务  ·  " + task.title(), () -> showTask(id)),
+                            () -> links.getChildren().add(paragraph("跟进任务不在当前快照中，请刷新核对。", "muted"))));
+            for (var linked : agenda.linkedTasks(key)) {
                 var task = linked.task().orElseThrow();
-                link(links, "查看任务  ·  " + task.title(), () -> showTask(task.id()));
+                if (follow.filter(task.id()::equals).isEmpty()) {
+                    link(links, "查看任务  ·  " + task.title(), () -> showTask(task.id()));
+                }
             }
         }
         if (!links.getChildren().isEmpty()) {
@@ -568,19 +624,21 @@ final class WorkspaceView {
         }
     }
 
+    private void jumpFromSelection(Runnable open) {
+        var row = selected();
+        if (row == null) {
+            return;
+        }
+        var from = new Place(page, search.getText(), deadlines.isSelected(), source, category.getValue(), folder.getValue(),
+                row.task().map(Task::id).orElse(null), row.localTask() ? null : row.evidence().getFirst(),
+                reading.detail().getVvalue());
+        open.run();
+        origin = from;
+        display(selected());
+    }
+
     private void link(VBox area, String caption, Runnable open) {
-        Runnable jump = () -> {
-            var row = selected();
-            if (row == null) {
-                return;
-            }
-            var from = new Place(page, search.getText(), deadlines.isSelected(), source, category.getValue(),
-                    row.task().map(Task::id).orElse(null), row.localTask() ? null : row.evidence().getFirst(),
-                    reading.detail().getVvalue());
-            open.run();
-            origin = from;
-            display(selected());
-        };
+        Runnable jump = () -> jumpFromSelection(open);
         if (firstLink == null) {
             firstLink = jump;
         }
@@ -602,6 +660,7 @@ final class WorkspaceView {
         deadlines.setSelected(from.deadlines());
         source = from.source();
         category.setValue(from.category());
+        folder.setValue(from.folder());
         changing = false;
         filter();
         if (reveal(row -> from.task() == null ? !row.localTask() && row.evidence().getFirst().equals(from.item())
@@ -686,6 +745,9 @@ final class WorkspaceView {
     void showRecord(ItemKey key) {
         reset();
         navigate(Page.INBOX);
+        if (inbox.mark(key).archived()) {
+            folder.setValue(InboxActions.Filter.ARCHIVED);
+        }
         reveal(row -> row.evidence().getFirst().equals(key));
     }
 
@@ -723,7 +785,17 @@ final class WorkspaceView {
 
     private void keys(KeyEvent event) {
         var key = event.getCode();
-        if (manual && !busy.get() && event.isShortcutDown() && key == KeyCode.N) {
+        if (page == Page.INBOX && folder.isVisible() && event.isShortcutDown() && key == KeyCode.U) {
+            folder.setValue(folder.getValue() == InboxActions.Filter.UNREAD
+                    ? InboxActions.Filter.ACTIVE : InboxActions.Filter.UNREAD);
+            back();
+        } else if (page == Page.INBOX && event.isShortcutDown()
+                && (scene.getFocusOwner() == list || reading.detail().isFocusWithin())
+                && (key == KeyCode.M || key == KeyCode.E || key == KeyCode.T)) {
+            var action = key == KeyCode.M ? InboxActions.Action.READ
+                    : key == KeyCode.E ? InboxActions.Action.ARCHIVE : InboxActions.Action.FOLLOW_UP;
+            inbox.perform(selected(), action);
+        } else if (manual && !busy.get() && event.isShortcutDown() && key == KeyCode.N) {
             editors.task(null, false);
         } else if (listing() && event.isAltDown() && key == KeyCode.LEFT && origin != null) {
             returnToOrigin();

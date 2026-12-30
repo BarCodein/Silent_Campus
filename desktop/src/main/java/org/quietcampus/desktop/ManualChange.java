@@ -36,13 +36,17 @@ record ManualChange(UUID id, Task expected, String title, Optional<Instant> dueA
             }
             return new ManualChange(expected.id(), expected, expected.title(), expected.dueAt(), true);
         }
+        return fields(expected, title, localDue, zone, expected == null ? Optional.empty() : expected.dueAt());
+    }
+
+    static ManualChange fields(Task expected, String title, String localDue, ZoneId zone, Optional<Instant> original) {
         if (title.isBlank()) {
             throw new IllegalArgumentException("请输入任务标题。");
         }
         var due = Optional.<Instant>empty();
         if (!localDue.isBlank()) {
-            if (expected != null && localDue.strip().equals(showDate(expected, zone))) {
-                due = expected.dueAt();
+            if (original.filter(value -> TimeLabels.full(value, zone).equals(localDue.strip())).isPresent()) {
+                due = original;
             } else {
                 try {
                     var local = LocalDateTime.parse(localDue.strip(), FORMAT);

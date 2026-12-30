@@ -176,6 +176,9 @@ class WorkspaceSetupChecks implements WorkspaceSetup.Directory {
         reading.completeExceptionally(new IllegalStateException("sensitive-example"));
         await(() -> has("未能读取目录"));
         assertFalse(fx(() -> has("sensitive-example")));
+        assertTrue(fx(() -> has("单独安装并登录") && has("无需退出钉钉客户端")
+                && has("QUIETCAMPUS_DWS") && has("绝对路径") && has("%LOCALAPPDATA%\\QuietCampus\\Tools\\dws.exe")));
+        snapshot("setup-directory-error");
         requestDirectory().complete(List.of());
         await(() -> has("没有可选来源"));
         requestDirectory().complete(List.of(CLASS, CLASS));
@@ -272,6 +275,32 @@ class WorkspaceSetupChecks implements WorkspaceSetup.Directory {
         snapshot("setup-narrow");
         click("取消");
         assertFalse(result.get(4, TimeUnit.SECONDS));
+        assertTrue(saves.isEmpty());
+    }
+
+    @Test
+    void hostSelectionLimitIsExplainedBeforeReview() throws Exception {
+        open();
+        var rows = java.util.stream.IntStream.range(0, 65)
+                .mapToObj(i -> new Choice("local" + i, "合成群" + i, false)).toList();
+        requestDirectory().complete(rows);
+        await(() -> has("当前显示 65 项"));
+        key(KeyCode.F, true);
+        key(KeyCode.DOWN, false);
+        run(() -> {
+            var list = (ListView<?>) scene.lookup("#setup-choices");
+            for (int i = 0; i < rows.size(); i++) {
+                list.getSelectionModel().select(i);
+                Event.fireEvent(list, new KeyEvent(KeyEvent.KEY_PRESSED, "", "", KeyCode.SPACE,
+                        false, false, false, false));
+            }
+        });
+        assertTrue(fx(() -> has("超出上限") && next().isDisabled()));
+        key(KeyCode.SPACE, false);
+        assertTrue(fx(() -> has("已选 64 项") && !has("超出上限") && !next().isDisabled()));
+        click("核对范围");
+        assertTrue(fx(() -> has("仅启用以下 64 个来源")));
+        click("取消");
         assertTrue(saves.isEmpty());
     }
 

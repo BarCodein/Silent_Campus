@@ -1,8 +1,10 @@
 package org.quietcampus.desktop;
 
+import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.Set;
@@ -27,6 +29,40 @@ public interface WorkspaceHost extends AutoCloseable {
     }
 
     default boolean supportsManualTasks() { return false; }
+
+    default boolean supportsWorkspaceHealth() { return false; }
+
+    default CompletionStage<WorkspaceHealth> workspaceHealth() {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
+
+    /** 只向用户确认的新位置排他创建密文副本。宿主须拒绝覆盖，不得导出绑定密钥。 */
+    default CompletionStage<Void> exportBackup(Path destination) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
+
+    default boolean supportsInboxActions() { return false; }
+
+    default boolean supportsFollowUp() { return false; }
+
+    /** 仅允许编辑快照中明确标记的人工跟进。宿主仍须验证处理器登记和版本。 */
+    default boolean supportsFollowUpEditing() { return false; }
+
+    /** 提交前核对完整来源键、原文修订和预期本地标记。 */
+    default CompletionStage<WorkspaceSnapshot> updateInbox(RawItem item, InboxMark expected,
+                                                            boolean read, boolean archived) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
+
+    /** 宿主按完整消息身份保证跟进关系唯一。同一操作重试时 id 和内容不变。 */
+    default CompletionStage<WorkspaceSnapshot> createFollowUp(RawItem item, UUID id, String title,
+                                                               Optional<Instant> dueAt) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
+
+    default CompletionStage<WorkspaceSnapshot> editFollowUp(Task expected, String title, Optional<Instant> dueAt) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
 
     /** 同一新建请求的重试保持相同 UUID 和内容。 */
     default CompletionStage<WorkspaceSnapshot> createTask(UUID id, String title, Optional<Instant> dueAt) {

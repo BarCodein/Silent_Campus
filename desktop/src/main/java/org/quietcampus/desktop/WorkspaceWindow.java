@@ -2,9 +2,11 @@ package org.quietcampus.desktop;
 
 import javafx.application.Platform;
 import javafx.stage.Stage;
+import javafx.stage.Window;
 import org.quietcampus.domain.ItemKey;
 import org.quietcampus.domain.SourceKey;
 
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Objects;
 import java.util.Set;
@@ -16,6 +18,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** 正式工作区。启动 JavaFX 或复用已运行的工具包，无需由调用方切换线程。 */
@@ -27,6 +30,11 @@ public final class WorkspaceWindow {
     }
 
     static Handle open(WorkspaceSnapshot initial, Clock clock, WorkspaceHost host, WorkspaceTray tray) {
+        return open(initial, clock, host, tray, WorkspaceBackup::chooseFile);
+    }
+
+    static Handle open(WorkspaceSnapshot initial, Clock clock, WorkspaceHost host, WorkspaceTray tray,
+                       Function<Window, Path> chooser) {
         var handle = new Handle(Objects.requireNonNull(host));
         Objects.requireNonNull(initial);
         Objects.requireNonNull(clock);
@@ -34,8 +42,11 @@ public final class WorkspaceWindow {
             try {
                 var capabilities = Set.copyOf(host.capabilities());
                 boolean manual = host.supportsManualTasks();
+                boolean health = host.supportsWorkspaceHealth();
+                var inbox = new InboxActions.Access(host.supportsInboxActions(), host.supportsFollowUp(),
+                        host.supportsFollowUpEditing());
                 var agenda = prepare(initial);
-                startFx(() -> handle.start(initial, agenda, clock, capabilities, manual, tray));
+                startFx(() -> handle.start(initial, agenda, clock, capabilities, manual, inbox, tray, health, chooser));
                 // 发布与提醒在同一队列按调用顺序交给 JavaFX，包括 open 返回后立即收到的消息。
                 handle.ready.join();
             } catch (RuntimeException | LinkageError failure) {
@@ -101,12 +112,13 @@ public final class WorkspaceWindow {
         }
 
         private void start(WorkspaceSnapshot data, Agenda agenda, Clock clock, Set<WorkspaceCommand.Kind> capabilities,
-                           boolean manual, WorkspaceTray tray) {
+                           boolean manual, InboxActions.Access inbox, WorkspaceTray tray, boolean health,
+                           Function<Window, Path> chooser) {
             try {
                 this.tray = tray;
                 window = new Stage();
-                view = new WorkspaceView(clock, capabilities, this::submit, this::pause, this::close, manual,
-                        (operation, receipt) -> run(() -> operation.apply(host), receipt));
+                view = new WorkspaceView(clock, capabilities, this::submit, this::pause, this::close, manual, inbox,
+                        (operation, receipt) -> run(() -> operation.apply(host), receipt), health ? backup() : null, chooser);
                 notices = new UrgentNotices(clock, capabilities.contains(WorkspaceCommand.Kind.REMINDER),
                         this::submit, task -> {
                             restore();
@@ -114,7 +126,7 @@ public final class WorkspaceWindow {
                         }, key -> {
                             restore();
                             view.showRecord(key);
-                        }, view::noticeCount);
+                        }, view::noticeCount, view::mark);
                 view.onNotices(notices::show);
                 window.setTitle("QuietCampus");
                 window.setScene(view.scene());
@@ -250,14 +262,48 @@ public final class WorkspaceWindow {
             });
         }
 
-        private void run(Supplier<CompletionStage<WorkspaceSnapshot>> operation, Consumer<Boolean> receipt) {
+        private boolean begin() {
             if (busy || ending.get()) {
-                return;
+                return false;
             }
             busy = true;
-            long base = revision;
             view.busy(true);
             notices.busy(true);
+            return true;
+        }
+
+        private WorkspaceBackup.Operations backup() {
+            return new WorkspaceBackup.Operations() {
+                public void inspect(Consumer<WorkspaceHealth> result) {
+                    query(host::workspaceHealth, result);
+                }
+
+                public void export(Path destination, Consumer<Boolean> result) {
+                    query(() -> host.exportBackup(destination).thenApply(done -> true),
+                            value -> result.accept(Boolean.TRUE.equals(value)));
+                }
+            };
+        }
+
+        private <T> void query(Supplier<CompletionStage<T>> operation, Consumer<T> receipt) {
+            if (!begin()) {
+                return;
+            }
+            background(() -> {
+                try {
+                    operation.get().whenComplete((value, error) ->
+                            onFx(() -> finish(ok -> receipt.accept(ok ? value : null), error == null)));
+                } catch (RuntimeException failure) {
+                    onFx(() -> finish(ok -> receipt.accept(null), false));
+                }
+            });
+        }
+
+        private void run(Supplier<CompletionStage<WorkspaceSnapshot>> operation, Consumer<Boolean> receipt) {
+            if (!begin()) {
+                return;
+            }
+            long base = revision;
             background(() -> {
                 try {
                     operation.get().whenComplete((result, failure) -> background(() -> {
@@ -284,6 +330,7 @@ public final class WorkspaceWindow {
             view.busy(false);
             notices.busy(false);
             receipt.accept(success);
+            notices.reconcile();
         }
 
         public void restore() { onFx(this::show); }
@@ -341,7 +388,7 @@ public final class WorkspaceWindow {
         }
     }
 
-    // 只在确实隐藏到托盘时接管 implicitExit，最后一个窗口恢复或退出时还原调用方配置。
+    // 打开工作区或隐藏到托盘时接管 implicitExit，最后一个持有者释放时还原调用方配置。
     private static int backgroundWindows;
     private static boolean implicitExit;
 

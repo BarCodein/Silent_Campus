@@ -8,6 +8,7 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 
 import java.time.ZonedDateTime;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.quietcampus.desktop.Controls.*;
@@ -17,6 +18,7 @@ final class AgendaCell extends ListCell<AgendaEntry> {
     private final Label title = label("", "row-title");
     private final Label preview = label("", "row-preview");
     private final boolean previews;
+    private final Function<AgendaEntry, String> inbox;
     private final Label origin = label("", "muted");
     private final Label due = label("", "small");
     private final Label observed = label("", "small");
@@ -26,12 +28,13 @@ final class AgendaCell extends ListCell<AgendaEntry> {
     private final VBox row = new VBox(5, line, title, preview, metadata);
 
     AgendaCell(Supplier<ZonedDateTime> clock) {
-        this(clock, false);
+        this(clock, false, row -> "");
     }
 
-    AgendaCell(Supplier<ZonedDateTime> clock, boolean previews) {
+    AgendaCell(Supplier<ZonedDateTime> clock, boolean previews, Function<AgendaEntry, String> inbox) {
         this.clock = clock;
         this.previews = previews;
+        this.inbox = inbox;
         preview.managedProperty().bind(preview.visibleProperty());
         line.setAlignment(Pos.CENTER_LEFT);
         metadata.setAlignment(Pos.CENTER_LEFT);
@@ -65,7 +68,8 @@ final class AgendaCell extends ListCell<AgendaEntry> {
         preview.setVisible(!preview.getText().isEmpty());
         fullTitle.setText(entry.title());
         setTooltip(fullTitle);
-        origin.setText(entry.kind() + "   ·   " + entry.source());
+        String local = inbox.apply(entry);
+        origin.setText((local.isEmpty() ? "" : local + "   ·   ") + entry.kind() + "   ·   " + entry.source());
         observed.setText(entry.observed().map(value -> TimeLabels.collected(value, now)).orElse(""));
         observed.setManaged(entry.observed().isPresent());
         due.setText(TimeLabels.due(entry.due(), now));

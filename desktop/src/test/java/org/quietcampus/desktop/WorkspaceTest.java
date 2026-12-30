@@ -156,6 +156,34 @@ class WorkspaceTest {
     }
 
     @Test
+    void workspaceInspectionIsOptInAndRefusesUnknownCounts() {
+        var host = new WorkspaceHost() {};
+        assertFalse(host.supportsWorkspaceHealth());
+        assertTrue(host.workspaceHealth().toCompletableFuture().isCompletedExceptionally());
+        assertTrue(host.exportBackup(java.nio.file.Path.of("unused")).toCompletableFuture().isCompletedExceptionally());
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceHealth(-1, 0, 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceHealth(0, -1, 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceHealth(0, 0, -1, 0));
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceHealth(0, 0, 0, -1));
+    }
+
+    @Test
+    void messageReadOrArchiveDoesNotMaskTheTaskReminder() {
+        var item = item("linked");
+        var task = task(Task.Status.OPEN);
+        var flags = Map.of(item.key(), new MessageFlags(false, true, false, MessageDecision.Delivery.URGENT));
+        for (var mark : List.of(new InboxMark(true, false), new InboxMark(false, true), new InboxMark(true, true))) {
+            var marks = Map.of(item.key(), mark);
+            var data = new WorkspaceSnapshot(1, List.of(item), List.of(), Map.of(), WorkspaceSettings.defaults(),
+                    FocusStats.empty(), Map.of(), flags, Map.of(), marks);
+            assertTrue(new UrgentNotices.Message(item.key()).summary(data).isEmpty());
+            var related = new WorkspaceSnapshot(2, List.of(item), List.of(task), Map.of(), WorkspaceSettings.defaults(),
+                    FocusStats.empty(), Map.of(), flags, Map.of(), marks);
+            assertTrue(new UrgentNotices.LocalTask(task.id()).summary(related).isPresent());
+        }
+    }
+
+    @Test
     void urgentOriginalWithTaskCannotDoubleNotifyOrResurrectDoneItem() {
         var item = item("linked");
         var flags = Map.of(item.key(), new MessageFlags(false, true, false, MessageDecision.Delivery.URGENT));

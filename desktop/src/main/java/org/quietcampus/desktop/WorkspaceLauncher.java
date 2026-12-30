@@ -11,8 +11,11 @@ import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 
 import static org.quietcampus.desktop.Controls.*;
 
@@ -41,11 +44,20 @@ public final class WorkspaceLauncher {
 
     /** 用户取消或所选工作区完成关闭后结束。初始化单个工作区失败时允许重试。 */
     public static CompletionStage<Void> open(Starter starter) {
+        return launch(null, starter);
+    }
+
+    /** 直接打开指定工作区。首次配置与主窗口之间保持 JavaFX 存活，取消和失败退回选择器。 */
+    public static CompletionStage<Void> direct(Mode mode, Starter starter) {
+        return launch(Objects.requireNonNull(mode), starter);
+    }
+
+    private static CompletionStage<Void> launch(Mode mode, Starter starter) {
         var launcher = new WorkspaceLauncher(starter);
         try {
             WorkspaceWindow.startFx(() -> {
                 try {
-                    launcher.show();
+                    launcher.start(mode);
                 } catch (RuntimeException | LinkageError unavailable) {
                     launcher.fail();
                 }
@@ -60,12 +72,12 @@ public final class WorkspaceLauncher {
         done.completeExceptionally(new IllegalStateException("Launcher unavailable"));
     }
 
-    private void show() {
+    private void start(Mode mode) {
         stage = new Stage();
         stage.setTitle("QuietCampus · 选择工作区");
         offline = button("离线体验", "离线体验，使用合成数据", "theme", () -> choose(Mode.OFFLINE));
         offline.setGraphic(WorkspaceIcon.OFFLINE.graphic());
-        personal = button("个人工作区", "打开本机已配置的个人工作区", "change-status",
+        personal = button("个人工作区", "打开或首次配置本机个人工作区", "change-status",
                 () -> choose(Mode.PERSONAL));
         personal.setGraphic(WorkspaceIcon.PERSONAL.graphic());
         var cancel = button("退出", "退出启动器，Esc", "text-button", this::cancel);
@@ -77,7 +89,7 @@ public final class WorkspaceLauncher {
         status.setId("launch-status");
         var content = new VBox(18, header, paragraph("选择工作区", "title"),
                 card(offline, "使用合成样本查看今日、任务和简报。无需登录。"),
-                card(personal, "使用本机已配置的来源和个人数据。"), status);
+                card(personal, "打开本机已有工作区。首次使用时，自行选择同步来源。"), status);
         content.getStyleClass().add("launcher");
         var scroll = scroll("选择工作区");
         scroll.setContent(content);
@@ -96,8 +108,12 @@ public final class WorkspaceLauncher {
             event.consume();
             cancel();
         });
-        stage.show();
-        offline.requestFocus();
+        if (mode == null) {
+            stage.show();
+            offline.requestFocus();
+        } else {
+            choose(mode);
+        }
     }
 
     private static VBox card(Button button, String description) {
@@ -123,11 +139,12 @@ public final class WorkspaceLauncher {
                     if (error == null) {
                         Platform.runLater(() -> opened(handle, mode));
                     } else {
-                        handle.closed().whenComplete((closed, failure) -> Platform.runLater(() -> retry(mode)));
+                        handle.closed().whenComplete((closed, failure) -> Platform.runLater(() -> retry(mode, false)));
                     }
                 });
             } catch (Exception | LinkageError error) {
-                Platform.runLater(() -> retry(mode));
+                boolean stopped = mode == Mode.PERSONAL && setupCancelled(error);
+                Platform.runLater(() -> retry(mode, stopped));
             }
         });
     }
@@ -152,20 +169,41 @@ public final class WorkspaceLauncher {
         });
     }
 
-    private void retry(Mode mode) {
+    private static boolean setupCancelled(Throwable error) {
+        while ((error instanceof CompletionException || error instanceof ExecutionException) && error.getCause() != null) {
+            error = error.getCause();
+        }
+        return error instanceof CancellationException;
+    }
+
+    private void retry(Mode mode, boolean stopped) {
         opening = null;
-        WorkspaceWindow.release();
+        try {
+            if (!cancelled && !stage.isShowing()) {
+                stage.show();
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            fail();
+            return;
+        } finally {
+            WorkspaceWindow.release();
+        }
         if (cancelled) {
             done.complete(null);
             return;
         }
         offline.setDisable(false);
         personal.setDisable(false);
-        status.getStyleClass().add("warning-text");
-        status.setGraphic(WorkspaceIcon.NOTICE.graphic());
-        status.setText(mode == Mode.PERSONAL
-                ? "请核对本地配置后重试，或选择离线体验。"
-                : "无法加载离线样本。请重试或退出。");
+        if (stopped) {
+            status.setGraphic(null);
+            status.setText("已取消首次配置，未写入工作区。可重新配置或选择离线体验。");
+        } else {
+            status.getStyleClass().add("warning-text");
+            status.setGraphic(WorkspaceIcon.NOTICE.graphic());
+            status.setText(mode == Mode.PERSONAL
+                    ? "无法打开个人工作区。请核对本地配置后重试，或选择离线体验。"
+                    : "无法加载离线样本。请重试或退出。");
+        }
         (mode == Mode.OFFLINE ? offline : personal).requestFocus();
     }
 
