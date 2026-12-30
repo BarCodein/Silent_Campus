@@ -120,6 +120,43 @@ class MoocConnectorTest {
         }
     }
 
+    @Test void publicFactoriesOpenLazilyAndKeepThePublicIdentity() throws Exception {
+        var plain = new MoocConnector();
+        var diagnosed = MoocConnector.withDiagnostics((key, count) -> { });
+        assertEquals("mooc", plain.id());
+        assertEquals("mooc", diagnosed.id());
+        try (var first = plain.open(context(main, sync));
+             var second = diagnosed.open(context(main, sync))) {
+            assertEquals("mooc", first.id());
+            assertEquals("mooc", second.id());
+            assertEquals(CampusPlugin.Origin.LIVE, first.origin());
+            assertEquals(1, first.apiMajor());
+        }
+    }
+
+    @Test void matchOpenPullCloseAndReopenResumeOnTheLineDouble() throws Exception {
+        var firstPages = new Local();
+        var first = new MoocConnector(() -> firstPages);
+        var match = first.match(selection(main));
+        var binding = new Binding(new SourceKey("mooc", "local", "flow"), "mooc",
+                match.course(), match.group(), Set.of(Access.TASKS));
+        var context = new Context(profile, match.accountLabel(), List.of(binding), clock, timeout);
+        PullInput.Page page;
+        var session = first.open(context);
+        try {
+            page = session.pull(binding.source(), Optional.empty());
+            assertEquals(12, page.items().size());
+            assertEquals(1, firstPages.visits);
+        } finally {
+            session.close();
+        }
+        fails(UNAVAILABLE, () -> session.pull(binding.source(), page.nextCursor()));
+        var secondPages = new Local();
+        try (var reopened = new MoocConnector(() -> secondPages).open(context)) {
+            assertEquals(page, reopened.pull(binding.source(), page.nextCursor()));
+        }
+    }
+
     @Test void directoryIsLiteralUniqueActiveAndScoped() throws Exception {
         assertEquals("第1期", factory.match(selection(main)).group());
         assertEquals("第2期", factory.match(selection(sync)).group());
@@ -205,6 +242,25 @@ class MoocConnectorTest {
             pages.rows = List.of(dozen().getFirst(), dozen().getFirst());
             fails(INVALID_DATA, () -> session.pull(main.source(), Optional.empty()));
             pages.rows = List.of(new Row("2", "测验1", "截止时间 2026/02/30 00:00", ""));
+            fails(INVALID_DATA, () -> session.pull(main.source(), Optional.empty()));
+        }
+    }
+
+    @Test void sameTitleAndDeadlineUsesStableIdsAndRejectsConflict() throws Exception {
+        try (var session = factory.open(context(main))) {
+            pages.rows = List.of(
+                    new Row("1", "测验1", "截止时间 2026/12/01 08:00\n未提交", ""),
+                    new Row("2", "测验1", "截止时间 2026/12/01 08:00\n未提交", ""));
+            var page = session.pull(main.source(), Optional.empty());
+            assertEquals(2, page.items().size());
+            assertEquals(2L, page.items().stream().map(item -> item.key().localId()).distinct().count());
+            assertTrue(page.items().stream().allMatch(item -> item.title().equals("测验1")));
+            assertTrue(page.items().stream().allMatch(item ->
+                    item.dueAt().equals(Optional.of(Instant.parse("2026-12-01T00:00:00Z")))));
+            assertTrue(page.items().stream().allMatch(item -> item.progress() == RawItem.Progress.OPEN));
+            pages.rows = List.of(
+                    new Row("", "测验1", "截止时间 2026/12/01 08:00\n未提交", ""),
+                    new Row("", "测验1", "截止时间 2026/12/01 08:00\n未提交", ""));
             fails(INVALID_DATA, () -> session.pull(main.source(), Optional.empty()));
         }
     }

@@ -18,6 +18,7 @@ import static org.quietcampus.api.InputFailure.Reason.*;
 
 class MoocDirectoryTest {
     private static final String HOME = "https://www.icourse163.org/";
+    private static final String BOOTSTRAP = "https://mc.stu.126.net/rc/bootstraps/main/bootstrap.js%3Ft=";
 
     @Test void onlyVersionedPublicBundlesAreAdditionalResources() {
         String asset = "https://mc.stu.126.net/pub/s/core_" + "a".repeat(32) + ".js";
@@ -54,6 +55,8 @@ class MoocDirectoryTest {
     @TempDir Path profile;
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final Map<String, Integer> counts = new ConcurrentHashMap<>();
+    private final Set<String> unavailableResources = ConcurrentHashMap.newKeySet();
+    private boolean abortHome;
     private String home = "<a role=button target=_blank href='/" + CENTER + "'>我的课程</a>";
     private String center = directory(CARD);
     private String identity = ACCOUNT + "<h1>合成近代物理</h1><span class=term>第1期</span>";
@@ -67,6 +70,16 @@ class MoocDirectoryTest {
 
     private void fulfill(Route route) {
         String url = route.request().url();
+        if (url.equals(HOME) && abortHome) {
+            requests.add(url);
+            route.abort();
+            return;
+        }
+        if (unavailableResources.contains(url)) {
+            requests.add(url);
+            route.fulfill(new Route.FulfillOptions().setStatus(404).setBody(""));
+            return;
+        }
         requests.add(url);
         String body = switch (url.substring(HOME.length())) {
             case "" -> home;
@@ -105,7 +118,8 @@ class MoocDirectoryTest {
         smoke();
         assertEquals(List.of(HOME, HOME + CENTER), requests);
         assertEquals(Map.of("PROFILE", 1, "LAUNCH", 1, "HOME", 1, "DIRECTORY", 1, "IDENTITY", 1,
-                "CANDIDATE", 1, "MATCH_COUNT", 1, "CLOSE", 1), counts);
+                "CANDIDATE", 1, "MATCH_COUNT", 1, "SHELL_VISIBLE", 1, "LIST_VISIBLE", 1,
+                "CLOSE", 1), counts);
         rejected(directory(CARD + CLIENT), INVALID_DATA);
         assertEquals(2, counts.get("MATCH_COUNT"));
         rejected(directory(CLIENT.replace("第1期", "")), INVALID_DATA);
@@ -119,11 +133,18 @@ class MoocDirectoryTest {
         rejected(directory(CARD).replace("id=list", "id=stale"), INVALID_DATA);
         rejected(directory(CARD.replace("距学期结束", "已结束")), INVALID_DATA);
         rejected(directory(CARD) + "<button>登录/注册</button>", LOGIN_REQUIRED);
+        assertEquals(1, counts.get("LOGIN_VISIBLE"));
     }
 
     @Test void missingAssetsAndIncompletePagesCannotLookEmpty() {
         rejected(directory(CARD) + "<script src='https://invalid.example/missing.js'></script>", UNAVAILABLE);
         assertEquals(1, counts.get("BLOCK_RESOURCE"));
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertEquals(1, counts.get("REQUIRED_SCRIPT"));
+        assertFalse(counts.containsKey("OPTIONAL_SCRIPT"));
+        assertEquals(1, counts.get("SHELL_VISIBLE"));
+        assertFalse(counts.containsKey("LOAD_FAILED"));
+        assertFalse(counts.containsKey("LOGIN_VISIBLE"));
         rejected(directory(CARD) + "<div class=pagination>2</div>", INVALID_DATA);
         rejected(directory(CARD) + "<span aria-busy=true>加载中</span>", UNAVAILABLE);
     }
@@ -141,11 +162,159 @@ class MoocDirectoryTest {
                 <script>fetch('/unreviewed', {method:'POST'}).catch(() => {})</script>
                 """, UNAVAILABLE);
         assertEquals(1, counts.get("BLOCK_METHOD"));
+        assertEquals(1, counts.get("BLOCK_POST"));
         rejected(directory(CARD) + """
                 <script>fetch('/dwr/call/plaincall/Course.getList.dwr',
                     {method:'POST',body:'callCount=2'}).catch(() => {})</script>
                 """, UNAVAILABLE);
         assertEquals(1, counts.get("BLOCK_RESOURCE"));
+        assertEquals(1, counts.get("BLOCK_DATA"));
+    }
+
+    @Test void missingAllowedScriptIsLoadFailedNotAPolicyBlock() {
+        String script = "https://www.icourse163.org/synthetic/missing.js";
+        unavailableResources.add(script);
+        home = "<script src='" + script + "'></script><p>等待</p>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(1, counts.get("LOAD_FAILED"));
+        assertEquals(1, counts.get("REQUIRED_SCRIPT"));
+        assertFalse(counts.containsKey("SHELL_VISIBLE"));
+        assertEquals(1, counts.get("HOME"));
+        assertEquals(1, counts.get("CLOSE"));
+        assertFalse(counts.containsKey("BLOCK_RESOURCE"));
+        assertFalse(counts.containsKey("BLOCK_SCRIPT"));
+        assertFalse(counts.containsKey("LOGIN_VISIBLE"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+    }
+
+    @Test void knownOptionalLoginScriptIsCountedWithoutBlocking() throws Exception {
+        home = "<script src='https://acstatic-dun.126.net/tool.min.js'></script>" + home;
+        smoke();
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertEquals(1, counts.get("OPTIONAL_SCRIPT"));
+        assertFalse(counts.containsKey("REQUIRED_SCRIPT"));
+        assertFalse(counts.containsKey("LOAD_FAILED"));
+        assertEquals(1, counts.get("CANDIDATE"));
+    }
+
+    @Test void bootstrapFamilyScriptIsCountedButStillRejected() {
+        home = "<script src='" + BOOTSTRAP + "11112222333344'></script><p>等待</p>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(1, counts.get("BLOCK_SCRIPT"));
+        assertEquals(1, counts.get("REQUIRED_SCRIPT"));
+        assertEquals(1, counts.get("BOOTSTRAP_SCRIPT"));
+        assertFalse(counts.containsKey("STATIC_HOST_UNMATCHED"));
+        assertFalse(counts.containsKey("OTHER_SOURCE_SCRIPT"));
+        assertFalse(counts.containsKey("OPTIONAL_SCRIPT"));
+        assertFalse(counts.containsKey("SHELL_VISIBLE"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+    }
+
+    @Test void bootstrapFamilyPatternRejectsFakeHostAndParameterInjection() {
+        String fake = "https://mc.stu.126.net.evil.example/rc/bootstraps/main/bootstrap.js%3Ft=111";
+        String injected = BOOTSTRAP + "111%26next=1";
+        home = "<script src='" + fake + "'></script><script src='" + injected
+                + "'></script><p>等待</p>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(2, counts.get("BLOCK_SCRIPT"));
+        assertEquals(2, counts.get("REQUIRED_SCRIPT"));
+        assertEquals(1, counts.get("STATIC_HOST_UNMATCHED"));
+        assertEquals(1, counts.get("OTHER_SOURCE_SCRIPT"));
+        assertFalse(counts.containsKey("BOOTSTRAP_SCRIPT"));
+    }
+
+    @Test void bootstrapLikeStylesheetIsNotCountedAsScript() throws Exception {
+        center = directory(CARD)
+                + "<link rel=stylesheet href='" + BOOTSTRAP + "111'></link>";
+        smoke();
+        assertEquals(1, counts.get("BLOCK_STYLE"));
+        assertEquals(1, counts.get("CANDIDATE"));
+        assertFalse(counts.containsKey("REQUIRED_SCRIPT"));
+        assertFalse(counts.containsKey("BOOTSTRAP_SCRIPT"));
+        assertFalse(counts.containsKey("STATIC_HOST_UNMATCHED"));
+        assertFalse(counts.containsKey("OTHER_SOURCE_SCRIPT"));
+    }
+
+    @Test void repeatedBootstrapFamilyBlocksAreCountedEachTime() {
+        home = "<script src='" + BOOTSTRAP + "111'></script><script src='" + BOOTSTRAP
+                + "222'></script><p>等待</p>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> smoke()).reason());
+        assertEquals(2, counts.get("BLOCK_SCRIPT"));
+        assertEquals(2, counts.get("REQUIRED_SCRIPT"));
+        assertEquals(2, counts.get("BOOTSTRAP_SCRIPT"));
+        assertFalse(counts.containsKey("STATIC_HOST_UNMATCHED"));
+        assertFalse(counts.containsKey("OTHER_SOURCE_SCRIPT"));
+        assertFalse(counts.containsKey("OPTIONAL_SCRIPT"));
+    }
+
+    @Test void missingStyleDoesNotDiscardVisibleCourseList() throws Exception {
+        String style = "https://www.icourse163.org/synthetic/missing.css";
+        unavailableResources.add(style);
+        center = directory(CARD) + "<link rel=stylesheet href='" + style + "'>";
+        smoke();
+        assertEquals(1, counts.get("LOAD_FAILED"));
+        assertEquals(1, counts.get("LIST_VISIBLE"));
+        assertEquals(1, counts.get("CANDIDATE"));
+        assertEquals(1, counts.get("MATCH_COUNT"));
+        assertFalse(counts.containsKey("BLOCK_RESOURCE"));
+        assertFalse(counts.containsKey("BLOCK_STYLE"));
+        assertFalse(counts.containsKey("DETAIL"));
+    }
+
+    @Test void blockedOptionalResourcesAreClassifiedWithoutHidingList() throws Exception {
+        center = directory(CARD)
+                + "<link rel=stylesheet href='https://invalid.example/theme.css'>"
+                + "<img src='https://invalid.example/pixel.png'>";
+        smoke();
+        assertEquals(1, counts.get("BLOCK_STYLE"));
+        assertEquals(1, counts.get("BLOCK_OTHER"));
+        assertEquals(2, counts.get("BLOCK_RESOURCE"));
+        assertEquals(1, counts.get("LIST_VISIBLE"));
+        assertFalse(counts.containsKey("LOAD_FAILED"));
+        assertFalse(counts.containsKey("DETAIL"));
+    }
+
+    @Test void allowedHomeAddressNormalizationIsCounted() throws Exception {
+        home = home + "<script>history.replaceState({}, '', '/home.htm')</script>";
+        smoke();
+        assertEquals(1, counts.get("HOME_REDIRECT"));
+        assertEquals(1, counts.get("SHELL_VISIBLE"));
+        assertEquals(1, counts.get("DIRECTORY"));
+        assertEquals(1, counts.get("CANDIDATE"));
+        assertFalse(counts.containsKey("BLOCK_DOCUMENT"));
+    }
+
+    @Test void failedAllowedHomeNavigationIsCountedWithoutTimeout() {
+        abortHome = true;
+        var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(3));
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> connector.match(query)).reason());
+        assertEquals(1, counts.get("LOAD_FAILED"));
+        assertEquals(1, counts.get("NAVIGATION_FAILED"));
+        assertEquals(1, counts.get("CLOSE"));
+        assertFalse(counts.containsKey("TIMEOUT"));
+        assertFalse(counts.containsKey("SHELL_VISIBLE"));
+    }
+
+    @Test void styleBlockedExtraTabIsRejectedAsAmbiguous() {
+        center = directory(CARD)
+                + "<link rel=stylesheet href='https://invalid.example/theme.css'>"
+                + "<button aria-selected=false>MOOC 课程 (1)</button>";
+        rejected(center, INVALID_DATA);
+        assertEquals(1, counts.get("BLOCK_STYLE"));
+        assertFalse(counts.containsKey("CANDIDATE"));
+        assertFalse(counts.containsKey("DETAIL"));
+    }
+
+    @Test void styleBlockedOutsideDuplicateCardIsRejected() {
+        center = directory(CARD)
+                + "<link rel=stylesheet href='https://invalid.example/theme.css'>"
+                + "<section><div><a href='/learn/other?tid=9'><span>合成近代物理</span></a></div>"
+                + "<span class=term>第2期</span></section>";
+        rejected(center, INVALID_DATA);
+        assertEquals(1, counts.get("BLOCK_STYLE"));
+        assertFalse(counts.containsKey("CANDIDATE"));
+        assertFalse(counts.containsKey("DETAIL"));
     }
 
     @Test void alternateHomeAndDelayedDuplicateUseTheSameDirectoryPath() {
@@ -157,6 +326,55 @@ class MoocDirectoryTest {
                 }, 100)</script>
                 """, INVALID_DATA);
         assertEquals(2, counts.get("MATCH_COUNT"));
+    }
+
+    @Test void alternateHomeEntrySucceedsWithoutOpeningDetails() throws Exception {
+        home = "<a href='/" + CENTER + "'>个人中心</a>";
+        smoke();
+        assertEquals(List.of(HOME, HOME + CENTER), requests);
+        assertEquals(1, counts.get("CANDIDATE"));
+        assertFalse(counts.containsKey("DETAIL"));
+    }
+
+    @Test void delayedHomeEntryIsWaitedForWithoutGuessing() throws Exception {
+        home = "<div id=late></div><script>setTimeout(() => {"
+                + "document.getElementById('late').innerHTML = "
+                + "\"<a role=button target=_blank href='/" + CENTER + "'>我的课程</a>\";"
+                + "}, 150)</script>";
+        smoke();
+        assertEquals(List.of(HOME, HOME + CENTER), requests);
+        assertEquals(1, counts.get("SHELL_VISIBLE"));
+        assertEquals(1, counts.get("DIRECTORY"));
+    }
+
+    @Test void multipleOpenTermsAreAmbiguousAndNeverPicked() {
+        center = directory(CARD + CARD.replace("tid=7", "tid=8").replace("第1期", "第2期"));
+        rejected(center, INVALID_DATA);
+        assertFalse(counts.containsKey("DETAIL"));
+    }
+
+    @Test void staleLoginOnCoursePageStopsBeforeTaskRecords() throws Exception {
+        identity = "<button>登录/注册</button>" + identity;
+        try (var session = open()) {
+            assertEquals(LOGIN_REQUIRED, assertThrows(InputFailure.class,
+                    () -> session.pull(BINDING.source(), Optional.empty())).reason());
+        }
+        assertEquals(List.of(HOME, HOME + CENTER, HOME + COURSE), requests);
+        assertEquals(1, counts.get("LOGIN_VISIBLE"));
+        assertFalse(counts.containsKey("RECORDS"));
+        assertFalse(counts.containsKey("BLOCK_DOCUMENT"));
+    }
+
+    @Test void unreviewedRedirectIsBlockedBeforeAnyOtherSection() {
+        home = "<script>location.replace('https://www.icourse163.org/unreviewed')</script>";
+        var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(3));
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> connector.match(query)).reason());
+        assertEquals(1, counts.get("BLOCK_DOCUMENT"));
+        assertEquals(1, counts.get("CLOSE"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+        assertFalse(counts.containsKey("DETAIL"));
+        assertFalse(counts.containsKey("NAVIGATION_FAILED"));
     }
 
     @Test void readsOnlyVisibleRowsAndResumesAfterFailureAndReopen() throws Exception {
@@ -210,6 +428,14 @@ class MoocDirectoryTest {
                 DirectorySmoke.run(new String[]{"--directory-only"}, factory, profile.resolve("missing"), CLOCK)).reason());
     }
 
+    @Test void throwingDiagnosticsSinkDoesNotAlterSuccessfulMatch() throws Exception {
+        var factory = new MoocConnector(() -> new MoocBrowser(this::fulfill),
+                (key, count) -> { throw new IllegalStateException("secret"); });
+        var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(20));
+        assertNotNull(factory.match(query));
+    }
+
     @Test void timeoutRetainsLastStageAndReportsCleanup() {
         home = "<p>等待</p>";
         var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
@@ -217,7 +443,18 @@ class MoocDirectoryTest {
         assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> connector.match(query)).reason());
         assertEquals(1, counts.get("TIMEOUT"));
         assertEquals(1, counts.get("HOME"));
+        assertFalse(counts.containsKey("SHELL_VISIBLE"));
         assertFalse(counts.containsKey("DIRECTORY"));
+        assertFalse(counts.containsKey("LOGIN_VISIBLE"));
         assertEquals(1, counts.get("CLOSE"));
+    }
+
+    @Test void directorySmokeDropsUnknownAndNegativeDiagnostics() {
+        assertEquals("HOME=1", DirectorySmoke.diagnosticLine("HOME", 1));
+        assertEquals("ROW_COUNT=0", DirectorySmoke.diagnosticLine("ROW_COUNT", 0));
+        assertEquals("HOME_REDIRECT=1", DirectorySmoke.diagnosticLine("HOME_REDIRECT", 1));
+        assertNull(DirectorySmoke.diagnosticLine("UNKNOWN", 1));
+        assertNull(DirectorySmoke.diagnosticLine("HOME", -1));
+        assertNull(DirectorySmoke.diagnosticLine("HOME", null));
     }
 }

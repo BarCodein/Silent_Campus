@@ -23,6 +23,12 @@ final class MoocBrowser implements Pages {
     private static final String HOME = "https://www.icourse163.org/";
     private static final Pattern TERM = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)|20\\d\\d[-年春秋][^\\n]{0,24}学期");
     private static final Pattern TASK = Pattern.compile("作业|测验|测试");
+    private static final Pattern PUBLIC_BOOTSTRAP_URL = Pattern.compile(
+            "https://mc\\.stu\\.126\\.net/rc/bootstraps/main/bootstrap\\.js%3Ft=[0-9]{1,32}");
+    private static final Pattern STATIC_SCRIPT_HOST = Pattern.compile(
+            "(?:[a-zA-Z0-9-]+\\.)*(?:icourse163\\.org|edu-image\\.nosdn\\.127\\.net|"
+                    + "edu-cms\\.nosdn\\.127\\.net|edu-ws\\.nosdn\\.127\\.net|"
+                    + "edu-common\\.nosdn\\.127\\.net)");
     private Playwright driver;
     private BrowserContext browser;
     private Page center;
@@ -34,9 +40,13 @@ final class MoocBrowser implements Pages {
     private boolean spoc;
     private String expectedCourse;
     private boolean blocked;
+    private boolean blockedNavigation;
     private boolean openingCard;
     private boolean clientCard;
     private BiConsumer<String, Integer> sink = (key, count) -> {};
+    private final Set<Signal> recordedVisible = EnumSet.noneOf(Signal.class);
+    private final Set<Request> allowedRequests = Collections.synchronizedSet(
+            Collections.newSetFromMap(new IdentityHashMap<>()));
     private final Consumer<Route> replay;
 
     MoocBrowser() { this(null); }
@@ -48,7 +58,76 @@ final class MoocBrowser implements Pages {
 
     @Override public boolean timedOut(Throwable failure) { return failure instanceof TimeoutError; }
 
+    private void visible(Signal signal) {
+        if (recordedVisible.add(signal)) signal.emit(sink, 1);
+    }
+
+    private boolean loginVisible(Page page) {
+        boolean shown = login(page);
+        if (shown) visible(LOGIN_VISIBLE);
+        return shown;
+    }
+
     private boolean publicCourse() { return query.section().equals("mooc"); }
+
+    private static boolean homeAddress(String url) {
+        if (!url.startsWith(HOME)) return false;
+        return url.equals(HOME) || url.substring(HOME.length()).matches(
+                "(?:home|user|personal)(?:\\.htm|/index\\.htm)?(?:\\?userId=[0-9]+)?"
+                        + "(?:#/?(?:home|course|learn|myCourse)?/?)?");
+    }
+
+    private static boolean optionalScript(Request request) {
+        return request.resourceType().equals("script") && Set.of(
+                "https://acstatic-dun.126.net/tool.min.js",
+                "https://webzj.netstatic.net/webzj_cdn101/message4.js").contains(request.url());
+    }
+
+    private static boolean knownStaticHost(String address) {
+        try {
+            URI uri = URI.create(address);
+            String host = uri.getHost();
+            return "https".equalsIgnoreCase(uri.getScheme())
+                    && uri.getRawUserInfo() == null && uri.getPort() == -1
+                    && host != null
+                    && (host.equals("mc.stu.126.net") || STATIC_SCRIPT_HOST.matcher(host).matches());
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private void scriptOutcome(Request request) {
+        if (!request.resourceType().equals("script")) return;
+        if (optionalScript(request)) {
+            OPTIONAL_SCRIPT.emit(sink, 1);
+            return;
+        }
+        REQUIRED_SCRIPT.emit(sink, 1);
+        if (PUBLIC_BOOTSTRAP_URL.matcher(request.url()).matches()) {
+            BOOTSTRAP_SCRIPT.emit(sink, 1);
+        } else if (knownStaticHost(request.url())) {
+            STATIC_HOST_UNMATCHED.emit(sink, 1);
+        } else {
+            OTHER_SOURCE_SCRIPT.emit(sink, 1);
+        }
+    }
+
+    private void loadFailed(Request request) {
+        LOAD_FAILED.emit(sink, 1);
+        scriptOutcome(request);
+        if (request.isNavigationRequest()) visible(NAVIGATION_FAILED);
+    }
+
+    private void navigate(Page page, String address) {
+        try {
+            page.navigate(address, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+        } catch (TimeoutError timeout) {
+            throw timeout;
+        } catch (RuntimeException failure) {
+            if (!blockedNavigation) visible(NAVIGATION_FAILED);
+            throw failure;
+        }
+    }
 
     private static boolean publicAddress(String address) {
         try {
@@ -81,7 +160,7 @@ final class MoocBrowser implements Pages {
 
     private void verify(Page page) throws InputFailure, InterruptedException {
         check();
-        if (login(page)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        if (loginVisible(page)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
         available(!blocked);
         require(page.url().startsWith(HOME));
         complete(page);
@@ -122,7 +201,7 @@ final class MoocBrowser implements Pages {
     private boolean allowed(String url) {
         if (!url.startsWith(HOME)) return false;
         if (expectedCourse == null) {
-            return url.equals(HOME) || url.substring(HOME.length()).matches("(?:home|user|personal)(?:\\.htm|/index\\.htm)?(?:\\?userId=[0-9]+)?(?:#/?(?:home|course|learn|myCourse)?/?)?");
+            return homeAddress(url);
         }
         try {
             return (!publicCourse() || publicAddress(url)) && courseKey(url).equals(expectedCourse);
@@ -152,45 +231,54 @@ final class MoocBrowser implements Pages {
         });
         browser.route("**/*", this::route);
         browser.onRequestFailed(request -> {
+            if (!allowedRequests.remove(request)) return;
+            loadFailed(request);
             if (essential(request)) blocked = true;
         });
+        browser.onRequestFinished(request -> allowedRequests.remove(request));
         browser.onResponse(response -> {
-            if (response.status() >= 400 && essential(response.request())) blocked = true;
+            if (response.status() >= 400) {
+                if (allowedRequests.remove(response.request())) loadFailed(response.request());
+                if (essential(response.request())) blocked = true;
+            }
         });
         check();
         Signal.HOME.emit(sink, 1);
         var home = browser.newPage();
-        home.navigate(HOME, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+        navigate(home, HOME);
+        if (homeAddress(home.url()) && !home.url().equals(HOME)) visible(HOME_REDIRECT);
         var mine = named(home, AriaRole.BUTTON, "我的课程");
         var personal = named(home, AriaRole.LINK, "个人中心");
-        home.waitForCondition(() -> blocked || mine.isVisible() || personal.isVisible() || login(home));
-        if (login(home)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        home.waitForCondition(() -> blocked || mine.isVisible() || personal.isVisible() || loginVisible(home));
+        if (mine.isVisible() || personal.isVisible() || loginVisible(home)) visible(SHELL_VISIBLE);
+        if (loginVisible(home)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
         available(!blocked);
-        require(home.url().equals(HOME));
+        require(homeAddress(home.url()));
         DIRECTORY.emit(sink, 1);
         (mine.isVisible() ? mine : personal).click();
         browser.waitForCondition(() -> blocked || browser.pages().stream().anyMatch(p ->
-                p.url().startsWith(HOME) && (category(p, "mooc").count() > 0 || login(p))));
+                p.url().startsWith(HOME) && (category(p, "mooc").count() > 0 || loginVisible(p))));
         available(!blocked);
         var centers = browser.pages().stream().filter(p -> p.url().startsWith(HOME)
-                && (category(p, "mooc").count() > 0 || login(p))).toList();
+                && (category(p, "mooc").count() > 0 || loginVisible(p))).toList();
         require(centers.size() == 1);
         center = centers.getFirst();
         require(allowed(center.url()));
-        if (login(center)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        if (loginVisible(center)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
         var tab = category(center, query.section());
         require(tab.count() == 1);
         if (!publicCourse() && !active(tab)) {
             var old = links(center, query.courseHint()).all().stream().map(Locator::elementHandle).toList();
             check();
             tab.click();
-            center.waitForCondition(() -> login(center) || active(tab) && old.stream().noneMatch(ElementHandle::isVisible));
+            center.waitForCondition(() -> loginVisible(center) || active(tab) && old.stream().noneMatch(ElementHandle::isVisible));
         }
-        center.waitForCondition(() -> blocked || links(center, query.courseHint()).count() > 0 || login(center)
+        center.waitForCondition(() -> blocked || links(center, query.courseHint()).count() > 0 || loginVisible(center)
                 || center.getByText("学期结束").first().isVisible());
-        if (publicCourse() && !blocked && !login(center)) settle(center);
+        if (publicCourse() && !blocked && !loginVisible(center)) settle(center);
         verify(center);
         IDENTITY.emit(sink, 1);
+        if (links(center, query.courseHint()).count() > 0) visible(LIST_VISIBLE);
         original = cards(center, query);
         if (publicCourse()) {
             require(active(tab));
@@ -208,9 +296,9 @@ final class MoocBrowser implements Pages {
     private static boolean essential(Request request) {
         // External sign-in widgets remain blocked. Only an already authenticated page with
         // positive account, tab and term evidence can pass; no login or challenge interaction.
-        if (request.resourceType().equals("script") && Set.of("https://acstatic-dun.126.net/tool.min.js",
-                "https://webzj.netstatic.net/webzj_cdn101/message4.js").contains(request.url())) return false;
-        return Set.of("script", "stylesheet").contains(request.resourceType())
+        if (optionalScript(request)) return false;
+        if (request.resourceType().equals("stylesheet")) return false;
+        return request.resourceType().equals("script")
                 || request.url().startsWith(HOME) && Set.of("xhr", "fetch").contains(request.resourceType());
     }
 
@@ -230,7 +318,10 @@ final class MoocBrowser implements Pages {
                 expectedCourse = courseKey(url);
                 openingCard = false;
             } else if (!allowed(url)) denial = BLOCK_DOCUMENT;
-            if (denial != null) blocked = true;
+            if (denial != null) {
+                blocked = true;
+                blockedNavigation = true;
+            }
         } else if (!Set.of("GET", "HEAD", "POST").contains(method)
                 || method.equals("POST") && !readRequest(method, url)) {
             denial = BLOCK_METHOD;
@@ -239,12 +330,23 @@ final class MoocBrowser implements Pages {
         }
         if (denial != null) {
             denial.emit(sink, 1);
+            if (denial == BLOCK_RESOURCE) {
+                switch (request.resourceType()) {
+                    case "script" -> BLOCK_SCRIPT.emit(sink, 1);
+                    case "stylesheet" -> BLOCK_STYLE.emit(sink, 1);
+                    case "xhr", "fetch" -> BLOCK_DATA.emit(sink, 1);
+                    default -> BLOCK_OTHER.emit(sink, 1);
+                }
+            } else if (denial == BLOCK_METHOD && method.equals("POST")) {
+                BLOCK_POST.emit(sink, 1);
+            }
+            scriptOutcome(request);
             if (essential(request)) blocked = true;
             route.abort();
-        } else if (replay != null) {
-            replay.accept(route);
         } else {
-            route.resume();
+            allowedRequests.add(request);
+            if (replay != null) replay.accept(route);
+            else route.resume();
         }
     }
 
@@ -409,11 +511,11 @@ final class MoocBrowser implements Pages {
             expectedCourse = courseKey(card.link());
             course = browser.newPage();
             check();
-            course.navigate(card.link(), new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+            navigate(course, card.link());
         }
         spoc = binding.section().equals("spoc");
         var nav = named(course, spoc ? AriaRole.MENUITEM : AriaRole.LINK, "测验与作业");
-        course.waitForCondition(() -> blocked || nav.count() > 0 || login(course));
+        course.waitForCondition(() -> blocked || nav.count() > 0 || loginVisible(course));
         verifyCourse(binding);
         require(nav.count() == 1 && named(course, spoc ? AriaRole.LINK : AriaRole.MENUITEM, "测验与作业").count() == 0);
         String href = nav.getAttribute("href");
@@ -428,9 +530,10 @@ final class MoocBrowser implements Pages {
         nav.click();
         blocks = blocks(course, spoc);
         var empty = course.getByText("老师还没有发布测试和作业", new Page.GetByTextOptions().setExact(true));
-        course.waitForCondition(() -> blocked || login(course) || (spoc ? blocks.count() > 0 :
+        course.waitForCondition(() -> blocked || loginVisible(course) || (spoc ? blocks.count() > 0 :
                 empty.isVisible() || blocks.count() > 0 && course.getByText("截止时间").first().isVisible()));
-        if (!spoc && !blocked && !login(course)) settle(course);
+        if (!spoc && empty.isVisible()) visible(EMPTY_VISIBLE);
+        if (!spoc && !blocked && !loginVisible(course)) settle(course);
         verifyCourse(binding);
         if (!spoc) {
             require(course.getByText("源课程").count() == 0);

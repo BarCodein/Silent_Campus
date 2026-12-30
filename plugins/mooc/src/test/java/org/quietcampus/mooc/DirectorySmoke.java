@@ -14,6 +14,20 @@ import static org.quietcampus.api.CourseConnector.*;
 public final class DirectorySmoke {
     private DirectorySmoke() {}
 
+    private static final Set<String> DIAGNOSTIC_KEYS = Set.of(
+            "PROFILE", "LAUNCH", "HOME", "DIRECTORY", "IDENTITY", "CANDIDATE", "DETAIL",
+            "RECORDS", "CLOSE", "BLOCK_DOCUMENT", "BLOCK_METHOD", "BLOCK_RESOURCE",
+            "BLOCK_SOCKET", "BLOCK_SCRIPT", "BLOCK_STYLE", "BLOCK_DATA", "BLOCK_OTHER",
+            "BLOCK_POST", "LOAD_FAILED", "REQUIRED_SCRIPT", "OPTIONAL_SCRIPT",
+            "HOME_REDIRECT", "NAVIGATION_FAILED", "LOGIN_VISIBLE", "SHELL_VISIBLE", "LIST_VISIBLE",
+            "BOOTSTRAP_SCRIPT", "STATIC_HOST_UNMATCHED", "OTHER_SOURCE_SCRIPT",
+            "EMPTY_VISIBLE", "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");
+
+    static String diagnosticLine(String key, Integer count) {
+        if (key == null || count == null || count < 0 || !DIAGNOSTIC_KEYS.contains(key)) return null;
+        return key + "=" + count;
+    }
+
     public static void main(String[] args) {
         if (args.length == 0) {
             var query = selection(Path.of(".").toAbsolutePath().normalize(), Samples.CLOCK);
@@ -32,7 +46,10 @@ public final class DirectorySmoke {
         try {
             var profile = Path.of(System.getenv("LOCALAPPDATA"), "QuietCampus", "MOOC-P0", "Chrome");
             checkProfile(profile);
-            var factory = MoocConnector.withDiagnostics((key, value) -> System.out.println(key + "=" + value));
+            var factory = MoocConnector.withDiagnostics((key, value) -> {
+                var line = diagnosticLine(key, value);
+                if (line != null) System.out.println(line);
+            });
             run(args, factory, profile, Clock.system(ZoneId.of("Asia/Shanghai")));
             System.out.println("MATCH_REQUIRES_LOCAL_CONFIRMATION");
         } catch (InputFailure failure) {

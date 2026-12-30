@@ -112,13 +112,12 @@ record MoocSnapshot(String term, List<Row> rows, boolean explicitEmpty) {
         available(!rows.isEmpty() || explicitEmpty);
         require(rows.size() <= 2000 && rows.isEmpty() == explicitEmpty);
         var result = new TreeMap<String, Entry>();
-        var titles = new HashSet<String>();
         String scope = scope(context, binding);
         Instant now = context.clock().instant();
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);
             String title = row.title();
-            require(!title.isBlank() && titles.add(title) && title.length() <= 512
+            require(!title.isBlank() && title.length() <= 512
                     && title.codePoints().noneMatch(c -> Character.getType(c) == Character.FORMAT || Character.isISOControl(c)));
             boolean quiz = title.contains("测试") || title.contains("测验");
             require(quiz != title.contains("作业"));
