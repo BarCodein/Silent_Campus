@@ -1,5 +1,11 @@
 # DPSK C · 雨课堂交接
 
+## 第二轮 L2 · 2026-12-30
+
+A 接入正式工厂，在登录页和日志页之间再次检查账号显示名、部署、唯一课程与班级。关掉网页后台脚本的独立请求通道和 WebSocket，阻止跨端口及高风险片段跳转。真实浏览器每轮关闭，日志行只存标题和固定说明，重复标识冲突或列表不完整拒绝。带网页组件的整体验收插件 66 项通过。随后增加一条有开课信号且无独立日志入口时的保护。只交付这条公告，课堂日志与任务目录标为未知，不点击卡片、不推进日志恢复点。加测 `YuketangConnectorTest` 共 17 项通过。
+
+实站目录核对返回 UNAVAILABLE。尚无实际账号标签、部署、页面选择器及结束标志通过的证据，不能据此推定课程无记录或没有任务。详见[主程序交接](../../app/HANDOFF.md)。以下是独立开发和历史证据。
+
 ## 后续单线集成
 
 原交付 `6815d78`。桌面通过 `YuketangPractice` 使用 `YuketangPlugin` 的目录、分页题面、历史和课堂事件处理，关闭时一并释放传输。新增 `QuizPreviewTest.absentEntryRevokesCachedPreviewWithoutInventingDeletion`。原实现面对后续完整目录缺项，仍可重开缓存题面。现在撤销该来源缺项的预览与布局，保留历史和版本校验，重新出现后再核验。
@@ -216,3 +222,93 @@ static void example(YuketangTransport transport) throws Exception {
 - `org.quietcampus.yuketang.YuketangSharedSampleTest`（3）：`sharedSampleFromInputToReadback`、`staleDraftIsBlockedBeforeFirstChangeForAccountBatchOrOptionOrder`、`reviewOnlyDraftLeavesEveryControlBlankAndSingleUseAdapterIsRejected`。
 
 以上共 49 项本模块 JUnit 测试，全部通过、跳过 0；公共契约 `org.quietcampus.api.StudyBoundaryTest` 7 项通过。测试只使用内存合成数据、临时内存控件和 `TestWire.FakeTransport`，不连接真实网站、模型、浏览器或本地个人资料。
+
+---
+
+## 第二轮交付（C4–C6，2026-12-30）
+
+**结论：C4 合成页面与正式代码路径已交付；C5 离线事件恢复与宿主去重已交付；C6 合成题面和“只有随堂小测”联测已交付。真实网站只读、真实课堂事件、真实题面与真实回执均未在本环境执行，仍待 Astra A 审查后另行授权核对。**
+
+开工时实际仓库 HEAD 为 `f179362`。本轮只修改 `plugins/yuketang/src` 与 `plugins/yuketang/HANDOFF.md`；未修改 POM、`plugin-api`、`domain`、`app`、`core`、`desktop`、其他插件、工具或研究探针，未提交、未切分支、未推送。DPSK 会话未打开真实网站、真实会话、`.local`、个人资料、用户数据库或密钥；未启动真实浏览器；没有模型调用、没有入课/签到/作答/保存/发送/提交。
+
+| 任务 | 状态 | 实际交付与证据 |
+| --- | --- | --- |
+| C4 正式传输与课堂日志 | **PASS（离线合成页面）；真实页面待验** | 新增 `org.quietcampus.yuketang.YuketangConnector`，公开无参、实现 `CourseConnector`，ID `yuketang`；`match(Selection)` 只读目录卡片，`open(Context)` 返回 `LIVE` 会话。正式路径提供 `PlaywrightYuketangBrowserFactory` 与 Chrome 专用 profile 的只读导航/受限请求适配；同一 `YuketangLiveParser` 同时被正式路径与 `YuketangConnectorTest` 的注入页面使用。详见下文。 |
+| C5 开课发现与事件恢复 | **PASS（离线合成事件）；真实被动事件传输 BLOCKED/未证明** | 列表卡片同范围的开课提示只转成 `ANNOUNCEMENT`，不点击入口、不握手；`YuketangConnectorTest.openNoticeBecomesOnlyAnnouncementAndNeverProvesAttendance` 覆盖。既有 `LessonTracker`/`EvidenceJournal` 复核通过：断线重放、同题号下一节重用、乱序、过期/结束、前课退场、账号切换、失败业务码带令牌、出勤独立回执等结论均保留在 `LessonEventsTest`（18 项）。新增离线重放测试验证首次 2 条唯一提示、重开回放键/修订不变、宿主按 `ItemKey+revision` 去重。 |
+| C6 随堂题内容与最小联调 | **PASS（合成题面/无独立测验联测）；真实 PREVIEW 未申请** | LIVE 会话明确拒绝 `PREVIEW` 权限，不实现 `QuizDiscovery`，不把日志标题、开课提示或事件题号当成题干；`YuketangConnectorTest.inClassQuizOnlyLiveCourseDoesNotInventIndependentQuizWhileSyntheticPreviewStillRehearses` 验证只有随堂小测时 LIVE 只产生 `ANNOUNCEMENT`/`LESSON`，无 `QUIZ`/`ASSIGNMENT`。完整合成题面继续走原有 DEMO `YuketangPlugin`、`QuizDiscovery`、`InMemoryQuizRehearsal`；三题样例回读 `filled=2, untouched=1`，目录移除/未发布后旧目标不可读。 |
+
+### 本轮入口与工厂参数
+
+- `YuketangConnector`（`org.quietcampus.yuketang.YuketangConnector`）：
+  - `public YuketangConnector()` 无参工厂，ID 固定 `yuketang`；构造、`id()`、`open(Context)` 不读盘、不联网、不启动浏览器。
+  - `match(CourseConnector.Selection)`：仅允许 `section=classroom`。启动注入的只读浏览器并读取官网“我听的课”目录，读取页面可见账号/部署、卡片标题、卡片自己的班级标签和开课提示；不点击课程卡片，不进入课程。匹配要求标题按 `Selection.courseHint` 字面包含、`groupHint` 精确等于卡片班级标签（仅把标签内换行/连续空白规范为单个空格，不删除任何后缀），`expectedAccount` 精确匹配页面账号。无候选、多候选、缺标签、缺账号/部署证据、页面状态不明、账号不符都拒绝，不会取首项或返回其他班级。
+  - `open(Context)`：校验 `Context` 中每个绑定；只接受 `section=classroom`、权限必须包含 `LOGS`、可附带 `TASKS`/`OPEN_NOTICE`，并拒绝 `PREVIEW`、缺少 `LOGS`、非 `classroom`、非 `yuketang` 插件 ID。返回 `CourseConnector.Session`（同时是 `PullInput`、`AutoCloseable`），`id=yuketang`、`apiMajor=1`、`origin=LIVE`。本轮 LIVE 会话不实现 `QuizDiscovery`。
+  - `YuketangLiveSession.pull(SourceKey, Optional<String>)`：只接受本会话 Context 内的来源；关闭后调用抛 `IllegalStateException`。所有页面访问均由显式 `pull`（或显式 `match`）触发，浏览器在第一次需要时懒启动；会话成功后复用，失败/中断时关闭浏览器以便下一次重新校验，`close()` 幂等并关闭注入浏览器一次。
+  - 测试/宿主接线的最小形状：
+
+```java
+CourseConnector factory = new YuketangConnector();
+CourseConnector.Selection selection = new CourseConnector.Selection(
+        dedicatedProfile, "classroom", "光学", Optional.of("光电 1 班"),
+        Optional.of("已核对账号标签"), clock, Duration.ofSeconds(75));
+CourseConnector.Match match = factory.match(selection);
+CourseConnector.Binding binding = new CourseConnector.Binding(
+        new SourceKey("yuketang", "sample", "class-a"), "classroom",
+        match.course(), match.group(),
+        Set.of(CourseConnector.Access.LOGS, CourseConnector.Access.OPEN_NOTICE));
+CourseConnector.Context context = new CourseConnector.Context(
+        dedicatedProfile, match.accountLabel(), List.of(binding), clock, Duration.ofSeconds(75));
+try (CourseConnector.Session session = factory.open(context)) {
+    PullInput.Page page = session.pull(binding.source(), committedCursor);
+}
+```
+
+  - 传 `match.accountLabel()` 前仍需宿主/用户在本机确认账号与课程；插件只返回唯一匹配，不创建账号授权，也不打开课程。`dedicatedProfile` 必须是宿主选定、已获授权且独占的绝对规范化目录；插件不读取、复制或输出 Cookie、浏览器配置、凭据、完整页面或下载。
+- 浏览器边界：`YuketangBrowserFactory` → `YuketangBrowserSession` → `YuketangLogStream`；页面快照只含受控字段 `YuketangDirectoryView`/`YuketangCourseCardView`/`YuketangLogHeaderView`/`YuketangLogRowView`/`YuketangLogBatchView`。`PlaywrightYuketangBrowserFactory` 使用缓存 Playwright Java 1.55.0（POM 中为 `provided`）和本机 Chrome（`channel=chrome`、专用 profile、headless、`acceptDownloads=false`，按 `Selection/Context.timeout` 设置默认超时）；`match` 只在目录页读取，`pull` 才进入已核对课程的“学习日志 → 课堂”列表，不点击上课/直播/签到/进入课堂提示，不打开课次或题目。正式适配器与离线测试使用同一个 `YuketangLiveParser`、`YuketangLiveCursor`、`YuketangLiveKeys` 和 `YuketangNavigationPolicy`。
+- 只读导航/请求白名单：仅官方 `https://www.yuketang.cn`；仅 `GET`/`HEAD`/`OPTIONS`；仅允许官方 `/web`、`/web/...` 与登录路径的顶层导航；禁止 `lesson`、`quiz`、`exam`、`homework`、`assignment`、`checkin`、`live`、`classroom`、`enter`、`join`、`start` 路径段；其他协议/主机、`http`、`POST` 等写方法以及直接导航到课次/测验路径全部中止。仅允许点击“我听的课”“学习日志”“课堂”或与已核对课程名完全相同的卡片标题；`上课`、`进入课堂`、`直播`、`签到` 等标签不允许点击。`acceptDownloads=false`，不读取页面完整 HTML，只通过受限 locator 读取标题、班级、日志行和结束提示等字段。
+- 错误分类：明确登录缺失/失效 → `InputFailure(LOGIN_REQUIRED)`；浏览器启动失败、超时、profile 占用、未加载完整、缺末页/缺少课堂入口、TASKS 无法证明为空或页面不可用 → `InputFailure(UNAVAILABLE)`；账号/课程/班级/部署身份错配、重复卡片或日志冲突、页面/行结构不符、同一修订内容矛盾、错误游标 → `InputFailure(INVALID_DATA)`；线程中断 → `InterruptedException`；关闭后调用 → `IllegalStateException`。浏览器原始异常和页面内容不进入异常消息或证据，只记录枚举与计数。
+
+### C4 · 日志、分页、版本与恢复
+
+- `pull` 以“完整小列表重读”为策略：每次都滚动读取课堂列表至显式结束提示，再将所有行作为一页返回（`hasMore=false`）。每次 `pull` 生成一个绑定到 `SourceKey + section + course + group + access` 的终止游标 `yktlive1.<SHA-256 指纹>`；同绑定旧游标可接受并触发完整重读，跨绑定/篡改/畸形游标在访问页面前拒绝。该游标不携带页面内容或账号标签。
+- 行分类只有 `RawItem.Kind.LESSON`；标题和正文来自可见日志行文本的受控提取，不从标题、日志或开课提示推断 `QUIZ`/`ASSIGNMENT`。稳定键为 `live/lesson/<SHA-256(deployment, account, course, group, lessonKey)>`；开课提示为 `live/announcement/<SHA-256(deployment, account, course, group, noticeKey)>`。`revision` 只使用页面明确 `data-revision`（无值默认 1），绝不用抓取时间递增；同一键同修订内容变化或修订回退在会话内拒绝并保留上次主机记录，不同键可新增；页面中消失的记录不生成删除项。迁移/跨进程仍由宿主已提交记录和修订校验兜底。
+- 20 + 11：`pullTwentyThenElevenLogsProducesOnlyLessonsAndStableReplay` 覆盖两个批次合计 31 行、全部 `LESSON`、键稳定、再次带游标重读结果相同。滚动重叠与首屏空白：`scrollOverlapAndFirstBlankScreenRecoverWithoutDuplicates` 覆盖 `PENDING` 页头和 `PENDING` 批次各一次重试后，20 行加含 3 行重叠的 14 行批次得到 31 个唯一键，保留结束标记。缺末页/缺入口/不可用/结构错误分别由 `missingEntryMissingEndAndUnavailableStatesFailClosed` 失败；`empty` 批次只有在明确结束标记下才是空页。明确未发布：`explicitTaskAndLogUnpublishedEvidenceIsNotAFailureOrTaskInvention` 区分 `TASKS` 的 `UNPUBLISHED`/`EMPTY_CONFIRMED` 与 `PRESENT`/`UNKNOWN`（前两者不生成任务并留证，后两者 `UNAVAILABLE`），日志未发布返回空页并留证而不是失败或凭空生成任务。目录不可用：`openNoticeBecomesOnlyAnnouncementAndNeverProvesAttendance` 覆盖目录读取 `UNAVAILABLE` 时日志仍返回，另留 `CONNECTOR_DIRECTORY`/`CONNECTOR_OPEN_NOTICE` 失败或不确定证据，不抹掉历史。
+- 并发/关闭/中断：`crossBindingCursorInterruptAndCloseReopen` 覆盖跨绑定与畸形游标、批次读入时线程中断、关闭幂等、关闭后拒绝以及重新 `open` 新会话；`matchClassifiesStatesRetriesPendingAndHonorsInterrupts` 覆盖目录 `PENDING` 重试上限、登录/不可用/无效状态、错误 section、中断和浏览器打开失败。`navigationPolicyRestrictsRequestsAndClicks` 直接验证 URL/方法/点击白名单。未对真实浏览器进程执行这些测试。
+
+### C5 · 开课提示、事件与跨进程恢复证据
+
+- 目录卡片开课提示仅在页面账号/部署、课程名、班级标签与绑定同一卡片完全核对后生成 `ANNOUNCEMENT`（`openNoticeBecomesOnlyAnnouncementAndNeverProvesAttendance`）；优先使用卡片稳定 `noticeKey`（`data-lesson-id`/`data-notice-id`/`data-id` 或注入快照显式键），缺省使用提示文本 SHA-256 稳定内容键，不使用抓取时间。多个同范围卡片、缺标签、目录不可用或无法归属时不发出提示，只在证据中记录 `UNKNOWN`/失败；不会点击“进入课堂”或发起握手，不把开课提示记成本人入课或出勤。
+- 既有事件状态机与证据复核仍由 `LessonEventsTest` 承担：`reconnectReplaysDoNotDuplicateAndUnsupportedFramesHaveNoEffect`（断线重连与重放）、`lateOldLessonEventsDoNotRemindAndQuestionIdsStayPerLesson`（前课退场与相同题号下节课重用）、`outOfOrderQuizIsAlertedOnceAfterOpenAndEndedLessonNeverAlerts`（乱序/过期结束）、`identitySwitchKeepsLessonStateSeparate`（账号切换）、`businessFailureWithClassroomTokenIsNotAttendance`/`attendanceWithoutIndependentReceiptStaysUnknown`/`conflictingAttendanceReceiptsNeverBecomeConfirmed`（失败业务码附令牌、无回执、回执冲突）等均继续通过；日志、本人入课、出勤、收到事件、题面证据分别保留在不同 `Evidence.Kind`。
+- 本轮新增 `YuketangConnectorTest.replayedOpenAndQuizEventsYieldTwoStableAnnouncementsForHostDedupe`：离线 `YuketangPractice` 注入一条开课、同一来题两次，首次只产生 2 条唯一 `ANNOUNCEMENT`，同会话重放不增加；关闭后新建实例重放同一事件，键与修订逐项相同，宿主按 `ItemKey+revision` 合并后仍为 2 条。跨课次提示分开由既有测试的课次级键保证；目录移除/明确未发布后的旧题面不可读由 `QuizPreviewTest.absentEntryRevokesCachedPreviewWithoutInventingDeletion`、`explicitUnpublishedClearsPreviouslyObservedPreview` 及本轮 C6 联测共同覆盖。
+- 可跨进程复原的仅依赖宿主已提交的 `RawItem`（稳定 `ItemKey`、`revision`）、提交游标和宿主提醒回执；插件内的 `LessonTracker`、`EvidenceJournal`、预览目录和本轮 `YuketangLiveSession.observed` 都是进程内状态，不写入明文文件。`YuketangPractice` 的演示路径重启时通过重放同一组合成帧重建内存状态；本轮 LIVE 路径不重建任何真实课堂事件流。
+- **真实传输断点**：没有实现或验证真实课堂 WebSocket/握手/随堂题事件接收、真实 `lessonId`/事件序号、本人入课记录、独立签到回执、随堂题题干或提交回执；真实被动事件源需要另行授权和现场证据。当前结论仅到“离线合成事件流 + 列表卡片提示”。
+
+### C6 · 随堂题、合成回演与无独立测验联测
+
+- 真实 LIVE 绑定不接受 `PREVIEW`，LIVE 会话不是 `QuizDiscovery`；因此日志标题、开课提示和事件题号只作为 `ANNOUNCEMENT` 线索，不成为可读题面。真实班级不申请预习题面；真实题面字段仍未核对。
+- 完整合成题面继续走 DEMO 的 `YuketangPlugin`（`QuizDiscovery` + `QuizInput.Sheet`）和 `InMemoryQuizRehearsal`，不进入 LIVE 控件。三题样例由 `YuketangSharedSampleTest.sharedSampleFromInputToReadback` 继续验证 `Select(q9,[c1])`、`Select(q2,[n5,n3])`、`Review(q6)`，回读计数 `filled=2, untouched=1`；`staleDraftIsBlockedBeforeFirstChangeForAccountBatchOrOptionOrder` 验证另一账号、另一批次、Q1 选项换序在第一次改动前拒绝，`reviewOnlyDraftLeavesEveryControlBlankAndSingleUseAdapterIsRejected` 验证 Review 不动控件及单次空白副本限制。
+- 拒绝能力继续由 `QuizPreviewTest` 覆盖：未结束、已作答、选择即提交、图题缺失、超时、目录未发布/移除、修订变化、重复题号、页面/题号矛盾、选项重排、重复帧、缺页、传输失败/中断等；本轮新增 `inClassQuizOnlyLiveCourseDoesNotInventIndependentQuizWhileSyntheticPreviewStillRehearses` 把 LIVE 的“只有随堂小测、无独立试卷/作业任务”输入与合成三题回演、目录移除后旧题不可读连在一起。没有解析模型回复、调用模型、恢复原始回答、写入文件或进入平台预览。
+
+### 测试、命令、报告与实际结果
+
+环境：Windows x64，PowerShell 7.6.9（显式调用用户缓存运行时的 `pwsh.exe`），JDK 25.0.1，Maven Wrapper 3.9.11，离线 `-o`，模块隔离输出 `target-plugins-yuketang`。未启动真实浏览器或联网访问，Playwright 只作为已缓存 `provided` 依赖编译并在合成测试中以注入页面替身运行。
+
+| 时间点 | 命令 | 实际结果 |
+| --- | --- | --- |
+| 开工基线 | `& ./tools/Test-DevelopmentLane.ps1 -Lane yuketang` | `LANE_BUILD_OK lane=yuketang module=plugins/yuketang ownTests=50 contractTests=13 deliveryChecks=False`。 |
+| 开发中 | `& ./tools/dev.ps1 test -Module plugins/yuketang -Offline` | 本模块 66 项通过（原有 50 + 新增 `YuketangConnectorTest` 16），失败 0、跳过 0；公共契约 13 项通过。 |
+| 第二轮交付 | `& ./tools/Test-DevelopmentLane.ps1 -Lane yuketang -Delivery` | `LANE_BUILD_OK lane=yuketang module=plugins/yuketang ownTests=66 contractTests=13 deliveryChecks=True`，退出码 0；脚本生成 [target-lane-report/verification.json](target-lane-report/verification.json)，内容为 `status=PASSED, baseline=f1793621673ee1cf427647169b1c2d418edf1878, ownTests=66, contractTests=13, requiredSuite=16, deliveryChecks=true, realAccess=NOT_TESTED`。未手写或修改该报告。 |
+| 收尾 | `git diff --check HEAD -- plugins/yuketang` | 通过，退出码 0。 |
+| 收尾 | `git status --short` | 本线仅出现 `plugins/yuketang/src` 新增与 `plugins/yuketang/HANDOFF.md` 修改；其余列出的工作树修改属于既有内容或其他线，未触碰。 |
+
+`YuketangConnectorTest` 的 16 个方法：`factoryAndOpenValidationPerformNoBrowserIo`、`matchUsesOnlyDirectoryCardsWithExactLabels`、`matchRejectsDuplicateMissingNeighborAndWrongAccount`、`matchClassifiesStatesRetriesPendingAndHonorsInterrupts`、`pullTwentyThenElevenLogsProducesOnlyLessonsAndStableReplay`、`scrollOverlapAndFirstBlankScreenRecoverWithoutDuplicates`、`changedLogContentWithoutHigherRevisionIsRejectedAndOldRecordIsKept`、`liveKeysDistinguishDeploymentAccountCourseGroupAndLesson`、`explicitTaskAndLogUnpublishedEvidenceIsNotAFailureOrTaskInvention`、`missingEntryMissingEndAndUnavailableStatesFailClosed`、`wrongAccountCourseClassAndLoginAreRejected`、`openNoticeBecomesOnlyAnnouncementAndNeverProvesAttendance`、`crossBindingCursorInterruptAndCloseReopen`、`navigationPolicyRestrictsRequestsAndClicks`、`replayedOpenAndQuizEventsYieldTwoStableAnnouncementsForHostDedupe`、`inClassQuizOnlyLiveCourseDoesNotInventIndependentQuizWhileSyntheticPreviewStillRehearses`。测试页面由 `ConnectorTestSupport.ScriptedFactory` 注入，正式路径与测试共用 `YuketangLiveParser`；没有真实浏览器调用。
+
+### 真实协议缺口、未核实字段与待整合事项
+
+- **待 A 授权后只读核对的真实字段/DOM**：Playwright 适配器的账号/部署标签、课程卡片、班级标签、课程标题、学习日志入口、`课堂` 筛选、日志行、结束提示和“未发布/暂无”文本选择器目前均为保守启发式，未在真实页面运行过。真实页面的 `data-lesson-id`、`data-notice-id`、`data-revision`、卡片和日志结构、标签换行、登录提示、会话失效跳转、列表结束文案、任务未发布文案、API 请求方法均未核实；当前实现遇到结构不符一律失败关闭，不会空造清单。真实站点若使用 `POST` 读取数据或跨域静态资源，当前策略会保守拒绝/失败，需要 A 审查后另行调整（不得放宽写入或进入课次）。
+- **真实运行限制**：Chrome/Playwright 进程实际启动、专用 profile 占用/登录恢复、headless 兼容性、真实页面超时和真实日志滚动行为均未执行；Playwright 的浏览器运行时由宿主 `-CourseWeb` 显式提供，默认构建和本线测试不启动浏览器。专用 profile 由宿主拥有，插件代码不读盘、不复制浏览器资料，但浏览器自身可能按正常运行方式更新该 profile。
+- **真实事件与题面**：真实被动课堂事件（WebSocket/握手/event id）、真实本人入课、独立出勤回执、随堂题题干/选项、真实题面只读回顾、真实提交/保存回执均未实现或验证；LIVE 不申请 `PREVIEW`。若后续要接入，需要单独授权和现场证据，不能用日志标题、开课提示或事件题号替代题面证据。
+- **跨进程恢复边界**：LIVE 会话的 `observed`、日志/提示证据、目录和输入输出状态仅在内存；“已提交游标 + 宿主 `ItemKey/revision` 与提醒回执”是当前唯一去重/恢复依据。宿主应把 `ANNOUNCEMENT`/`LESSON` 入库并在同一 `SourceKey` 下按稳定键+修订合并；不要在插件外把开课提示当成本人入课、出勤或可读题面。无需新建存储接口、明文文件或修改存储模块。
+- **最小接口/权限**：C4–C6 不需要修改公共契约或 POM；正式宿主只需显式创建 `YuketangConnector`、调用 `match` 并由用户确认账号、以确认后的 `Binding` 调用 `open`/`pull`，在宿主侧保留提醒回执。下一阶段最小新增权限是 A 在获授权的专用 Chrome profile 下对“我听的课”目录和指定课程“学习日志 → 课堂”页做一次只读核对，以校正本适配器的选择器/文本/请求方法策略；任何入课、签到、作答、保存、发送、提交、模型调用和真实题面读取都不在本轮授权内。
+
+**证据等级汇总**：静态源码审阅；组件离线 JUnit（合成页面快照、注入浏览器/日志流、注入时钟、临时目录 profile 路径）；断网内存 `QuizRehearsal`；未执行真实浏览器/实站只读；真实写入 0；独立平台回执 0；模型调用 0；网络请求 0（测试替身与 Playwright 适配器均未真实启动）。

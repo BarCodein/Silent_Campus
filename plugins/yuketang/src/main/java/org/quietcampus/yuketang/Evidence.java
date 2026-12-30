@@ -33,7 +33,11 @@ public record Evidence(Kind kind, Instant at, Optional<LessonIdentity> lesson, O
         CONNECTION_RESTORED,
         QUIZ_CATALOG,
         QUIZ_UNPUBLISHED,
-        QUIZ_READ
+        QUIZ_READ,
+        CONNECTOR_DIRECTORY,
+        CONNECTOR_CLASSROOM_LOG,
+        CONNECTOR_OPEN_NOTICE,
+        CONNECTOR_TASKS
     }
 
     public enum Outcome {
