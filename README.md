@@ -43,8 +43,8 @@ Windows 11 x64、PowerShell 7。实测 JDK 25.0.1，编译目标 Java 21。默�
 
 ## 开发入口
 
-- [协作规范](AGENTS.md)及[三个独立对话的启动词](docs/tasks/README.md)
+- [协作规范](AGENTS.md)及[三条开发线的任务、验收和启动词](docs/development/README.md)
 - [架构与边界](docs/architecture/p1.md)和[如何新增插件](docs/architecture/plugins.md)
 - [平台接口验证](docs/research/platform-interfaces-p0.md)
 
-首批并行开发完成后，由主对话集成一个真实输入插件，再贯通规则、任务、紧急提醒和简报。正式存储隐私措施、安装包、长期稳定性测试仍待完成。
+个人工作区已接钉钉。MOOC、雨课堂各自使用独立的可选构建配置。本轮只准备并行边界，真实教学来源没有在应用中启用。
