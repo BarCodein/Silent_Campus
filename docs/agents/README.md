@@ -1,4 +1,6 @@
-# QuietCampus 第四轮协作
+# QuietCampus 第四轮协作（历史）
+
+当前任务、启动条件和三个启动词见[第五轮入口](round5/README.md)。下方状态和编号只适用于第四轮。
 
 STATE=CLOSED
 BASE=68451e7a39a27147f4a19b4019239d2f0e406353

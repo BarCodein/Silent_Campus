@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^[BCD][0-9]{2}-r[1-9][0-9]*$')][string]$Batch,
     [Parameter(Mandatory,ParameterSetName='Publish')][switch]$Publish,
+    [Parameter(Mandatory,ParameterSetName='Record')][switch]$Record,
     [Parameter(Mandatory,ParameterSetName='Verify')][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$Verify,
     [Parameter(Mandatory,ParameterSetName='Check')][switch]$Preflight
 )
@@ -11,6 +12,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($Batch -cnotmatch '^[BCD][0-9]{2}-r[1-9][0-9]*\z') { throw 'Invalid batch ID.' }
 $who = $Batch.Substring(0,1)
+$round5 = $Batch -cmatch '^[CD]5[1-9]-r'
+if ($Record -and !$round5) { throw 'Record is only for round 5.' }
+if ($Batch -cmatch '^[BCD]5' -and !$round5) { throw 'Round 5 accepts only C51-C59 or D51-D59.' }
 $lane = @{B='main'; C='yuketang'; D='mooc'}[$who]
 $module = if ($who -eq 'B') { 'app' } else { "plugins/$lane" }
 $roots = if ($who -eq 'B') { 'app/src','core/src','desktop/src','plugins/dingtalk/src' } else { "$module/src" }
@@ -47,14 +51,26 @@ Push-Location (Join-Path $PSScriptRoot '../../..')
 try {
     $base = git rev-parse --verify HEAD
     if ($LASTEXITCODE) { throw 'No Git baseline.' }
-    $out = Join-Path $PWD "target-round4/$Batch.zip"
-    if ($Verify) {
+    $round = if ($round5) { 5 } else { 4 }
+    $out = Join-Path $PWD "target-round$round/$Batch.zip"
+    if ($round5 -and ($Publish -or $Record)) {
+        $controlFile = 'docs/agents/round5/README.md'
+        $control = Get-Content -LiteralPath $controlFile -Encoding UTF8
+        if ($control -cnotcontains 'STATE=RUNNING' -or $control -cnotcontains "BASE=$base") { throw 'Paused or wrong baseline.' }
+        $journal = "docs/agents/round5/agent-$($who.ToLowerInvariant())/REPORT.md"
+        $entries = Get-Content -LiteralPath $journal -Encoding UTF8
+        if (!($entries -cmatch "^[0-9].*\| $Batch \| EVIDENCE \| .+")) { throw 'Write EVIDENCE first.' }
+        if ($entries -cmatch "^[0-9].*\| $Batch \| READY \|") { throw 'Batch already reported.' }
+    }
+    if ($Verify -or $Record) {
         $bytes = [IO.File]::ReadAllBytes($out)
-        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ne $Verify) { throw 'Archive changed.' }
+        if ($Verify -and [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ne $Verify) { throw 'Archive changed.' }
     } else {
         if ($Publish) {
-            $control = Get-Content -LiteralPath docs/agents/README.md -Encoding UTF8
-            if ($control -cnotcontains 'STATE=RUNNING' -or $control -cnotcontains "BASE=$base") { throw 'Paused or wrong baseline.' }
+            if (!$round5) {
+                $control = Get-Content -LiteralPath docs/agents/README.md -Encoding UTF8
+                if ($control -cnotcontains 'STATE=RUNNING' -or $control -cnotcontains "BASE=$base") { throw 'Paused or wrong baseline.' }
+            }
             if (Test-Path -LiteralPath $out) { throw 'Batch already published.' }
             & ./tools/Test-DevelopmentLane.ps1 -Lane $lane -CheckReport -Delivery
         } elseif ($Preflight) {
@@ -113,5 +129,13 @@ try {
         } finally { [IO.File]::Delete($tmp) }
     }
     $fingerprint = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    if ($round5 -and ($Publish -or $Record)) {
+        $control = Get-Content -LiteralPath $controlFile -Encoding UTF8
+        if ($control -cnotcontains 'STATE=RUNNING' -or $control -cnotcontains "BASE=$base" -or
+            (git rev-parse --verify HEAD) -cne $base) { throw 'Baseline or run state changed.' }
+        if ((Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash -cne $fingerprint) { throw 'Archive changed.' }
+        $time = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+        Add-Content -LiteralPath $journal -Encoding utf8NoBOM -Value "`n$time | $Batch | READY | zipSHA256=$fingerprint | target-round5/$Batch.zip"
+    }
     Write-Host "BATCH_OK batch=$Batch lane=$lane base=$base own=$($r.ownTests) contracts=$($r.contractTests) zipSHA256=$fingerprint"
 } finally { Pop-Location }
