@@ -1,5 +1,7 @@
 # 02 核心框架交接
 
+平台规则须记录可信标识、跨入口状态、去重反例和操作回执证据。 平台开发前执行根 AGENTS.md 的调研与验证要求，交接附[验收清单](../docs/tasks/coordination.md#平台调研与集成验收)所列证据和后续任务。
+
 ## 12 月 30 日 · 两类模型答复
 
 小测入口为 `new QuizExchange(QuizReview, UUID)`，先 `markdown()`，收到答复后向 `draft(json, fresh)` 传入独立重读的有序试卷。桌面本地展示通过 `reply(json, fresh)` 同时核对选项标识与显示值。只限没有平台绑定的本地练习可以走 `practice`。作业用 [AssignmentExchange](ASSIGNMENT.md)，对格式、缺失材料、未经核对的实测声明分别拒绝。两个入口都不联网、不执行动作、不写文件。
