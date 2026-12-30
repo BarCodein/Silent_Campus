@@ -114,6 +114,128 @@ class MoocRehearsalTest {
         }
     }
 
+    @Test void mixedTenMapsUnorderedValuesByIdAndRejectsReusedQuestion() throws Exception {
+        var blocks = new ArrayList<>(THREE);
+        blocks.addAll(TEXT);
+        for (int i = 0; i < 4; i++) {
+            blocks.add(new Block("extra" + i, Kind.SINGLE, Material.TEXT, "合成题" + i,
+                    List.of(opt("x", "甲"), opt("y", "乙"))));
+        }
+        var sheet = read(blocks, true);
+        var responses = new ArrayList<>(draft(new Sheet(sheet.target(), sheet.questions().subList(0, 3))).values());
+        responses.add(new QuizDraft.Select("judge", List.of("t")));
+        responses.add(new QuizDraft.Write("fill", "0"));
+        responses.add(new QuizDraft.Write("explain", "示例"));
+        for (int i = 0; i < 4; i++) responses.add(new QuizDraft.Select("extra" + i, List.of("y")));
+        var byId = new java.util.HashMap<String, QuizDraft.Value>();
+        for (var answer : responses.reversed()) assertNull(byId.put(answer.questionId(), answer));
+        var proposed = new QuizDraft(REQUEST, sheet, sheet.questions().stream().map(q -> byId.get(q.id())).toList());
+        try (var form = new OfflineForm(browser, sheet)) {
+            assertEquals(new QuizRehearsal.Counts(9, 1), checked(new MoocRehearsal(REQUEST, form), proposed));
+            var values = form.scan().values();
+            assertEquals("", values.get(new MoocRehearsal.Field("q6", "yes")));
+            assertEquals("", values.get(new MoocRehearsal.Field("q6", "no")));
+            assertEquals("1", values.get(new MoocRehearsal.Field("q9", "c1")));
+            assertEquals("0", values.get(new MoocRehearsal.Field("fill", "")));
+            assertEquals("示例", values.get(new MoocRehearsal.Field("explain", "")));
+        }
+        var old = blocks.getFirst();
+        blocks.set(0, new Block(old.id(), old.kind(), old.material(), "改卷", old.options()));
+        try (var form = new OfflineForm(browser, read(blocks, true))) {
+            invalid(() -> checked(new MoocRehearsal(REQUEST, form), proposed));
+            assertEquals(0, form.writes);
+        }
+    }
+
+    @Test void bothOfflineTemplatesUseTheLiveSnapshotParser(@org.junit.jupiter.api.io.TempDir java.nio.file.Path profile)
+            throws Exception {
+        try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
+                .setJavaScriptEnabled(false).setAcceptDownloads(false))) {
+            int[] requests = {0};
+            context.onRequest(r -> requests[0]++);
+            context.route("**/*", route -> route.abort());
+            var page = context.newPage();
+            for (boolean spoc : List.of(false, true)) {
+                String tag = spoc ? "section" : "article";
+                var html = new StringBuilder(spoc ? "<p>老师还没有发布测试和作业</p><p>源课程内容</p>" : "");
+                for (int i = 1; i <= 12; i++) {
+                    html.append("<").append(tag).append("><h4>").append(i <= 6 ? "测验" : "作业").append(i)
+                            .append("</h4><div>截止时间：<span>2026/12/01 08:00</span></div>")
+                            .append(spoc ? "<p>未提交</p>" : "<p>本人已提交</p>").append("</").append(tag).append(">");
+                }
+                page.setContent(html.toString());
+                var rows = new ArrayList<MoocSnapshot.Row>();
+                for (var block : MoocBrowser.blocks(page, spoc).all()) {
+                    rows.add(MoocBrowser.row(block, MoocBrowser.title(block, spoc)));
+                }
+                String section = spoc ? "spoc" : "mooc";
+                var binding = new org.quietcampus.api.CourseConnector.Binding(new SourceKey("mooc", "demo", section),
+                        section, "合成课", "第1期", java.util.Set.of(org.quietcampus.api.CourseConnector.Access.TASKS));
+                var config = new org.quietcampus.api.CourseConnector.Context(profile, "本人", List.of(binding),
+                        CLOCK, java.time.Duration.ofSeconds(10));
+                var snapshot = new MoocSnapshot("term", rows, false);
+                var result = snapshot.page(config, binding, Optional.empty());
+                assertEquals(12, result.items().size());
+                assertTrue(result.items().stream().allMatch(item -> item.progress() ==
+                        (spoc ? RawItem.Progress.OPEN : RawItem.Progress.DONE)));
+                assertEquals(result, snapshot.page(config, binding, result.nextCursor()));
+            }
+            assertEquals(0, requests[0]);
+        }
+    }
+
+    @Test void offlineDirectoryListAndOnePassiveQuestion() throws Exception {
+        try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
+                .setJavaScriptEnabled(false).setAcceptDownloads(false))) {
+            int[] requests = {0};
+            context.onRequest(r -> requests[0]++);
+            context.route("**/*", r -> r.abort());
+            var page = context.newPage();
+            var query = new org.quietcampus.api.CourseConnector.Selection(java.nio.file.Path.of(".").toAbsolutePath().normalize(),
+                    "mooc", "合成", Optional.empty(), Optional.of("本人"), CLOCK, java.time.Duration.ofSeconds(3));
+            page.setContent("""
+                    <span class=j-userName>本人</span><button aria-selected=true>MOOC课程</button>
+                    <section><div><a href="/learn/demo?tid=12">合成课</a></div>第1期 距学期结束</section>
+                    <section><div><a href="/learn/demo?tid=10">合成课</a></div>第1期 已结束</section>
+                    """);
+            assertEquals("第1期", MoocBrowser.cards(page, query).unique(query, false).group());
+            page.setContent("<div class=pagination>第 2 页，共 1 页</div>");
+            invalid(() -> MoocBrowser.complete(page));
+            String html = """
+                    <article data-quiz-id=23><h4>合成测验</h4><p>截止时间：2026/12/01 08:00</p><p>已结束</p>
+                    <section data-review-id=batch data-status=ended aria-readonly=true data-question-id=q data-choice-count=2>
+                    <div class="j-title j-richTxt">合成题</div>
+                    <ul><li><input type=radio disabled checked data-option-id=y><span class=f-richEditorText>乙</span></li>
+                    <li><input type=radio disabled data-option-id=x><span class=f-richEditorText>甲</span></li></ul>
+                    <p>解析略</p></section></article>
+                    """;
+            page.setContent(html);
+            var block = MoocBrowser.blocks(page, false);
+            var row = MoocBrowser.row(block, MoocBrowser.title(block, false));
+            assertEquals("batch", row.passiveBatch());
+            assertFalse(row.details().contains("解析"));
+            assertEquals("合成测验", MoocBrowser.title(MoocBrowser.blocks(page, true), true));
+            var question = MoocBrowser.one(block, "batch");
+            assertEquals("合成题", question.prompt());
+            assertEquals(List.of("y", "x"), question.choices().stream().map(Choice::id).toList());
+            for (String invalid : List.of(html.replace("合成题", "<img>"), html.replace("合成题", "<math>1</math>"),
+                    html.replace("合成题", ""), html.replace("合成题", "合成\u202e题"), html.replace("disabled checked", "checked"),
+                    html.replace("合成题", "<b hidden>题</b>"), html.replace("data-choice-count=2", "data-choice-count=3"))) {
+                page.setContent(invalid);
+                assertThrows(InputFailure.class, () -> MoocBrowser.one(block, "batch"));
+            }
+            for (var changed : List.of(html.replace("甲", "乙"),
+                    html.replace("data-option-id=x", "data-option-id=y"))) {
+                page.setContent(changed);
+                assertThrows(IllegalArgumentException.class, () -> {
+                    var q = MoocBrowser.one(block, "batch");
+                    new Question(q.id(), q.kind(), q.prompt(), q.choices());
+                });
+            }
+            assertEquals(0, requests[0]);
+        }
+    }
+
     @Test void tenGroupsSixSelectedFourReviewed() throws Exception {
         var options = List.of(opt("a", "甲"), opt("b", "乙"), opt("c", "丙"), opt("d", "丁"));
         var blocks = IntStream.range(0, 10).mapToObj(i -> new Block("g" + i, Kind.SINGLE,

@@ -1,5 +1,9 @@
 # Astra B · 中国大学 MOOC 与 SPOC 交接
 
+## 第二轮 L2 · 2026-12-30
+
+主程序已显式装配 `MoocConnector`，在独立交付后加强对编码路径以及查询参数中写入动作的拒绝，并补了请求策略测试。带网页组件的整体验收中，本插件 26 项通过。对照 [A 的实站记录](../../app/HANDOFF.md)，真实目录匹配在两处入口均返回 UNAVAILABLE，未核实本人账号或课次组合。双入口各 12 项仍为合成回放证据。
+
 ## 后续单线集成
 
 原交付 `c1ec41a`。桌面通过 `PracticeCourses.installed` 显式装配 `MoocPlugin(new MoocPractice(base), ...)`。两个来源各有一份选择测验、一份可回顾的文字作业、一份活动报告及其互评。两侧的本地状态与来源进度互相独立。试填前再次读卷，每次创建独立的 `MoocRehearsal`。见[宿主验收](../../app/HANDOFF.md)及[用户步骤](../../docs/delivery/windows.md#从课程任务进入练习)。Playwright 只用于测试。下文记录独立开发期，实站未接入。
@@ -60,3 +64,28 @@ var counts = org.quietcampus.api.QuizRehearsal.checked(copy, draft);
 - [MoocSource](src/main/java/org/quietcampus/mooc/MoocSource.java) 需提供 list(Binding, Optional<Long>) 全快照和 preview(Binding, Target) 已存在的被动题面。每次定位、读卷重新取当前清单。提供者保证完整性、材料类别、可靠别名、明确阶段回执和单调修订，访问状态或批次变化也须升版。多图、富文本和公式无法无损表达时拒绝。Gap 回调只记录类别，宿主需按调用关联提示。无安全入口返回空，失败传 InputFailure，中断上抛。
 - SourceKey 分账号和范围。localId 为入口.课程.入口学期.内容学期.类型.任务号.阶段，预览批次另入 Target。游标 m1 按完整绑定隔离，含可逆别名，仅供本地存储。宿主按页原子提交后才回传游标，跨页同版本矛盾及历史保留由宿主校验。无可靠编号时保留历史、报告失败。旧标题截止键及游标不可直接迁移，建议保留旧证据，单独建立经两次重启核对的映射，不能按同名同截止合并。
 - 下一阶段由集成负责人停用旧同 ID 实例后显式注册一个新实例，核对授权、代次、最新修订、失败恢复和草稿重读。沿用 QuizDiscovery.checked、PluginCatalog.readQuiz 与 QuizRehearsal.checked，无公共签名变更需求。当前未做宿主、数据库、真实传输、实站只读、实站填写或写入、独立回执及模型调用验证。真实字段稳定性和两侧任务等价性仍待另行授权核查。本轮无需本人配合。
+
+## 第二轮 B4–B6 · f179362 · L1 离线交付
+
+2026-12-30，Windows PowerShell 7，Java 21，Playwright Java 1.55.0 和本机无头 Chrome。复用上文[固定版本选型](../../docs/development/references.md#中国大学-mooc)、[双入口与不稳定元素编号](../../docs/research/mooc-p0.md)、[只读历史模板](../../docs/research/mooc-quiz-p0.md)及[提交未知记录](../../docs/research/mooc-practice-p0.md)。未运行探针或第三方实现。以下 PASS 只指合成及断网验收。实站读取、实际写入、模型调用和独立回执均未执行。
+
+### B4 · PASS（离线）
+
+- [MoocConnector](src/main/java/org/quietcampus/mooc/MoocConnector.java) 公开无参，id 为 mooc。A 在带 -CourseWeb 的宿主显式构造，先 match(Selection)，核对账号、完整课名与期次后 open(Context)，同账号两侧各用自己的 SourceKey，section 为 mooc 或 spoc。只收 TASKS 或 TASKS + PREVIEW。保留原 DEMO，不能与 LIVE 同 ID 同时注册。构造、open、关闭空会话不触盘或启动浏览器。
+- [MoocBrowser](src/main/java/org/quietcampus/mooc/MoocBrowser.java) 每次调用独占传入目录，工作线程管理驱动和上下文。超时或关闭取消在途结果，清理结束前目录仍忙。官网首页 → 我的课程或个人中心 → 选中页签 → 在学卡片。match 到此为止。pull 再核对目录、课程地址、标题和导航角色，仅 MOOC 展开明确的「展开详情」。SPOC 从 h4 关联截止块，不能靠本班空提示判断源课程为空。缺失加载证据、分页、切错入口、重复项或缺账号均停止。页面脚本的实际资源需求、重定向及网络行为仍须 A 现场复核。
+- [MoocConnectorTest](src/test/java/org/quietcampus/mooc/MoocConnectorTest.java) 覆盖工厂、权限、关闭、字面关键词、重名、已结束、缺期次、错账号与错入口、导航和读请求限制。MoocRehearsalTest.bothOfflineTemplatesUseTheLiveSnapshotParser 用 about:blank 两套模板各读 12 项，含 SPOC 同时出现空提示和源课程任务。两侧同名异状态，页面请求 0。
+
+### B5 · PASS（离线）
+
+- [MoocSnapshot](src/main/java/org/quietcampus/mooc/MoocSnapshot.java) 小清单全量回放。账号、来源、入口、课程、组别和课程路径参数参与范围摘要，按类型、稳定任务号和阶段建键。缺号仅保留标题及明确截止的本地组合证据，改期或缺项导致旧键消失时返回 UNAVAILABLE，保留旧记录等待核对。稳定号存在时改期原键升版。没有远端版本时使用宿主原子提交的 m2 游标，按项存摘要及递增序号，排序与采集时钟不决定版本。校验和用于识别损坏，宿主仍须加密保护游标并检查提交代次。
+- 提交和互评分开，12 个任务可能另有互评记录。缺截止不补，日期使用 Context.clock().getZone()。有效提交次数仅证明既往有效记录，不能证明某次未知操作成功。未取到明确状态保持 UNKNOWN。禁止据此重试。
+- twoIndependentDozensReplayAfterRestartAndFailure、withoutStableIdRescheduleAndCorruptCursorCannotReplaceHistory、missingAndExplicitEmptyAreDistinctAndPeerHasOwnEvidence、boundedAndInterruptedCallsNeverDeliverLateData 覆盖换实例、倒序重放、错范围与损坏游标、单侧改期和提交、另一侧登录失效、未知结果、缺项、重复日期、空页、超时和取消。LOGIN_REQUIRED、UNAVAILABLE、INVALID_DATA 交宿主保留原成功时间及恢复点。
+
+### B6 · PASS（断网映射），PARTIAL（真实模板）
+
+- 宿主核对当前授权及已提交选中项之后调用 QuizDiscovery.checked，再 read(Target)。只支持已过截止、明确结束、当前任务内已呈现的独立只读单题，批次前缀 single.。需 data-review-id、data-status=ended、aria-readonly、稳定题号及选项号、明确数量和全部禁用的单选或多选。只提取题干和选项文字。多题、无稳定标识或需另开历史页时不开放。缺图文、隐藏、方向符、重复、公式或未知结构拒绝。历史十题整卷未证明有这样的单题边界。没有点击「查看」、开始、继续或重做的路径。真实判断、填空、简答模板未验证。
+- [MoocRehearsalTest](src/test/java/org/quietcampus/mooc/MoocRehearsalTest.java) 的 commonThreeFromListToOfflineCopy、mixedTenMapsUnorderedValuesByIdAndRejectsReusedQuestion、offlineDirectoryListAndOnePassiveQuestion 及原有失败测试覆盖断网三题、十题混合、换题复用编号、控件换序、错批次及字段缺失。反序合成响应按题号恢复为 QuizDraft 的原卷顺序，模型 JSON 解析由 A 负责。选择按 Field(题号, 选项号)，文字按 Field(题号, 空串)，逐控件独立扫描。三题 2 填 1 留，十题 9 填 1 留，第三题未动。生产演练仅用 new MoocRehearsal(requestId, freshSheet)，严禁绑定 LIVE 控件。
+
+### 复现与 L2
+
+仓库根运行上文预检及交付命令。预检自身 15、契约 13。最终数值见脚本生成的 plugins/mooc/target-lane-report/verification.json。离线开发中 Maven Unsafe 弃用警告不影响验收。A 用同一 HEAD 执行 & ./tools/Test-DevelopmentLane.ps1 -Lane mooc -CheckReport -Delivery。无需改公共签名。请先复核专用目录、登录账号标签、激活页签、卡片期次或可见课程链接的 tid、导航与只读资源白名单。无 href 的客户端卡片、未识别的账号或期次、未审核路径和非单题回顾都可能被拒绝。只在已有授权内核对，禁止通过放宽身份检查、打开整卷或重试未知提交解决。
