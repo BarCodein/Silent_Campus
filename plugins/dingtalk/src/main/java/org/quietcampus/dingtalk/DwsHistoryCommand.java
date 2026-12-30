@@ -2,6 +2,7 @@ package org.quietcampus.dingtalk;
 
 import org.quietcampus.api.InputFailure;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -15,7 +16,8 @@ final class DwsHistoryCommand {
 
     DwsHistoryCommand(DwsBinding binding, HistoryReader.Query query, int pageSize) throws InputFailure {
         if (pageSize < 1 || pageSize > 50) throw new IllegalArgumentException("Invalid history page size");
-        if (!query.fromInclusive().isBefore(query.untilExclusive())) throw HistoryWindow.invalid();
+        var span = Duration.between(query.fromInclusive(), query.untilExclusive());
+        if (!span.isPositive() || span.compareTo(Duration.ofDays(1)) > 0) throw HistoryWindow.invalid();
         String selector = binding.kind() == DwsBinding.Kind.GROUP ? "--group" : "--open-dingtalk-id";
         var parts = new ArrayList<>(List.of("chat", "+chat-messages",
                 "--profile", binding.organizationId() + ":" + binding.userId(),

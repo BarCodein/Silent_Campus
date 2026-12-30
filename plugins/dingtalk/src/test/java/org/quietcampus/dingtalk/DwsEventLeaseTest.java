@@ -31,14 +31,16 @@ class DwsEventLeaseTest {
     }
 
     @Test void stopsOnlyTheOwnedSubscriptionAfterPreviewAndRechecks() throws Exception {
-        var client = new Client(EMPTY, ACTIVE, "{\"subscribe_id\":\"one\"}", "ok", EMPTY);
+        var client = new Client(EMPTY, ACTIVE,
+                "{\"action\":\"sample\",\"identity\":\"synthetic\",\"subscribe_id\":\"one\"}", ACTIVE, "ok", EMPTY);
         var lease = new DwsEventLease(OWNER, client);
         assertTrue(lease.ready(READY));
         assertTrue(lease.release());
-        assertEquals(5, client.requests.size());
+        assertEquals(6, client.requests.size());
         assertTrue(client.requests.get(2).contains("--dry-run"));
-        assertTrue(client.requests.get(3).contains("--yes"));
-        assertEquals(List.of("event", "stop", "one"), client.requests.get(3).subList(0, 3));
+        assertEquals("status", client.requests.get(3).get(1));
+        assertTrue(client.requests.get(4).contains("--yes"));
+        assertEquals(List.of("event", "stop", "one"), client.requests.get(4).subList(0, 3));
         assertEquals("status", client.requests.getLast().get(1));
     }
 
@@ -59,6 +61,52 @@ class DwsEventLeaseTest {
         }
         assertFalse(lease.release());
         assertEquals(1, client.requests.size());
+    }
+
+    @Test void unrelatedOrIncompleteStatusAndAmbiguousReadyNeverProveOwnership() throws Exception {
+        for (var status : List.of(EMPTY.replace("{\"identity\"", "{\"partial\":true,\"identity\""),
+                EMPTY.replace("[]", "[],\"hasMore\":true"), EMPTY.replace("[]", "[],\"error\":\"private\""))) {
+            assertThrows(InputFailure.class, () -> new DwsEventLease(OWNER, new Client(status)));
+        }
+        var client = new Client(EMPTY);
+        var lease = new DwsEventLease(OWNER, client);
+        assertFalse(lease.ready(READY.replace("ready", "ready-for-other")));
+        assertTrue(lease.ready(READY));
+        assertFalse(lease.ready(READY.replace("one", "two")));
+        assertFalse(lease.release());
+        assertEquals(1, client.requests.size());
+    }
+
+    @Test void requiresStructuredSingleTargetAndRechecksOwnershipAfterPreview() throws Exception {
+        for (String preview : List.of("error: one", "{\"message\":\"one\",\"subscribe_id\":\"other\"}",
+                "{\"subscribe_id\":\"one\",\"action\":\"stop --all\"}",
+                "{\"subscribe_id\":\"one\",\"all\":true}", "{\"subscribe_id\":\"one\",\"ids\":[\"other\"]}",
+                "{\"subscribe_id\":\"one\",\"event_key\":\"other\"}", "{\"subscribe_id\":\"one\",\"ok\":false}")) {
+            var client = new Client(EMPTY, ACTIVE, preview);
+            var lease = new DwsEventLease(OWNER, client);
+            assertTrue(lease.ready(READY));
+            assertFalse(lease.release());
+            assertEquals(3, client.requests.size());
+        }
+        var changed = new Client(EMPTY, ACTIVE, "{\"subscribe_id\":\"one\"}", ACTIVE.replace("group", "o2o"));
+        var lease = new DwsEventLease(OWNER, changed);
+        assertTrue(lease.ready(READY));
+        assertFalse(lease.release());
+        assertEquals(4, changed.requests.size());
+        assertTrue(changed.requests.stream().noneMatch(cmd -> cmd.contains("--yes")));
+    }
+
+    @Test void neverReusesAProvenIdOrAddressesAnotherSubscription() throws Exception {
+        String prior = EMPTY.replace("[]", "[{\"event_key\":\"other\",\"subscribe_id\":\"mine\"}]");
+        String both = ACTIVE.replace("[{", "[{\"event_key\":\"other\",\"subscribe_id\":\"mine\"},{");
+        var client = new Client(prior, both, "{\"subscribe_id\":\"one\"}", both, "ok", prior);
+        var lease = new DwsEventLease(OWNER, client);
+        assertFalse(lease.ready(READY.replace("one", "mine")));
+        assertTrue(lease.ready(READY));
+        assertTrue(lease.release());
+        assertTrue(lease.release());
+        assertEquals(1, client.requests.stream().filter(cmd -> cmd.contains("--yes")).count());
+        assertTrue(client.requests.stream().noneMatch(cmd -> cmd.contains("mine")));
     }
 
     @Test void noStopForMismatchedPreviewChangedTypeOrMissingSubscription() throws Exception {

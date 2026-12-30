@@ -59,6 +59,10 @@ class DwsEventsTest {
         assertFalse(DwsEvents.matches(FRAME.replace("peer", "else"), DIRECT));
         assertFalse(DwsEvents.matches(FRAME.replace("scope", "else"), GROUP));
         assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"event_corp_id\":\"else\","), DIRECT));
+        assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"event_user_id\":\"else\","), GROUP));
+        assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"event_key\":\"user_im_message_receive_group\","), DIRECT));
+        assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"openConversationId\":\"else\","), DIRECT));
+        assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"authenticated\":false,"), GROUP));
         assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"conversation_id\":\"other\","), GROUP));
         assertFalse(DwsEvents.matches(FRAME.replace("content", "projection_error"), DIRECT));
         assertFalse(DwsEvents.matches(FRAME.replace("message_id", "x"), DIRECT));

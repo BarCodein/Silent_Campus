@@ -108,6 +108,56 @@ class DwsDirectoryTest {
         }
     }
 
+    @Test void ambiguousOriginalChoiceDoesNotBecomeSafeWhenOtherEntryDisappears() throws Exception {
+        for (String name : List.of("实验小组", " 实验小组　", "实验\u200B小组")) {
+            var fixture = new Fixture();
+            fixture.groups = GROUPS.replace("}]", "},{\"name\":\"" + name + "\",\"conversationId\":\"other\"}]");
+            try (var directory = new DwsDirectory(fixture)) {
+                var selected = directory.load().getFirst();
+                fixture.groups = GROUPS;
+                assertThrows(InputFailure.class, () -> directory.resolve(List.of(selected)));
+                assertFalse(fixture.calls.contains("+search-user"));
+            }
+        }
+    }
+
+    @Test void directoryAndPeerChecksRejectContradictoryCoverageIdentityAndNestedErrors() throws Exception {
+        var fixture = new Fixture();
+        try (var directory = new DwsDirectory(fixture)) {
+            for (String field : List.of("\"hasMore\":true", "\"nextPageToken\":\"more\"",
+                    "\"paginationKnown\":false", "\"accountUserId\":\"other\"", "\"corp_id\":\"other\"",
+                    "\"count\":2")) {
+                fixture.groups = GROUPS.replace("\"groups\"", field + ",\"groups\"");
+                assertThrows(InputFailure.class, directory::load);
+            }
+            fixture.groups = GROUPS;
+            var options = directory.load();
+            for (String field : List.of("\"partial\":true", "\"hasMore\":true", "\"warnings\":[\"private\"]",
+                    "\"accountUserId\":\"other\"", "\"success\":false")) {
+                fixture.search = SEARCH.replace("\"users\"", field + ",\"users\"");
+                assertThrows(InputFailure.class, () -> directory.resolve(options));
+            }
+            fixture.search = SEARCH;
+            fixture.info = INFO.replace("\"singleChat\"", "\"error\":\"private\",\"singleChat\"");
+            assertThrows(InputFailure.class, () -> directory.resolve(options));
+        }
+    }
+
+    @Test void distinguishesLoggedOutFromUnknownOrExpiringCredentials() throws Exception {
+        try (var directory = new DwsDirectory(args -> new DwsHistoryReader.Reply(2, "{\"authenticated\":false}"))) {
+            assertEquals(InputFailure.Reason.LOGIN_REQUIRED, assertThrows(InputFailure.class, directory::load).reason());
+        }
+        var fixture = new Fixture();
+        try (var directory = new DwsDirectory(fixture)) {
+            fixture.auth = "{}";
+            assertEquals(InputFailure.Reason.INVALID_DATA, assertThrows(InputFailure.class, directory::load).reason());
+            fixture.auth = AUTH.replace("}", ",\"refresh_token_valid\":true}");
+            assertEquals(2, directory.load().size());
+            fixture.auth = AUTH.replace("}", ",\"token_valid\":false,\"refresh_token_valid\":false}");
+            assertEquals(InputFailure.Reason.LOGIN_REQUIRED, assertThrows(InputFailure.class, directory::load).reason());
+        }
+    }
+
     @Test void failedReloadInvalidatesPriorOptionsAndDoesNotLeakRawOutput() throws Exception {
         var fixture = new Fixture();
         try (var directory = new DwsDirectory(fixture)) {

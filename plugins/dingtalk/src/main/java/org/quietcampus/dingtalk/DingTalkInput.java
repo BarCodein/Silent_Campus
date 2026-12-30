@@ -11,7 +11,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -20,12 +19,24 @@ import static org.quietcampus.dingtalk.HistoryWindow.invalid;
 
 /** Read-only adapter. The host supplies a transport and a snapshot of allowed source aliases. */
 public final class DingTalkInput implements PullInput {
+    /**
+     * Invoked for each distinct version only after the complete page passed validation. This runs
+     * before the inbox transaction. Stage by exact key and revision and publish only after commit.
+     * A failed or cancelled pull may replay callbacks. Different sources can run concurrently.
+     */
+    @FunctionalInterface
+    public interface MetadataSink {
+        void accept(ItemKey key, long revision, HistoryReader.Metadata metadata)
+                throws InputFailure, InterruptedException;
+    }
+
     public static final String ID = "dingtalk";
     private final HistoryReader reader;
     private final Set<SourceKey> allowed;
     private final Clock clock;
     private final Origin origin;
     private final Instant consentStart;
+    private final MetadataSink sink;
 
     public DingTalkInput(HistoryReader reader, Set<SourceKey> allowed, Clock clock, Origin origin) {
         this(reader, allowed, clock, origin, null);
@@ -34,11 +45,17 @@ public final class DingTalkInput implements PullInput {
     /** Personal mode starts at explicit enrollment and never asks for more than 24 hours of catch-up. */
     public DingTalkInput(HistoryReader reader, Set<SourceKey> allowed, Clock clock, Origin origin,
                          Instant consentStart) {
+        this(reader, allowed, clock, origin, consentStart, (key, revision, metadata) -> {});
+    }
+
+    public DingTalkInput(HistoryReader reader, Set<SourceKey> allowed, Clock clock, Origin origin,
+                         Instant consentStart, MetadataSink sink) {
         this.reader = Objects.requireNonNull(reader);
         this.allowed = Set.copyOf(allowed);
         this.clock = Objects.requireNonNull(clock);
         this.origin = Objects.requireNonNull(origin);
         this.consentStart = consentStart;
+        this.sink = Objects.requireNonNull(sink);
         if (origin != Origin.LIVE && reader.requiresLiveAccount()) {
             throw new IllegalArgumentException("A live reader cannot supply demo data");
         }
@@ -82,24 +99,39 @@ public final class DingTalkInput implements PullInput {
         var next = window.advance(batch);
         if (next.cursor().length() > 16384) throw invalid();
         record Revision(ItemKey key, long number) {}
+        record Entry(RawItem item, HistoryReader.Metadata metadata) {}
         // The store compares each revision with persisted content before choosing the newest.
         // Collapsing by message ID here would hide a conflicting replay from an earlier page.
-        var versions = new LinkedHashMap<Revision, RawItem>();
+        var versions = new LinkedHashMap<Revision, Entry>();
         Instant observedAt = clock.instant();
         for (var message : batch.messages()) {
-            var incoming = convert(query, message, observedAt);
-            var version = new Revision(incoming.key(), incoming.revision());
+            var item = convert(query, message, observedAt);
+            var incoming = new Entry(item, message.metadata());
+            var version = new Revision(item.key(), item.revision());
             var same = versions.putIfAbsent(version, incoming);
             if (same != null && !same.equals(incoming)) throw invalid();
         }
-        return new Page(List.copyOf(versions.values()), Optional.of(next.cursor()), next.more());
+        var page = new Page(versions.values().stream().map(Entry::item).toList(),
+                Optional.of(next.cursor()), next.more());
+        for (var entry : versions.values()) {
+            if (Thread.interrupted()) throw new InterruptedException();
+            try {
+                sink.accept(entry.item().key(), entry.item().revision(), entry.metadata());
+            } catch (RuntimeException failure) {
+                // Never surface storage diagnostics or a platform key from the host's callback.
+                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+            }
+        }
+        if (Thread.interrupted()) throw new InterruptedException();
+        return page;
     }
 
     private static RawItem convert(HistoryReader.Query query, HistoryReader.Message message, Instant observedAt)
             throws InputFailure {
         if (!query.source().equals(message.source()) || message.id() == null || message.id().isBlank()
                 || message.type() == null || message.text() == null || message.updatedAt() == null
-                || message.createdAt() == null || message.createdAt().isBefore(query.fromInclusive())
+                || message.metadata() == null || !message.metadata().createdAt().equals(message.createdAt())
+                || message.createdAt().isBefore(query.fromInclusive())
                 || !message.createdAt().isBefore(query.untilExclusive())) {
             throw invalid();
         }

@@ -12,12 +12,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /** Short-lived, single-conversation signals. Message data never flows out of this class. */
@@ -29,14 +31,20 @@ public final class DwsEvents implements AutoCloseable {
         Process open(DwsBinding binding) throws InputFailure, IOException, InterruptedException;
     }
 
+    @FunctionalInterface
+    interface LeaseFactory {
+        DwsEventLease prepare(DwsBinding binding) throws InputFailure, InterruptedException;
+    }
+
     private final Map<SourceKey, DwsBinding> bindings;
-    private final Map<SourceKey, Listener> listeners = new ConcurrentHashMap<>();
+    private final Map<SourceKey, Listener> listeners = new HashMap<>();
+    private final Set<Listener> running = new HashSet<>();
     private final Transport transport;
-    private final DwsProcess controller;
+    private final LeaseFactory controller;
     private boolean closed;
 
     public DwsEvents(Path path, Map<SourceKey, DwsBinding> bindings) {
-        this(bindings, live(path), new DwsProcess(path, Duration.ofSeconds(10), 262144));
+        this(bindings, live(path), new DwsProcess(path, Duration.ofSeconds(10), 262144)::prepare);
     }
 
     private static Transport live(Path path) {
@@ -57,13 +65,13 @@ public final class DwsEvents implements AutoCloseable {
         this(bindings, transport, null);
     }
 
-    private DwsEvents(Map<SourceKey, DwsBinding> bindings, Transport transport, DwsProcess controller) {
+    DwsEvents(Map<SourceKey, DwsBinding> bindings, Transport transport, LeaseFactory controller) {
         this.controller = controller;
         this.bindings = Map.copyOf(bindings);
-        if (bindings.keySet().stream().anyMatch(k -> !DingTalkInput.ID.equals(k.pluginId()))) {
+        if (this.bindings.keySet().stream().anyMatch(k -> !DingTalkInput.ID.equals(k.pluginId()))) {
             throw new IllegalArgumentException("Mismatched source");
         }
-        this.transport = transport;
+        this.transport = Objects.requireNonNull(transport);
     }
 
     static List<String> arguments(DwsBinding binding) {
@@ -78,39 +86,73 @@ public final class DwsEvents implements AutoCloseable {
     public synchronized void start(SourceKey source, Consumer<SourceKey> signal) {
         if (closed || !bindings.containsKey(source)) throw new IllegalStateException("Inactive source");
         if (listeners.containsKey(source)) return;
-        var listener = new Listener(bindings.get(source), () -> signal.accept(source));
+        Objects.requireNonNull(signal);
+        var listener = new Listener(source, () -> signal.accept(source));
         listeners.put(source, listener);
+        running.add(listener);
         listener.worker.start();
     }
 
-    public State state(SourceKey source) {
+    public synchronized State state(SourceKey source) {
         var listener = listeners.get(source);
         return listener == null ? State.STOPPED : listener.state;
     }
 
-    public synchronized void stop(SourceKey source) {
-        var listener = listeners.remove(source);
-        if (listener != null) {
-            listener.cancel();
-            listener.await();
+    public void stop(SourceKey source) {
+        List<Listener> current;
+        synchronized (this) {
+            listeners.remove(source);
+            current = running.stream().filter(worker -> worker.source.equals(source)).toList();
+            current.forEach(Listener::cancel);
         }
+        await(current);
     }
 
-    @Override public synchronized void close() {
-        closed = true;
-        var current = List.copyOf(listeners.values());
-        listeners.clear();
-        current.forEach(Listener::cancel);
-        current.forEach(Listener::await);
+    @Override public void close() {
+        List<Listener> current;
+        synchronized (this) {
+            closed = true;
+            listeners.clear();
+            current = List.copyOf(running);
+            current.forEach(Listener::cancel);
+        }
+        await(current);
+    }
+
+    private static void await(List<Listener> current) {
+        // A callback may itself disable the source. Never join a worker that is draining this frame.
+        if (current.stream().anyMatch(l -> l.frames == Thread.currentThread())) return;
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(65);
+        boolean interrupted = false;
+        try {
+            for (var listener : current) {
+                if (listener.worker == Thread.currentThread()) continue;
+                while (listener.worker.isAlive()) {
+                    long left = end - System.nanoTime();
+                    if (left <= 0) return;
+                    try {
+                        listener.worker.join(Duration.ofNanos(left));
+                    } catch (InterruptedException cancelled) {
+                        interrupted = true;
+                    }
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     static boolean matches(String line, DwsBinding binding) {
         try {
             var fields = DwsHistoryDecoder.parse(line);
+            DwsHistoryDecoder.checkErrors(fields, 0);
+            DwsHistoryDecoder.checkScope(fields, binding);
             if (fields.containsKey("projection_error") || !binding.conversationId().equals(fields.get("conversation_id"))
                     || !(fields.get("message_id") instanceof String id) || id.isBlank()
                     || !(fields.get("event_id") instanceof String event) || event.isBlank()) return false;
-            if (fields.containsKey("event_corp_id") && !binding.organizationId().equals(fields.get("event_corp_id"))) {
+            if (fields.containsKey("event_corp_id") && !binding.organizationId().equals(fields.get("event_corp_id"))
+                    || fields.containsKey("event_user_id") && !binding.userId().equals(fields.get("event_user_id"))
+                    || fields.containsKey("event_key") && !arguments(binding).get(2).equals(fields.get("event_key"))) {
                 return false;
             }
             return binding.kind() == DwsBinding.Kind.GROUP
@@ -121,128 +163,174 @@ public final class DwsEvents implements AutoCloseable {
     }
 
     private final class Listener {
+        private final SourceKey source;
         private final DwsBinding binding;
         private final Runnable signal;
-        private final AtomicBoolean stopped = new AtomicBoolean();
         private final Thread worker = Thread.ofVirtual().name("dws-event-watch").unstarted(this::run);
         private volatile State state = State.CONNECTING;
-        private DwsEventLease lease;
-        private CountDownLatch readiness;
+        private volatile Thread frames;
+        private volatile boolean stopped;
+        private boolean cleaning;
 
-        Listener(DwsBinding binding, Runnable signal) {
-            this.binding = binding;
+        Listener(SourceKey source, Runnable signal) {
+            this.source = source;
+            this.binding = bindings.get(source);
             this.signal = signal;
         }
 
-        void cancel() {
-            stopped.set(true);
-            worker.interrupt();
-        }
-
-        void await() {
-            if (Thread.currentThread() == worker) return;
-            try {
-                worker.join(Duration.ofSeconds(55));
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            }
+        synchronized void cancel() {
+            if (stopped) return;
+            stopped = true;
+            // Interrupt connection, streaming and backoff, never an ownership check or a scoped stop.
+            if (!cleaning) worker.interrupt();
         }
 
         private void run() {
+            try {
+                listen();
+            } catch (InterruptedException cancelled) {
+                // Cancellation never schedules another attempt.
+            } finally {
+                synchronized (DwsEvents.this) {
+                    listeners.remove(source, this);
+                    running.remove(this);
+                }
+            }
+        }
+
+        private void listen() throws InterruptedException {
             long delay = 5;
-            while (!stopped.get()) {
-                state = State.CONNECTING;
-                try {
+            while (!stopped) {
+                try (var slot = DwsEventSlot.acquire(binding, () -> state = State.RETRYING)) {
+                    if (stopped) return;
+                    state = State.CONNECTING;
+                    var lease = controller == null ? null : controller.prepare(binding);
+                    if (stopped) return;
                     long began = System.nanoTime();
-                    lease = controller == null ? null : controller.prepare(binding);
-                    readiness = new CountDownLatch(1);
-                    if (stopped.get()) return;
-                    watch(transport.open(binding));
+                    var process = transport.open(binding);
+                    slot.attach(process);
+                    new Session(process, lease).watch();
                     if (System.nanoTime() - began > TimeUnit.SECONDS.toNanos(120)) {
                         delay = 5;
                         continue;
                     }
-                } catch (InterruptedException interrupted) {
-                    return;
                 } catch (InputFailure failure) {
                     if (failure.reason() == InputFailure.Reason.LOGIN_REQUIRED) {
                         state = State.LOGIN_REQUIRED;
                         delay = 120;
                     }
                 } catch (IOException | RuntimeException unavailable) {
-                    // No diagnostics from the external client may escape to files or UI.
+                    // External diagnostics must not escape to files or UI.
                 }
+                if (stopped) return;
                 if (state != State.LOGIN_REQUIRED) state = State.RETRYING;
-                try {
-                    TimeUnit.SECONDS.sleep(delay);
-                    delay = Math.min(120, delay * 2);
-                } catch (InterruptedException interrupted) {
-                    return;
-                }
+                TimeUnit.SECONDS.sleep(delay);
+                delay = Math.min(120, delay * 2);
             }
         }
 
-        private void watch(Process process) throws InterruptedException {
-            Thread status = Thread.ofVirtual().name("dws-event-state").start(() -> read(process, true));
-            Thread frames = Thread.ofVirtual().name("dws-event-frames").start(() -> read(process, false));
-            try {
-                if (!stopped.get()) process.waitFor(170, TimeUnit.SECONDS);
-            } finally {
-                // On Windows stdin EOF alone did not shorten an 18 second session. Before sending
-                // a scoped stop, match the CLI ready marker, account and subscription listing.
-                Thread.interrupted();
+        // Never share readiness, lease IDs or stream state between two reconnect attempts.
+        private final class Session {
+            private final Process process;
+            private final DwsEventLease lease;
+            private final CountDownLatch readiness = new CountDownLatch(1);
+            private volatile boolean ready;
+            private volatile boolean accepting = true;
+
+            Session(Process process, DwsEventLease lease) {
+                this.process = process;
+                this.lease = lease;
+            }
+
+            void watch() throws InterruptedException {
+                var status = Thread.ofVirtual().name("dws-event-state").start(() -> read(true));
+                frames = Thread.ofVirtual().name("dws-event-frames").start(() -> read(false));
+                try {
+                    if (!stopped && readiness.await(20, TimeUnit.SECONDS) && ready) {
+                        // A broken stdout pipe ends this attempt even if the child is still alive.
+                        frames.join(Duration.ofSeconds(150));
+                    }
+                } finally {
+                    synchronized (Listener.this) {
+                        cleaning = true;
+                        accepting = false;
+                        if (!stopped) state = State.RETRYING;
+                        Thread.interrupted();
+                    }
+                    try {
+                        finish();
+                        frames.join(Duration.ofSeconds(1));
+                        status.join(Duration.ofSeconds(1));
+                    } finally {
+                        synchronized (Listener.this) {
+                            cleaning = false;
+                        }
+                    }
+                }
+            }
+
+            private void finish() throws InterruptedException {
                 try {
                     process.getOutputStream().close();
-                } catch (IOException ignored) {}
-                if (lease != null && process.isAlive()) {
+                } catch (IOException ignored) {
+                    // The consumer may have exited before the subscription did.
+                }
+                if (lease != null) {
                     try {
-                        if (!readiness.await(8, TimeUnit.SECONDS) || !lease.release()) {
+                        if (!readiness.await(8, TimeUnit.SECONDS) || !ready || !lease.release()) {
                             System.err.println("Temporary subscription cleanup not confirmed");
                         }
-                    } catch (InputFailure unavailable) {
+                    } catch (InputFailure | RuntimeException unavailable) {
                         System.err.println("Temporary subscription cleanup unavailable");
                     }
                 }
-                // If ownership is uncertain leave the bounded client to expire on its own.
+                // No global stop, no forced termination of a shared bus or unproven subscription.
                 if (process.isAlive()) process.waitFor(4, TimeUnit.SECONDS);
-                frames.join(Duration.ofSeconds(1));
-                status.join(Duration.ofSeconds(1));
             }
-        }
 
-        private void read(Process child, boolean status) {
-            try (var input = new BufferedInputStream(status ? child.getErrorStream() : child.getInputStream())) {
-                int limit = status ? 8192 : 1024 * 1024;
-                var bytes = new ByteArrayOutputStream();
-                boolean dropped = false;
-                for (int b; (b = input.read()) != -1;) {
-                    if (b != '\n') {
-                        if (bytes.size() == limit) dropped = true;
-                        else bytes.write(b);
-                    } else {
-                        if (!dropped) accept(bytes.toByteArray(), status);
-                        bytes.reset();
-                        dropped = false;
+            private void read(boolean status) {
+                try (var input = new BufferedInputStream(status ? process.getErrorStream() : process.getInputStream())) {
+                    int limit = status ? 8192 : 1024 * 1024;
+                    var bytes = new ByteArrayOutputStream();
+                    boolean dropped = false;
+                    for (int b; (b = input.read()) != -1;) {
+                        if (b != '\n') {
+                            if (bytes.size() == limit) dropped = true;
+                            else bytes.write(b);
+                        } else {
+                            if (!dropped && (status || accepting && !stopped)) accept(bytes.toByteArray(), status);
+                            bytes.reset();
+                            dropped = false;
+                        }
                     }
+                } catch (IOException | RuntimeException ignored) {
+                    // A short lease and independent history poll cover interrupted streams.
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    if (status) readiness.countDown();
                 }
-            } catch (IOException | RuntimeException ignored) {
-                // A short lease and the independent periodic history poll cover interrupted streams.
             }
-        }
 
-        private void accept(byte[] bytes, boolean status) {
-            try {
-                String line = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().strip();
-                if (status) {
-                    if (lease != null ? lease.ready(line) : line.startsWith("[event] ready")) {
-                        state = State.LISTENING;
-                        readiness.countDown();
+            private void accept(byte[] bytes, boolean status) throws InterruptedException {
+                try {
+                    String line = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().strip();
+                    if (status) {
+                        if (lease != null ? lease.ready(line)
+                                : line.equals("[event] ready") || line.startsWith("[event] ready ")) {
+                            synchronized (Listener.this) {
+                                ready = true;
+                                if (accepting && !stopped) state = State.LISTENING;
+                            }
+                            readiness.countDown();
+                        }
+                    } else if (accepting && !stopped && matches(line, binding)
+                            && readiness.await(20, TimeUnit.SECONDS) && ready && accepting && !stopped) {
+                        signal.run();
                     }
-                } else if (!stopped.get() && matches(line, binding)) {
-                    signal.run();
+                } catch (java.nio.charset.CharacterCodingException invalid) {
+                    // Reject the whole frame. Partial decoding could change the target.
                 }
-            } catch (java.nio.charset.CharacterCodingException invalid) {
-                // Reject the whole frame. Partial decoding could change the target.
             }
         }
     }

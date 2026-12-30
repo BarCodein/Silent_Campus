@@ -129,6 +129,17 @@ class DwsHistoryReaderTest {
         assertThrows(InputFailure.class, () -> old.pull(SOURCE, saved));
     }
 
+    @Test void directReadsCannotBypassTheOneDayWindowOrMisreportUnreadableState() {
+        var reader = source(cmd -> { throw new AssertionError("Unexpected invocation"); });
+        for (var start : List.of(NOW, NOW.plusSeconds(1), NOW.minusSeconds(86400).minusNanos(1))) {
+            var query = new Query(SOURCE, start, NOW, Optional.empty());
+            assertThrows(InputFailure.class, () -> reader.read(query));
+        }
+        var unavailable = assertThrows(InputFailure.class,
+                () -> decode("{\"error\":{\"code\":\"local_state_unreadable\"}}", 2));
+        assertEquals(InputFailure.Reason.UNAVAILABLE, unavailable.reason());
+    }
+
     @Test
     void absentRouteFailsBeforeProcessLaunch() {
         var unbound = new Query(new SourceKey("dingtalk", "other", "course"),

@@ -8,6 +8,7 @@ import org.quietcampus.domain.SourceKey;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
@@ -30,10 +31,8 @@ final class DwsHistoryDecoder {
         try {
             if (reply.output().isBlank()) throw unavailable();
             var status = parse(reply.output());
-            if (Boolean.FALSE.equals(status.get("authenticated"))) {
-                throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
-            }
             checkErrors(status, reply.exitCode());
+            checkAccount(status, binding.organizationId(), binding.userId());
             if (!flag(status, "authenticated") || !binding.organizationId().equals(status.get("corp_id"))
                     || !binding.userId().equals(status.get("user_id"))) throw invalid();
         } catch (JsonException | RuntimeException error) {
@@ -68,31 +67,38 @@ final class DwsHistoryDecoder {
             var root = parse(json);
             checkErrors(root, reply.exitCode());
             checkScope(root, binding);
+            requireMatch(root, "user_id", binding.userId());
             var page = root;
             if (root.containsKey("data")) {
                 if (root.containsKey("messages") || root.containsKey("hasMore") || root.containsKey("complete")
-                        || root.containsKey("nextPageToken")) throw invalid();
+                        || root.containsKey("nextPageToken") || root.containsKey("paginationKnown")
+                        || root.containsKey("queryRange") || root.containsKey("count")) throw invalid();
                 page = object(root.get("data"));
                 checkErrors(page, 0);
                 checkScope(page, binding);
+                requireMatch(page, "user_id", binding.userId());
             }
             if (verified == null) {
                 if (!matches(root, page, "corpId", binding.organizationId())
                         || !matches(root, page, "accountUserId", binding.userId())) throw invalid();
             } else {
                 var range = object(page.get("queryRange"));
+                checkErrors(range, 0);
+                checkScope(range, binding);
+                requireMatch(range, "user_id", binding.userId());
                 if (!flag(page, "paginationKnown") || !"desc".equals(range.get("order"))
                         || !verified.fromInclusive().equals(timestamp(range.get("startTime")))
                         || !verified.untilExclusive().equals(timestamp(range.get("endTime")))) throw invalid();
             }
+            if (page.containsKey("paginationKnown") && !flag(page, "paginationKnown")) throw invalid();
             boolean hasMore = flag(page, "hasMore");
             boolean complete = flag(page, "complete");
             if (complete == hasMore) throw invalid();
-            Optional<String> token = optionalText(page, "nextPageToken").filter(s -> !s.isBlank());
+            Optional<String> token = optionalText(page, "nextPageToken").filter(s -> !s.isEmpty());
             if (hasMore != token.isPresent()) throw invalid();
             if (token.isPresent()) HistoryWindow.validateToken(token.get());
             if (!(page.get("messages") instanceof List<?> rows) || rows.size() > limit) throw invalid();
-            if (verified != null && (!(page.get("count") instanceof BigDecimal n)
+            if ((verified != null || page.containsKey("count")) && (!(page.get("count") instanceof BigDecimal n)
                     || n.intValueExact() != rows.size())) throw invalid();
             boolean scoped = binding.conversationId().equals(page.get("conversationId"))
                     || binding.conversationId().equals(root.get("conversationId"));
@@ -104,13 +110,14 @@ final class DwsHistoryDecoder {
                 checkScope(message, binding);
                 if ((!scoped || verified != null)
                         && !binding.conversationId().equals(message.get("conversationId"))) throw invalid();
-                if (message.containsKey("decryptFailed") && flag(message, "decryptFailed")) throw invalid();
                 String id = requiredText(message, "messageId");
+                if (id.chars().anyMatch(Character::isISOControl)) throw invalid();
                 Instant created = timestamp(message.get("createTime"));
                 if (verified != null && (created.isBefore(verified.fromInclusive())
                         || !created.isBefore(verified.untilExclusive()))) throw invalid();
                 Optional<Instant> updated = message.get("updateTime") == null
                         ? Optional.empty() : Optional.of(timestamp(message.get("updateTime")));
+                if (updated.isPresent() && updated.get().isBefore(created)) throw invalid();
                 var type = switch (optionalText(message, "messageType").orElse("")) {
                     case "text" -> Type.TEXT;
                     case "image", "picture" -> Type.IMAGE;
@@ -169,6 +176,11 @@ final class DwsHistoryDecoder {
     }
 
     static void checkErrors(Map<?, ?> value, int exit) throws InputFailure {
+        if (value.containsKey("authenticated") && (!flag(value, "authenticated")
+                || Boolean.FALSE.equals(value.get("token_valid"))
+                && Boolean.FALSE.equals(value.get("refresh_token_valid")))) {
+            throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        }
         Object status = value.get("code");
         boolean errorCode = status != null && !"success".equals(status) && !"ok".equals(status)
                 && !"0".equals(status) && !(status instanceof BigDecimal n && n.signum() == 0);
@@ -179,10 +191,11 @@ final class DwsHistoryDecoder {
             if ("login_required".equals(code) || "unauthenticated".equals(code)) {
                 throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
             }
-            if ("request_timeout".equals(code) || "network_error".equals(code)) throw unavailable();
+            if ("request_timeout".equals(code) || "network_error".equals(code)
+                    || "local_state_unreadable".equals(code)) throw unavailable();
             throw invalid();
         }
-        for (String field : List.of("truncated", "partial", "decryptionFailed")) {
+        for (String field : List.of("truncated", "partial", "decryptionFailed", "decryptFailed")) {
             if (value.containsKey(field) && flag(value, field)) throw invalid();
         }
         for (String field : List.of("warnings", "failures", "pageFailures", "decryptFailures")) {
@@ -201,12 +214,27 @@ final class DwsHistoryDecoder {
         return expected.equals(root.get(field)) || expected.equals(page.get(field));
     }
 
-    private static void checkScope(Map<?, ?> value, DwsBinding binding) throws InputFailure {
-        if (value.containsKey("conversationId") && !binding.conversationId().equals(value.get("conversationId"))
-                || value.containsKey("corpId") && !binding.organizationId().equals(value.get("corpId"))
-                || value.containsKey("accountUserId") && !binding.userId().equals(value.get("accountUserId"))) {
-            throw invalid();
+    static void checkAccount(Map<?, ?> value, String organization, String user) throws InputFailure {
+        requireMatch(value, "corpId", organization);
+        requireMatch(value, "corp_id", organization);
+        requireMatch(value, "accountUserId", user);
+        requireMatch(value, "account_user_id", user);
+        if (value.containsKey("identity")) {
+            var identity = object(value.get("identity"));
+            requireMatch(identity, "corp_id", organization);
+            requireMatch(identity, "user_id", user);
         }
+    }
+
+    private static void requireMatch(Map<?, ?> value, String field, String expected) throws InputFailure {
+        if (value.containsKey(field) && !expected.equals(value.get(field))) throw invalid();
+    }
+
+    static void checkScope(Map<?, ?> value, DwsBinding binding) throws InputFailure {
+        checkAccount(value, binding.organizationId(), binding.userId());
+        requireMatch(value, "conversationId", binding.conversationId());
+        requireMatch(value, "openConversationId", binding.conversationId());
+        requireMatch(value, "conversation_id", binding.conversationId());
     }
 
     private static Map<?, ?> object(Object value) throws InputFailure {
@@ -240,7 +268,7 @@ final class DwsHistoryDecoder {
                 if (offsets.size() != 1) throw invalid();
                 return local.toInstant(offsets.getFirst());
             }
-            return Instant.parse(text);
+            return OffsetDateTime.parse(text).toInstant();
         }
         if (value instanceof BigDecimal number) {
             long millis = number.longValueExact();

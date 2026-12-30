@@ -70,6 +70,30 @@ class VerifiedHistoryTest {
         }
     }
 
+    @Test void refusesContradictoryAccountAndPaginationClaimsEvenInsideVerifiedEnvelope() {
+        for (var field : List.of("\"corp_id\":\"other\"", "\"account_user_id\":\"other\"",
+                "\"openConversationId\":\"other\"", "\"decryptFailed\":true",
+                "\"identity\":{\"corp_id\":\"org\",\"user_id\":\"other\"}")) {
+            assertThrows(InputFailure.class, () -> decode(page().replace("\"messages\"", field + ",\"messages\"")));
+        }
+        assertThrows(InputFailure.class, () -> decode(page().replace("\"order\"", "\"conversationId\":\"other\",\"order\"")));
+        assertThrows(InputFailure.class, () -> decode("{\"paginationKnown\":false,\"data\":" + page() + "}"));
+        assertThrows(InputFailure.class, () -> decode(page().replace("\"messages\"", "\"nextPageToken\":\"  \",\"messages\"")));
+        assertEquals(InputFailure.Reason.LOGIN_REQUIRED, assertThrows(InputFailure.class, () ->
+                decode(page().replace("\"messages\"", "\"authenticated\":false,\"messages\""))).reason());
+    }
+
+    @Test void strictLeftClosedRightOpenAndNoTimeNormalizationOrReversedEdits() throws Exception {
+        String start = page().replaceFirst("\"createTime\":\"[^\"]+\"", "\"createTime\":\"2026-11-15T08:00:00+08:00\"");
+        assertEquals(query.fromInclusive(), decode(start).messages().getFirst().createdAt());
+        for (var value : List.of("2026-11-15T00:00:00+08:00", "2026-11-16T00:00:00Z",
+                "2026-11-14T24:00:00Z", "2026-11-15T23:59:60Z")) {
+            assertThrows(InputFailure.class, () -> decode(start.replace("2026-11-15T08:00:00+08:00", value)));
+        }
+        assertThrows(InputFailure.class, () -> decode(start.replace("\"messageId\"",
+                "\"updateTime\":\"2026-11-14T23:59:59Z\",\"messageId\"")));
+    }
+
     @Test
     void emptyRequiresBoundProfileAndWindowAndDeclaredCoverage() throws Exception {
         String empty = page().split("\"messages\"")[0].replace("\"count\":1", "\"count\":0") + "\"messages\":[]}";
