@@ -1,5 +1,52 @@
 # Astra B · 中国大学 MOOC 与 SPOC 交接
 
+## 第三轮 L2 · 公开课目录待修复
+
+仅 A 用 Windows 本机专用 Chrome 运行统一 `CourseDirectoryCheck --authorized-directory-only`。入口已用替身验明不调用 SPOC。第 1 次在 HOME 返回 UNAVAILABLE，11.87 秒，BLOCK_RESOURCE 8，CLOSE 1。匿名检查[官网首页](https://www.icourse163.org/)发现页面引用了此前未覆盖的 `mc.stu.126.net/pub/s/` 静态资源。只为公开课加上 HTTPS GET、对应脚本或样式类型、带 32 位版本指纹的文件路径。外部登录组件仍阻断，禁止交互登录或跳过身份核对。新增边界测试与缺失资源、数据请求受阻的断网回放共 3 项通过。
+
+定向修正后再测 1 次，11.55 秒，HOME，UNAVAILABLE，BLOCK_RESOURCE 4，CLOSE 1。数量下降不足以证明根因。没有取得目录、期次和任务清单，也没有打开详情。下一步先拆分合成测试中的脚本、样式、数据请求与加载错误，按官方页面必要依赖逐项核实。不开放泛域、未知数据接口或跨入口回退。历史题目与提交状态不变。
+
+## 第三轮 B7–B9 · 2026-12-30
+
+基线 `db1baade46f833ff3f61c5917644cc8d84dd0021`。仅修改 `plugins/mooc/src` 和本交接。开工时本线干净，其他线已有修改，未动索引。仅近代物理公开课，保留旧 SPOC 代码与数据，无跨入口合并。未登录、未使用真实资料或模型、未访问实站或进行平台写入。
+
+### 依据与判断
+
+沿用[选型及官方资料](../../docs/development/references.md)、[历史清单实测](../../docs/research/mooc-p0.md)和[上游声明、运行与本机证据](../../docs/research/study-pilot-runtime.md)（Study Pilot `3b1d08c8edf0e51658f45ec15ca0fe113db3c31d`）。只参考页面判别方法，独立实现，不引入第三方代码、外部执行器或新依赖。基线 [MoocSession](../../tools/p0/mooc/MoocSession.java)、[MoocDualRead](../../tools/p0/mooc/MoocDualRead.java) 从首页进入默认公开课，点可见标题后按链接和 article 读取。[MoocSourceRelation](../../tools/p0/mooc/MoocSourceRelation.java) 记录了无静态链接的卡片和官方课程页数字期次。历史 12 项不能证明当前账号、数量或稳定任务号。
+
+旧正式路径在首页检查全页分页，页签不明确时主动点击，强制卡片有 href，进入清单后自动展开详情。回放已验证这些环节的修正。第二轮约 35.8 秒的 UNAVAILABLE 缺少阶段证据，无法据此确认唯一根因。
+
+### 交付范围
+
+- **B7 PASS（离线）**　`MoocConnector.withDiagnostics` 只发约定键与非负增量，默认无输出。TIMEOUT 表示内部或整体超时，最后一个业务阶段定位等待点。CLOSE=1 只在关闭返回后发出，整体超时取消后最多额外等待 2 秒，缺少 CLOSE 时不能假定已关闭。回调抛出运行时异常不替代读取结果。
+- **B8 PARTIAL（正式路径已离线验证，待实站）**　只核验已选 MOOC 标签、关联面板、可见账号和在学卡片。不切换页签。目录不点击课程，无链接时必须有可见期次。有链接时核对官方路径和参数。绑定后重新读取，客户端卡片须唯一、复核后才能打开带数字学期的官方课程弹窗，详情还须显示同一期次。核对账号、课名、期次后只点“测验与作业”，等待截止或明确空态，复读行证据，不点展开或答题控件。未显示提交证据保留 UNKNOWN。沿用 m2 恢复点，不依据缺行清空历史。
+- **B9 PARTIAL（断网通过，实站与真实重启待验）**　[MoocDirectoryTest](src/test/java/org/quietcampus/mooc/MoocDirectoryTest.java) 使用临时 Chrome 目录、离线模式与本地响应，经过生产请求拦截、定位及解析。覆盖两种首页入口、同名和延迟重复、无 href、错标签与旧面板、缺失及切换身份、期次变化、登录过期、已结束、脚本或数据请求受阻、加载和分页、明确空态、超时及关闭。合成两行包含作业与测验，验证截止、未知和未提交、重复读取、分页失败后重开及已提交升版。初次测试发现隐藏分页误判，改为仅检查可见分页后通过。目录成功和失败均未放行 SPOC 或详情请求。
+
+### 复现与 A 验收
+
+Windows、JDK 25（release 21）、Playwright 1.55.0 和已安装的 Chrome。根目录开工检查 `& ./tools/Test-DevelopmentLane.ps1 -Lane mooc` 通过，插件 26 项、契约 13 项。新套件单跑 10 项通过。交付和报告核验分别用下列命令。
+
+```powershell
+& ./tools/Test-DevelopmentLane.ps1 -Lane mooc -Delivery
+& ./tools/Test-DevelopmentLane.ps1 -Lane mooc -CheckReport -Delivery
+git diff --check HEAD -- plugins/mooc
+git status --short
+```
+
+机器报告位于 `plugins/mooc/target-lane-report/verification.json`。若选择独立入口，可在本线构建后从本机生成的测试类路径运行无参自检。
+
+```powershell
+$suite = [xml](Get-Content -Raw -Encoding UTF8 plugins/mooc/target-plugins-mooc/surefire-reports/TEST-org.quietcampus.mooc.MoocDirectoryTest.xml)
+$cp = ($suite.testsuite.properties.property | Where-Object name -eq 'java.class.path').value
+& 'C:\Program Files\Java\jdk-25\bin\java.exe' -cp $cp org.quietcampus.mooc.DirectorySmoke
+```
+
+无参入口实测输出 `SYNTHETIC_OK`。最终交付插件 36 项、契约 13 项全部通过（新套件 10 项），无跳过。首次全量回归中旧合成空白页无法解析相对链接，已为 about:blank 恢复固定基准，线上文档仍按实际基址校验。
+
+只由 A 审查后选择一次目录核对。独立入口在最后一行追加 `--directory-only`，固定本机专用目录和 mooc，不接受身份或路径参数，成功仅为待本机确认的候选。若用主程序统一入口则跳过独立实站模式，先证明主程序对 spoc 零调用。确认绑定后由 A 用原工作区只读核对清单、状态、截止、重复同步和重开，历史回执仍为 UNKNOWN。
+
+若 HOME 或 DIRECTORY 停止，先按 BLOCK_DOCUMENT、BLOCK_METHOD、BLOCK_RESOURCE、BLOCK_SOCKET 区分；图片等非必要资源也会计数。脚本、样式和同站数据请求受阻会保守停止，未审核的资源、长时间有请求或登录标记变化都可能导致 UNAVAILABLE。只在本机核对所需官方只读路径及方法，不整站放行。IDENTITY 或 CANDIDATE 失败时先核实选中标记、账号、在学和可见期次，缺证据留在目录层。DETAIL 或 RECORDS 失败时核对课程页身份、期次、清单模板及完整性。未做新的实站尝试，无真实数量或阻断计数可报告。
+
 ## 第二轮 L2 · 2026-12-30
 
 主程序已显式装配 `MoocConnector`，在独立交付后加强对编码路径以及查询参数中写入动作的拒绝，并补了请求策略测试。带网页组件的整体验收中，本插件 26 项通过。对照 [A 的实站记录](../../app/HANDOFF.md)，真实目录匹配在两处入口均返回 UNAVAILABLE，未核实本人账号或课次组合。双入口各 12 项仍为合成回放证据。

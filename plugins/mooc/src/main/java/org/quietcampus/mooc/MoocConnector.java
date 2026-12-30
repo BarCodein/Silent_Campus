@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import static org.quietcampus.api.InputFailure.Reason.*;
@@ -19,25 +20,58 @@ import static org.quietcampus.api.InputFailure.Reason.*;
 public final class MoocConnector implements CourseConnector {
     private static final Set<Path> BUSY = ConcurrentHashMap.newKeySet();
     private final Supplier<Pages> factory;
+    private final BiConsumer<String, Integer> sink;
+
+    enum Signal {
+        PROFILE, LAUNCH, HOME, DIRECTORY, IDENTITY, CANDIDATE, DETAIL, RECORDS, CLOSE,
+        BLOCK_DOCUMENT, BLOCK_METHOD, BLOCK_RESOURCE, BLOCK_SOCKET, MATCH_COUNT, ROW_COUNT, TIMEOUT;
+
+        void emit(BiConsumer<String, Integer> sink, int value) {
+            try {
+                sink.accept(name(), value);
+            } catch (RuntimeException ignored) {
+                // Diagnostics cannot authorize or veto a read.
+            }
+        }
+    }
+
+    public static MoocConnector withDiagnostics(BiConsumer<String, Integer> sink) {
+        return new MoocConnector(() -> new MoocBrowser(), java.util.Objects.requireNonNull(sink));
+    }
 
     public MoocConnector() {
         this(() -> new MoocBrowser());
     }
 
     MoocConnector(Supplier<Pages> factory) {
+        this(factory, (key, count) -> {});
+    }
+
+    MoocConnector(Supplier<Pages> factory, BiConsumer<String, Integer> sink) {
         this.factory = factory;
+        this.sink = sink;
     }
 
     @Override public String id() { return "mooc"; }
 
     record Card(String name, String group, boolean ended, String link) {}
     record Directory(String account, String section, List<Card> cards) {
+        Directory { cards = List.copyOf(cards); }
+
         Card unique(Selection query, boolean exact) throws InputFailure {
-            require(section.equals(query.section()) && query.expectedAccount().orElse(account).equals(account));
+            return unique(query, exact, (key, value) -> {});
+        }
+
+        Card unique(Selection query, boolean exact, BiConsumer<String, Integer> sink) throws InputFailure {
+            require(!account.isBlank() && section.equals(query.section())
+                    && query.expectedAccount().orElse(account).equals(account));
+            Signal.CANDIDATE.emit(sink, 1);
+            var matches = cards.stream().filter(card -> !card.ended() && (exact
+                    ? card.name().equals(query.courseHint()) : card.name().contains(query.courseHint()))).toList();
+            Signal.MATCH_COUNT.emit(sink, matches.size());
+            if (section.equals("mooc")) require(matches.size() == 1);
             Card found = null;
-            for (var card : cards) {
-                if (card.ended() || !(exact ? card.name().equals(query.courseHint())
-                        : card.name().contains(query.courseHint()))) continue;
+            for (var card : matches) {
                 require(!card.group().isBlank());
                 if (!query.groupHint().orElse(card.group()).equals(card.group())) continue;
                 require(found == null);
@@ -49,6 +83,8 @@ public final class MoocConnector implements CourseConnector {
     }
 
     interface Pages extends AutoCloseable {
+        default boolean timedOut(Throwable failure) { return false; }
+        default void diagnostics(BiConsumer<String, Integer> sink) {}
         Directory directory(Selection selection) throws InputFailure, InterruptedException;
         MoocSnapshot tasks(Binding binding, Card card) throws InputFailure, InterruptedException;
         QuestionData question(int position, String batch) throws InputFailure, InterruptedException;
@@ -73,7 +109,7 @@ public final class MoocConnector implements CourseConnector {
         section(selection.section());
         return new Call().run(selection.profile(), selection.timeout(), pages -> {
             var directory = pages.directory(selection);
-            var card = directory.unique(selection, false);
+            var card = directory.unique(selection, false, sink);
             return selection.checked(new Match(directory.account(), card.name(), card.group()));
         });
     }
@@ -103,12 +139,27 @@ public final class MoocConnector implements CourseConnector {
 
         <T> T run(Path profile, Duration limit, Action<T> action) throws InputFailure, InterruptedException {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            Signal.PROFILE.emit(sink, 1);
+            var finished = new CountDownLatch(1);
             var job = new FutureTask<T>(() -> {
                 available(BUSY.add(profile));
-                try (var pages = factory.get()) {
-                    return action.apply(pages);
+                try {
+                    var pages = factory.get();
+                    try (AutoCloseable cleanup = () -> {
+                        pages.close();
+                        Signal.CLOSE.emit(sink, 1);
+                    }) {
+                        pages.diagnostics(sink);
+                        try {
+                            return action.apply(pages);
+                        } catch (RuntimeException failure) {
+                            if (pages.timedOut(failure)) throw new TimeoutException();
+                            throw failure;
+                        }
+                    }
                 } finally {
                     BUSY.remove(profile);
+                    finished.countDown();
                 }
             });
             synchronized (this) {
@@ -123,11 +174,17 @@ public final class MoocConnector implements CourseConnector {
                     return result;
                 }
             } catch (ExecutionException e) {
+                if (e.getCause() instanceof TimeoutException) Signal.TIMEOUT.emit(sink, 1);
                 if (e.getCause() instanceof InputFailure failure) throw failure;
                 if (e.getCause() instanceof InterruptedException interrupted) throw interrupted;
                 if (e.getCause() instanceof IllegalArgumentException) throw new InputFailure(INVALID_DATA);
                 throw new InputFailure(UNAVAILABLE);
-            } catch (CancellationException | TimeoutException e) {
+            } catch (TimeoutException e) {
+                job.cancel(true);
+                Signal.TIMEOUT.emit(sink, 1);
+                finished.await(2, TimeUnit.SECONDS);
+                throw new InputFailure(UNAVAILABLE);
+            } catch (CancellationException e) {
                 throw new InputFailure(UNAVAILABLE);
             } finally {
                 job.cancel(true);
@@ -154,7 +211,7 @@ public final class MoocConnector implements CourseConnector {
         private MoocSnapshot refresh(Pages pages, Binding b) throws InputFailure, InterruptedException {
             var query = new Selection(context.profile(), b.section(), b.course(), Optional.of(b.group()),
                     Optional.of(context.accountLabel()), context.clock(), context.timeout());
-            var card = pages.directory(query).unique(query, true);
+            var card = pages.directory(query).unique(query, true, sink);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             return pages.tasks(b, card);
         }
