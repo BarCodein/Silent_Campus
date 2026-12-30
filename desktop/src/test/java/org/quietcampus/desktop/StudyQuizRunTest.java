@@ -8,6 +8,24 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StudyQuizRunTest {
+    @Test void suggestionsValidateTheEntireSheetAndDoNotReplaceManualChoices() {
+        var run = StudyQuizRun.read(StudyQuiz.sample(), List.of());
+        run.answer(0, "C");
+        var original = run.answers();
+        assertThrows(IllegalArgumentException.class, () -> run.applySuggestions(List.of("B")));
+        assertThrows(IllegalArgumentException.class,
+                () -> run.applySuggestions(List.of("B", "AC", "A", "6\n5", "建议")));
+        assertThrows(IllegalArgumentException.class,
+                () -> run.applySuggestions(List.of("Z", "AC", "A", "6.5", "建议")));
+        assertThrows(IllegalArgumentException.class,
+                () -> run.applySuggestions(List.of("B", "AC", "A", "6.5", "字".repeat(2001))));
+        assertEquals(original, run.answers());
+        var suggestions = List.of("B", "AC", "A", "", "建议");
+        assertEquals(3, run.applySuggestions(suggestions));
+        assertEquals(0, run.applySuggestions(suggestions));
+        assertEquals(List.of("C", "AC", "A", "", "建议"), run.answers());
+    }
+
     @Test void explicitChoiceAndManualTextSurviveApplyAndReopen() {
         var input = StudyQuiz.sample();
         var run = StudyQuizRun.read(input, List.of());

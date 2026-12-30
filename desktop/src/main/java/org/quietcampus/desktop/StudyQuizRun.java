@@ -75,6 +75,28 @@ final class StudyQuizRun {
         return changed;
     }
 
+    /** Validate all suggestions first, including answers that would be skipped. */
+    int applySuggestions(List<String> values) {
+        var next = List.copyOf(values);
+        if (next.size() != items.size()) throw new IllegalArgumentException("回复数量与当前题目不符。");
+        for (int i = 0; i < next.size(); i++) {
+            var question = items.get(i).question();
+            String value = next.get(i);
+            QuizReview.validate(question, value);
+            if (question.kind() == StudyQuiz.Kind.FILL && (value.indexOf('\n') >= 0 || value.indexOf('\t') >= 0)) {
+                throw new IllegalArgumentException("填空答案须为单行。");
+            }
+        }
+        int applied = 0;
+        for (int i = 0; i < next.size(); i++) {
+            if (answers.get(i).isBlank() && !next.get(i).isBlank()) {
+                answers.set(i, next.get(i));
+                applied++;
+            }
+        }
+        return applied;
+    }
+
     /** Only a byte-for-byte identical input can recover previous choices without reconfirmation. */
     List<String> saveFor(String text) {
         if (filled() == 0) return List.of();

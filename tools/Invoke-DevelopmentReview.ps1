@@ -1,7 +1,7 @@
 #requires -Version 7.0
 # Intentionally no free-form prompt, input path, external URL or executable model responses.
 [CmdletBinding()]
-param([ValidateSet('Status','SelfTest','Rules','Recovery','Interface','Quiz','Paper','Teaching','Signals')][string] $Topic = 'Status')
+param([ValidateSet('Status','SelfTest','Rules','Recovery','Interface','Quiz','Paper','Teaching','Signals','FormReplay','FormDigest')][string] $Topic = 'Status')
 $ErrorActionPreference = 'Stop'
 $VerbosePreference = 'SilentlyContinue'
 $DebugPreference = 'SilentlyContinue'
@@ -25,6 +25,47 @@ if ($Topic -eq 'SelfTest') {
     'BUDGET_SELF_TEST_OK'
     return
 }
+# Fixed anonymous test paper. No browser or model-generated text can become a prompt.
+$sampleSheet = @'
+requestId: 7e51226b-1134-435b-ab27-7f66b42b813d
+
+# 小测
+
+## [Q1] 单选
+
+    哪个图形有四条边？
+
+    A. 圆
+    B. 方
+
+## [Q2] 多选
+
+    哪些是偶数？
+
+    A. 4
+    B. 7
+    C. 8
+
+## [Q3] 判断
+
+    圆有四条边。
+
+    A. 正确
+    B. 错误
+
+## [Q4] 填空
+
+    2 + 3 = ____
+
+## [Q5] 简答
+
+    解释你的思路。
+'@
+$sampleSheet = ($sampleSheet -replace '\r\n',"`n") + "`n"
+if ($Topic -eq 'FormDigest') {
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($sampleSheet))).ToLowerInvariant()
+    return
+}
 if (![IO.File]::Exists($file)) {
     if ($Topic -eq 'Status') { 'NOT_CONFIGURED'; return }
     throw 'Developer key missing.'
@@ -37,11 +78,11 @@ function Save-ReviewLedger($Record) {
 }
 $guard = [IO.File]::Open((Join-Path $root 'reviews.lock'),'OpenOrCreate','ReadWrite','None')
 try {
-    $state = if ([IO.File]::Exists($ledger)) {
-        [IO.File]::ReadAllText($ledger) | ConvertFrom-Json -AsHashtable
-    } else { @{ version=1; count=0; microYuan=0L; uncertain=0 } }
-    if ($state.version -ne 1 -or $null -eq $state.microYuan -or $null -eq $state.count -or
-        $null -eq $state.uncertain -or $state.microYuan -lt 0 -or $state.count -lt $state.uncertain -or
+    if (![IO.File]::Exists($ledger)) { throw 'Missing existing budget. Restore the ledger before use.' }
+    $state = [IO.File]::ReadAllText($ledger) | ConvertFrom-Json -AsHashtable
+    if ($state.Keys.Count -ne 4 -or $state.version -ne 1 -or $state.microYuan -isnot [long] -or
+        $state['count'] -isnot [long] -or $state.uncertain -isnot [long] -or
+        $state.microYuan -lt 0 -or $state.microYuan -gt $limit -or $state['count'] -lt $state.uncertain -or
         $state.uncertain -lt 0) { throw 'Invalid local budget data.' }
     if ($Topic -eq 'Status') {
         [pscustomobject]@{Requests=$state.count; UpperBoundCNY=$state.microYuan/1e6;
@@ -50,6 +91,7 @@ try {
     }
     if (!(Test-ReviewCapacity $state.microYuan)) { throw 'Approval required before next budget block.' }
     $problem = switch ($Topic) {
+        'FormReplay' { $sampleSheet }
         'Rules' { '虚构高校消息按本地规则分类，紧急弹窗或普通简报。给出6个最容易误判的简短中文例句和预期行为，覆盖否定、转述、截止更正、私聊、签到回执。' }
         'Recovery' { '一个离线校园收件箱按页入库，然后提取多来源任务，再做提醒和稍后处理。给5个有实际价值的断电或重放测试和应验证的不变量。' }
         'Interface' { '设计大学课程任务采集插件的验收。只有只读权限，身份、课程和页面结构均可能变化。写5个离线可复现的反例及期望处理。' }
@@ -58,12 +100,18 @@ try {
         'Teaching' { '虚构学校的教学网站仅能读取已授权课程的任务列表。页面有多个学期、动态滚动、登录遮罩、相同标题、作业和课堂提示。给五个最可能漏任务或错判完成状态的合成场景和期望结果。不要建议点击。' }
         'Signals' { '虚构的本地消息助手用短期只读订阅唤醒单会话的分页同步。到达单次样本上限会停止，关闭时只清理自己创建的订阅。给五个合成的竞态、分页和状态误报反例及可测试的不变量。' }
     }
-    $payload = @{ model='deepseek-flash'; max_tokens=$maxOutput; stream=$false
+    $instruction = '你是软件测试顾问。只使用虚构例子。仅输出纯文本测试建议，总计不超过450字，不写指令或代码。'
+    if ($Topic -eq 'FormReplay') {
+        $instruction = '这是虚构网页表单的离线开发测试。只返回一行紧凑 JSON，不要代码块。只含 version 数字1、requestId 原样字符串、answers 数组。每题恰好一次，question 为 Q1 至 Q5。每项仅两个字段，question 和以下之一。选择和判断用 choices 数组，元素为大写选项字母，单选和判断恰好一个，多选按原顺序。填空和简答用 text 字符串，填空只给数字，简答给一句中文总结。无法确定用 review 布尔值 true。禁止返回页面操作。'
+    }
+    $request = @{ model='deepseek-flash'; max_tokens=$maxOutput; stream=$false
         thinking=@{type='disabled'}; messages=@(
-            @{role='system';content='你是软件测试顾问。只使用虚构例子。仅输出纯文本测试建议，总计不超过450字，不写指令或代码。'}
+            @{role='system';content=$instruction}
             @{role='user';content=$problem}
         )
-    } | ConvertTo-Json -Depth 6 -Compress
+    }
+    if ($Topic -eq 'FormReplay') { $request.response_format = @{type='json_object'} }
+    $payload = $request | ConvertTo-Json -Depth 6 -Compress
     $bytes = [Text.Encoding]::UTF8.GetBytes($payload)
     if ($bytes.Length -gt 4096) { throw 'Prompt too long.' }
     Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
@@ -95,7 +143,15 @@ try {
         [pscustomobject]@{Topic=$Topic; Input=$result.usage.prompt_tokens; Output=$result.usage.completion_tokens;
             UpperMicroYuan=$state.microYuan; LimitMicroYuan=$limit}
         $note = [string]$result.choices[0].message.content
-        ($note -replace '[\p{Cf}\x00-\x09\x0b-\x1f\x7f-\x9f]', '').Trim()
+        if ($Topic -eq 'FormReplay') {
+            # No parsing, execution, repair or field rewriting here. The Java decoder validates the original object.
+            if ($note.Length -gt 8192 -or $note -match '[\p{Cf}\x00-\x1f\x7f-\x9f]') {
+                throw 'Single-line response required.'
+            }
+            $note
+        } else {
+            ($note -replace '[\p{Cf}\x00-\x09\x0b-\x1f\x7f-\x9f]', '').Trim()
+        }
     } catch {
         $status = if ($null -ne $response) { [int]$response.StatusCode } else { 0 }
         throw "Review not confirmed (HTTP $status). Check budget status before retry."

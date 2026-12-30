@@ -49,7 +49,7 @@ final class StudyWindow {
     private enum Page { PAPER, QUIZ, PLAN }
     private final Button paperTab = button("作业排版", "编辑和预览作业，Ctrl + 1", "nav", () -> select(Page.PAPER));
     private final Button quizTab = button("小测助手", "解析题目与核对候选，Ctrl + 2", "nav", () -> select(Page.QUIZ));
-    private final Button planTab = button("作业提纲", "根据要求整理提纲与核对清单，Ctrl + 3", "nav", () -> select(Page.PLAN));
+    private final Button planTab = button("作业助手", "整理提纲、起草与核对要求，Ctrl + 3", "nav", () -> select(Page.PLAN));
     private final Button save = button("保存草稿", "加密保存到离线工作区，Ctrl + S", "change-status", () -> save(false));
     private final Label status = label("", "small");
     private final Label note = paragraph("", "muted");
@@ -99,8 +99,8 @@ final class StudyWindow {
         quizTab.setId("study-quiz-tab");
         planTab.setId("study-plan-tab");
         save.setId("study-save");
-        var privacy = label("仅保存在本机", "small");
-        privacy.visibleProperty().bind(window.widthProperty().greaterThan(485));
+        var privacy = label(assistant().isPresent() ? "草稿在本机 · 联网需确认" : "仅保存在本机", "small");
+        privacy.visibleProperty().bind(window.widthProperty().greaterThan(610));
         privacy.managedProperty().bind(privacy.visibleProperty());
         scope.visibleProperty().bind(window.widthProperty().greaterThan(500));
         scope.managedProperty().bind(scope.visibleProperty());
@@ -209,6 +209,14 @@ final class StudyWindow {
         select(Page.PAPER);
         paper.content().show(false);
         note("已将当前答案追加到正文。未填写的题目标为待补充，请在预览后核对。", false);
+    }
+
+    void appendDraft(String text, boolean pending) {
+        if (!paper.append(text)) return;
+        select(Page.PAPER);
+        paper.content().show(false);
+        note(pending ? "已追加草稿。请逐项补全标为【待补】的内容。"
+                : "已追加草稿，原文保留。请核对推导和结论。", pending);
     }
 
     private void transfer(StudyAssignment.Plan plan, boolean replace) {
@@ -325,8 +333,9 @@ final class StudyWindow {
                 Throwable cause = problem;
                 while ((cause instanceof CompletionException || cause instanceof ExecutionException)
                         && cause.getCause() != null) cause = cause.getCause();
-                String feedback = cause instanceof PaperFormula.LayoutError ? cause.getMessage()
-                        : cause instanceof ConcurrentModificationException ? "另一个窗口保存了新版本，请保留自己的修改并重新打开。"
+                String feedback = cause instanceof PaperFormula.LayoutError || cause instanceof StudyAssistant.Failure
+                        ? cause.getMessage()
+                        : cause instanceof ConcurrentModificationException ? "内容已发生变化。请保留当前修改，重新读取后再核对。"
                         : failure;
                 Platform.runLater(() -> {
                     if (finish(false)) note(feedback, true);
@@ -351,4 +360,7 @@ final class StudyWindow {
         }
         return true;
     }
+
+    Optional<StudyAssistant> assistant() { return study.assistant(); }
+    Stage stage() { return window; }
 }

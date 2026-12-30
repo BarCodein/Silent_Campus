@@ -75,4 +75,7 @@ public interface WorkspaceStudy {
 
     /** Explicit sample selection only. The host, never the text editor, determines the authorized target. */
     default Optional<PracticeQuiz> sampleQuiz() { return Optional.empty(); }
+
+    /** No model is contacted until a specific prepared request is approved in the study window. */
+    default Optional<StudyAssistant> assistant() { return Optional.empty(); }
 }

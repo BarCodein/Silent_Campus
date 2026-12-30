@@ -38,6 +38,7 @@ final class StudyQuizPane {
     private final Button next = button("下一题", "查看下一题", "theme", () -> display(index + 1));
     private final Button adopt = button("采用建议", "采用本题建议，不覆盖现有答案", "theme", this::adopt);
     private final Button apply = button("填入空题", "仅给未填写且可核算的题目填入建议", "theme", this::apply);
+    private final Button model = button("DeepSeek 试答", "预览小测题面，确认后联网试答", "theme", this::model);
     private final Button add = button("追加到作业", "在文稿末尾追加当前答题记录，保留已有文稿", "change-status", this::append);
     private final Button undo = button("还原题目", "还原解析时的原题，保留答题草稿", "text-button", this::restore);
     private final Button verify = button("核对题号", "通过离线插件重新读取样卷，比对批次、题号和选项顺序", "theme", this::verify);
@@ -69,11 +70,14 @@ final class StudyQuizPane {
         actions.setAlignment(Pos.CENTER_LEFT);
         var parse = button("解析题目", "解析本地小测，Ctrl + 回车", "change-status", this::parse);
         parse.setId("quiz-parse");
+        model.setId("quiz-model");
+        model.setVisible(owner.assistant().isPresent());
+        model.setManaged(model.isVisible());
         undo.setId("quiz-restore");
         undo.managedProperty().bind(undo.visibleProperty());
         var editor = new VBox(10, actions, source,
                 paragraph("支持 [单选]、[多选]、[判断]、[填空]、[简答]。每题单独起行，选择题使用 A. 和 B. 标注选项。", "small"),
-                new FlowPane(8, 6, parse, undo));
+                new FlowPane(8, 6, parse, model, undo));
         editor.setMinHeight(0);
         previous.setId("quiz-prev");
         next.setId("quiz-next");
@@ -189,6 +193,7 @@ final class StudyQuizPane {
         previous.setDisable(!ready || index == 0);
         next.setDisable(!ready || index == run.items().size() - 1);
         add.setDisable(!ready || run.filled() == 0);
+        model.setDisable(!ready || run.filled() == run.items().size());
         adopt.setDisable(!ready || !run.canApply(index));
         apply.setDisable(!ready || java.util.stream.IntStream.range(0, run.items().size()).noneMatch(run::canApply));
         if (ready) {
@@ -311,6 +316,49 @@ final class StudyQuizPane {
         display(index);
         if (changed > 0) owner.changed();
         owner.note("已填写 " + changed + " 个空题，原答案已保留。请核对后再整理到文稿。", false);
+    }
+
+    private void model() {
+        if (!current() || owner.assistant().isEmpty()) return;
+        var original = run;
+        var questions = original.items().stream().map(StudyQuizRun.Item::question).toList();
+        var existing = original.answers();
+        var service = owner.assistant().orElseThrow();
+        owner.work(() -> {
+            if (original.fingerprint().isEmpty()) return service.quiz(questions);
+            var plugin = sample.orElseThrow();
+            var reviewed = plugin.read().toCompletableFuture().get(10, java.util.concurrent.TimeUnit.SECONDS);
+            original.verify(reviewed);
+            return service.quiz(reviewed, plugin);
+        }, request ->
+                StudyModelDialog.open(owner.stage(), "小测试答", request, values -> {
+                    if (values.size() != questions.size()) throw new IllegalArgumentException("Invalid reply");
+                    var preview = new StringBuilder();
+                    for (int i = 0; i < values.size(); i++) {
+                        String value = values.get(i);
+                        preview.append("第 ").append(i + 1).append(" 题");
+                        if (!existing.get(i).isBlank()) preview.append("（保留你的答案）");
+                        preview.append("\n").append(value.isBlank() ? "请人工复核" : value);
+                        var options = questions.get(i).options();
+                        if (!options.isEmpty()) {
+                            for (char key : value.toCharArray()) {
+                                preview.append("\n    ").append(key).append(". ").append(options.get(key - 'A'));
+                            }
+                        }
+                        preview.append("\n\n");
+                    }
+                    return preview.toString().stripTrailing();
+                }, "仅填入空题", values -> {
+                    if (run != original || !current() || !run.answers().equals(existing)) {
+                        owner.note("题目或作答已变化，未应用旧回复。", true);
+                        return;
+                    }
+                    int changed = run.applySuggestions(values);
+                    if (changed > 0) owner.changed();
+                    display(index);
+                    split.show(true);
+                    owner.note("已填入 " + changed + " 个空题，已有答案未改动。请核对后再整理到文稿。", false);
+                }), "无法复核题目或选项，请检查题面。");
     }
 
     private void append() {

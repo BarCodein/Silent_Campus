@@ -12,6 +12,7 @@ import org.quietcampus.desktop.WorkspaceSettings;
 import org.quietcampus.desktop.WorkspaceHealth;
 import org.quietcampus.desktop.WorkspaceSnapshot;
 import org.quietcampus.desktop.WorkspaceStudy;
+import org.quietcampus.desktop.StudyAssistant;
 import org.quietcampus.desktop.WorkspaceWindow;
 import org.quietcampus.desktop.SourceActivity;
 import org.quietcampus.desktop.SourcePreferences;
@@ -55,6 +56,7 @@ final class PersonalHost implements WorkspaceHost {
     private final Clock clock;
     private final PersonalTimeline timeline;
     private final PersonalSync sync;
+    private final StudyAssistant assistant;
     private final PersonalFocus focus;
     private final PersonalReminders reminders;
     private final PracticeExtensions extensions;
@@ -72,6 +74,12 @@ final class PersonalHost implements WorkspaceHost {
 
     PersonalHost(PrivateWorkspace db, Path localState, Map<SourceKey, DwsBinding> bindings, Clock clock,
                  PersonalSync sync, PersonalFocus.Monitor monitor) {
+        this(db, localState, bindings, clock, sync, monitor, sync.practice() ? new DeepSeekStudy() : null);
+    }
+
+    PersonalHost(PrivateWorkspace db, Path localState, Map<SourceKey, DwsBinding> bindings, Clock clock,
+                 PersonalSync sync, PersonalFocus.Monitor monitor, StudyAssistant assistant) {
+        this.assistant = assistant;
         this.db = db;
         this.clock = clock;
         this.sync = sync;
@@ -261,6 +269,8 @@ final class PersonalHost implements WorkspaceHost {
         if (!sync.practice()) return Optional.empty();
         var notebooks = new StudyDraftStore(db);
         return Optional.of(new WorkspaceStudy() {
+            @Override public Optional<StudyAssistant> assistant() { return Optional.ofNullable(assistant); }
+
             @Override public Optional<PracticeQuiz> sampleQuiz() {
                 return Optional.of(() -> submit(() -> {
                     try (var catalog = new PluginCatalog(java.util.List.of(new PracticeQuizPlugin()))) {

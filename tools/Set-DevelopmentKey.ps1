@@ -44,7 +44,7 @@ if ($SelfTest) {
     return
 }
 $window = [Windows.Window]::new()
-$window.Title = 'QuietCampus · 开发辅助'
+$window.Title = 'QuietCampus · DeepSeek 配置'
 $window.Width = 470
 $window.SizeToContent = 'Height'
 $window.ResizeMode = 'NoResize'
@@ -60,7 +60,7 @@ $label.FontWeight = 'SemiBold'
 $info = [Windows.Controls.TextBlock]::new()
 $info.Margin = '0,12,0,14'
 $info.TextWrapping = 'Wrap'
-$info.Text = '密钥仅供本机开发辅助，由当前 Windows 用户加密保存。此窗口不会联网，也不会开启校园消息分析。'
+$info.Text = '密钥由 Windows 当前用户加密保存。开发辅助和作业、小测助手共用本机 10 元预算。此窗口不会联网。工作台须逐次确认，个人工作区不使用模型。'
 [void]$panel.Children.Add($info)
 $box = [Windows.Controls.PasswordBox]::new()
 $box.Padding = 8
@@ -69,7 +69,7 @@ $box.ToolTip = '请在此输入 API Key'
 [void]$panel.Children.Add($box)
 $statusLine = [Windows.Controls.TextBlock]::new()
 $statusLine.Margin = '0,8,0,14'
-$statusLine.Text = if (Test-Path -LiteralPath $file) { '已有配置。保存将替换原来的开发密钥。' } else { '请仅在上方输入密钥，按 Esc 可取消。' }
+$statusLine.Text = if (Test-Path -LiteralPath $file) { '已有配置。保存将替换密钥，累计用量保留。' } else { '请仅在上方输入密钥，按 Esc 可取消。' }
 [void]$panel.Children.Add($statusLine)
 $row = [Windows.Controls.StackPanel]::new()
 $row.Orientation = 'Horizontal'
@@ -91,13 +91,23 @@ $save.Add_Click({
     try {
         $data = Protect-DevelopmentKey $secret
         [void][IO.Directory]::CreateDirectory($directory)
-        $tmp = Join-Path $directory ([Guid]::NewGuid().ToString('N') + '.pending')
-        [IO.File]::WriteAllBytes($tmp,$data)
-        [IO.File]::Move($tmp,$file,$true)
+        $guard = [IO.File]::Open((Join-Path $directory 'reviews.lock'),'OpenOrCreate','ReadWrite','None')
+        try {
+            $ledger = Join-Path $directory 'reviews-v1.json'
+            if (![IO.File]::Exists($ledger)) {
+                if ([IO.File]::Exists($file)) { throw 'Existing budget unavailable.' }
+                $initial = Join-Path $directory ([Guid]::NewGuid().ToString('N') + '.pending')
+                [IO.File]::WriteAllText($initial,'{"version":1,"count":0,"microYuan":0,"uncertain":0}')
+                [IO.File]::Move($initial,$ledger,$false)
+            }
+            $tmp = Join-Path $directory ([Guid]::NewGuid().ToString('N') + '.pending')
+            [IO.File]::WriteAllBytes($tmp,$data)
+            [IO.File]::Move($tmp,$file,$true)
+        } finally { $guard.Dispose() }
         $box.Clear()
         $window.DialogResult = $true
     } catch {
-        $statusLine.Text = '未保存。请检查密钥长度、空格或本机写入权限。'
+        $statusLine.Text = '未保存。请检查密钥格式、账本或是否有其他请求正在使用。'
     } finally { $secret.Dispose() }
 })
 $window.Add_ContentRendered({ $window.Activate() | Out-Null; $box.Focus() | Out-Null })

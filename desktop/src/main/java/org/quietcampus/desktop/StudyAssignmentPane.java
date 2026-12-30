@@ -7,9 +7,11 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import org.quietcampus.core.StudyAssignment;
+import org.quietcampus.core.AssignmentExchange;
 import org.quietcampus.core.StudyAssignment.Plan;
 import org.quietcampus.desktop.WorkspaceStudy.Draft;
 
@@ -32,6 +34,7 @@ final class StudyAssignmentPane {
     private final Set<String> checked = new LinkedHashSet<>();
     private final Button replace;
     private final Button append;
+    private final Button model = button("DeepSeek 起草", "预览要求，确认后联网起草", "theme", this::model);
     private Plan plan;
     private String original;
 
@@ -50,11 +53,17 @@ final class StudyAssignmentPane {
         VBox.setVgrow(source, Priority.ALWAYS);
         var sample = button("载入示例", "载入单摆实验要求，保留文稿和小测", "text-button", this::example);
         sample.setId("requirements-example");
-        var top = new HBox(6, label("作业要求", "section-title"), spacer(), sample);
+        var exercise = button("计算示例", "载入小车运动计算题，保留文稿和小测", "text-button",
+                () -> example(AssignmentExchange.sample()));
+        exercise.setId("requirements-calculation");
+        var top = new HBox(6, label("作业要求", "section-title"), spacer(), exercise, sample);
         top.setAlignment(Pos.CENTER_LEFT);
         var generate = button("生成提纲", "提取要求并建议提纲，Ctrl + 回车", "change-status", this::prepare);
         generate.setId("requirements-generate");
-        var tools = new HBox(8, generate, spacer(), length);
+        model.setId("requirements-model");
+        model.setVisible(owner.assistant().isPresent());
+        model.setManaged(model.isVisible());
+        var tools = new FlowPane(8, 6, generate, model, length);
         tools.setAlignment(Pos.CENTER_LEFT);
         var editor = new VBox(12, top, source,
                 paragraph("在本机整理实验报告、习题和文章。请自行补充实测数据、计算步骤与引用。", "small"), tools);
@@ -105,13 +114,38 @@ final class StudyAssignmentPane {
     }
 
     private void example() {
+        example(StudyAssignment.sample());
+    }
+
+    private void example(String sample) {
         Runnable insert = () -> {
-            source.setText(StudyAssignment.sample());
+            source.setText(sample);
             source.positionCaret(0);
             prepare();
         };
-        if (text().isBlank() || text().equals(StudyAssignment.sample())) insert.run();
+        if (text().isBlank() || text().equals(sample)) insert.run();
         else owner.ask("替换作业要求和核对记录？文稿不会改动。", "载入示例", insert);
+    }
+
+    private void model() {
+        String input = text();
+        if (input.isBlank() || owner.assistant().isEmpty()) return;
+        var service = owner.assistant().orElseThrow();
+        owner.work(() -> service.assignment(input), request ->
+                StudyModelDialog.open(owner.stage(), "作业起草", request, StudyAssignmentPane::draft,
+                        "追加到文稿", result -> {
+                            if (!input.equals(text())) {
+                                owner.note("作业要求已变化，未追加旧回复。", true);
+                                return;
+                            }
+                            owner.appendDraft(draft(result), result.needsReview());
+                        }), "无法准备这份作业，请检查要求和长度。");
+    }
+
+    private static String draft(AssignmentExchange.Result result) {
+        String document = "## " + result.title() + "\n\n" + result.body();
+        if (result.warnings().isEmpty()) return document;
+        return document + "\n\n## 需要核对\n\n" + String.join("\n", result.warnings());
     }
 
     void prepare() {
@@ -133,6 +167,7 @@ final class StudyAssignmentPane {
     private boolean current() { return plan != null && text().equals(original); }
 
     private void update() {
+        model.setDisable(text().isBlank());
         length.setText(source.getLength() + " / 4000 字符");
         card.getChildren().clear();
         sheet.setVvalue(0);

@@ -13,6 +13,7 @@ import javafx.scene.image.PixelFormat;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
+import com.google.gson.JsonParser;
 import org.quietcampus.desktop.SampleSelection;
 import org.quietcampus.desktop.WorkspaceWindow;
 import org.quietcampus.storage.PrivateWorkspace;
@@ -22,24 +23,29 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/** Launch the normal practice host on a fresh synthetic store. The only stub is the folder picker. */
+/** Real practice host with a synthetic provider response, isolated budget and local folder picker. */
 public final class StudyWindowCheck {
     private static final SecretKeySpec KEY = new SecretKeySpec(new byte[32], "AES");
     private final Path directory;
     private final Path outputs;
     private final Clock clock = Clock.systemDefaultZone();
+    private final AtomicInteger sends = new AtomicInteger();
     private int checks;
 
     private StudyWindowCheck(Path directory) throws Exception {
         this.directory = directory;
         this.outputs = Files.createDirectory(directory.resolve("pages"));
+        Files.writeString(directory.resolve("reviews-v1.json"),
+                "{\"version\":1,\"count\":0,\"microYuan\":0,\"uncertain\":0}");
     }
 
     public static void main(String[] args) throws Exception {
@@ -55,8 +61,18 @@ public final class StudyWindowCheck {
     private WorkspaceWindow.Handle start() {
         var db = new PrivateWorkspace(directory.resolve("practice.qc"), KEY);
         var sync = WorkspaceApplication.practice(db, clock, clock.instant().minusSeconds(90));
+        var service = new DeepSeekStudy(directory, (p, request) -> () -> {
+            if (Platform.isFxApplicationThread()) throw new AssertionError("Model call on FX thread");
+            sends.incrementAndGet();
+            var json = JsonParser.parseString(new String(request, StandardCharsets.UTF_8)).getAsJsonObject();
+            var md = json.getAsJsonArray("messages").get(1).getAsJsonObject().get("content").getAsString();
+            String id = md.lines().findFirst().orElseThrow().substring("requestId: ".length());
+            String response = md.contains("# 小测") ? StudyModelSamples.quiz(id)
+                    : StudyModelSamples.assignment(id);
+            return StudyModelSamples.envelope(response).getBytes(StandardCharsets.UTF_8);
+        });
         var host = new PersonalHost(db, directory.resolve("local.db"), WorkspaceApplication.samples(),
-                clock, sync, receive -> { throw new AssertionError("Unexpected foreground capture"); });
+                clock, sync, receive -> { throw new AssertionError("Unexpected foreground capture"); }, service);
         var handle = host.connect(SampleSelection.study(host, clock, outputs));
         handle.markOffline();
         return handle;
@@ -113,12 +129,26 @@ public final class StudyWindowCheck {
             expect("quiz-count", "第 1 / 5");
             expect("quiz-suggestion", "建议答案  B");
             click("quiz-choice-C");
-            click("quiz-apply-empty");
+            click("quiz-model");
+            until("preview only", () -> field("study-model-preview").contains("## [Q1]")
+                    && node("study-model-run").isDisabled() && sends.get() == 0);
+            screenshot("quiz-consent", "study-model-dialog");
+            click("study-model-cancel");
+            until("cancel preserved", () -> !visible("study-model-dialog") && sends.get() == 0
+                    && ((RadioButton) node("quiz-choice-C")).isSelected());
+            click("quiz-model");
+            click("study-model-consent");
+            click("study-model-run");
+            until("only draft", () -> field("study-model-result").contains("6.5") && sends.get() == 1
+                    && ((Label) node("quiz-progress")).getText().contains("已填 1 题"));
+            screenshot("quiz-proposal", "study-model-dialog");
+            click("study-model-accept");
             expect("quiz-progress", "已填 4 题");
             until("preserved user choice", () -> ((RadioButton) node("quiz-choice-C")).isSelected());
             screenshot("quiz");
             edit("study-questions", "[填空] 1 + 1 = ____");
             until("changed question", () -> node("quiz-append").isDisabled());
+            until("no stale model", () -> node("quiz-model").isDisabled());
             click("study-save");
             expect("study-note", "先重新解析");
             click("quiz-restore");
@@ -218,6 +248,22 @@ public final class StudyWindowCheck {
             until("import does not discard", () -> visible("study-confirm"));
             click("study-paper-tab");
             until("independent body restored", () -> field("study-body").equals("独立任务草稿，未提交。"));
+            click("study-plan-tab");
+            click("requirements-calculation");
+            click("study-confirm");
+            until("calculation sample", () -> field("study-requirements").startsWith("小车做直线运动"));
+            click("requirements-model");
+            until("requirements only", () -> field("study-model-preview").contains("平均速度")
+                    && !field("study-model-preview").contains("独立任务草稿") && sends.get() == 1);
+            click("study-model-consent");
+            click("study-model-run");
+            until("proposal", () -> field("study-model-result").contains("8.00 m/s") && sends.get() == 2);
+            screenshot("assignment-proposal", "study-model-dialog");
+            click("study-model-accept");
+            until("append with consent", () -> field("study-body").startsWith("独立任务草稿")
+                    && field("study-body").contains("8.00 m/s"));
+            click("study-save");
+            expect("study-note", "已加密保存");
             closeStudy();
         } finally {
             second.close();
@@ -233,6 +279,11 @@ public final class StudyWindowCheck {
             }
             long separate = tasks.stream().filter(t -> notes.read(Optional.of(t.id())).draft().isPresent()).count();
             if (separate != 1) throw new AssertionError("Task notebook missing");
+            if (tasks.stream().noneMatch(t -> notes.read(Optional.of(t.id())).draft()
+                    .filter(d -> d.body().startsWith("独立任务草稿") && d.body().contains("8.00 m/s")).isPresent())) {
+                throw new AssertionError("Accepted assignment not restored");
+            }
+            if (sends.get() != 2 || StudyBudget.used(directory) != 800) throw new AssertionError("Unexpected usage");
         }
         System.out.println("STUDY_WINDOW_OK checks=" + checks + " paste=5 plugin=5 png=1 pdf=1 reopened=true taskDraft=true");
     }
@@ -309,8 +360,12 @@ public final class StudyWindowCheck {
     }
 
     private void screenshot(String name) throws Exception {
+        screenshot(name, null);
+    }
+
+    private void screenshot(String name, String rootId) throws Exception {
         var image = fx(() -> {
-            var scene = study().getScene();
+            var scene = rootId == null ? study().getScene() : node(rootId).getScene();
             var frame = scene.snapshot(null);
             int width = (int) frame.getWidth();
             int height = (int) frame.getHeight();
