@@ -6,7 +6,7 @@ import java.util.Objects;
 public record SourcePreferences(String displayName, boolean importantContact, boolean teacher) {
     public SourcePreferences {
         displayName = Objects.requireNonNull(displayName).strip();
-        if (displayName.chars().anyMatch(Character::isISOControl)) {
+        if (displayName.length() > 128 || displayName.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("Single line label required");
         }
     }

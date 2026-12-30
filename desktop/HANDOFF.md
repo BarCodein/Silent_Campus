@@ -1,5 +1,15 @@
 # 03 桌面前端交接
 
+## 首次配置（Q–S，单独新增）
+
+北京时间 11:02 最终离线验证通过 desktop 55 项、core 215 项。下方命令的四组 JavaFX 合成窗口在 125% 缩放下共通过 52 项（旧演示 21、正式窗口 24、独立启动 1、首次配置 6），零失败或跳过。独立临时目录复验旧入口 `Main --ui-smoke`，输出 `UI_SMOKE_OK items=3 filtered=2`。新增范围仅限首次配置窗口、合成窗口检查和交接。
+
+- 仅在用户选择个人工作区且本机尚未配置时，由 01 在启动器后台调用 [WorkspaceSetup.open(directory)](src/main/java/org/quietcampus/desktop/WorkspaceSetup.java)。返回 `CompletableFuture<Boolean>`，宿主可在后台等待，成功新建为 true，用户取消为 false。启动器被中断时可在提交前 `cancel(false)`。提交期间等待宿主结果，不把可能已写入的配置报告为取消。已有工作区直接加载，不用该入口追加来源。
+- `WorkspaceSetup.Directory.load()` 返回 `CompletionStage<List<WorkspaceSetup.Choice>>`。用户同意前不会调用。每个 `Choice(String id, String name, boolean direct)` 对应一个唯一的临时不透明标识、供人辨认的名称和私聊标记。相同名称由适配器提供可区分的展示名。界面只显示类型和名称，重复标识拒绝整次结果。请勿传入账号凭据。
+- `Directory.create(List<Choice> selected)` 返回 `CompletionStage<Void>`，只在最后确认后于后台调用，参数是不可修改的非空选择。01 负责重新核对当前组织和目录映射、只读能力、启用时间及回溯上限、仅新建且拒绝覆盖、加密持久化和取消后释放映射。界面不请求凭据，不调用 DWS，无法替代宿主的权限校验。
+- 操作步骤为选择个人工作区，核对当前组织，点“同意并读取目录”。默认不勾选来源。Ctrl + F 搜索名字或类型，向下进入列表，空格勾选。搜索不会清空已选，点“核对范围”查看全部选中来源。可返回修改，或勾选“我已核对上述范围，仅新建工作区”后确认。取消、空目录、异常、回执不明都不会自动提交，重试新建须再次明确勾选。
+- [WorkspaceSetupChecks](src/test/java/org/quietcampus/desktop/WorkspaceSetupChecks.java) 仅用合成回调。200% 缩放通过 6 项测试，覆盖 1,200 个长名称选项、窄屏、键盘筛选、清空及回退、同意门槛、空目录、重复标识、读取取消和迟到结果、保存中互斥及失败重试。截图在 `desktop/target-desktop/ui-checks/` 的 `setup-consent.png`、`setup-selection.png`、`setup-review.png`、`setup-narrow.png`。未读取真实组织、目录或个人数据。
+
 ## 2026-12-30 正式工作区与启动器
 
 桌面由 03 负责。全部验证使用合成样本。未登录、未读取个人数据、未运行真实前台采样，也未向系统托盘添加图标。正式入口与旧演示在不同的 JavaFX 启动流程中运行。
@@ -33,7 +43,7 @@
 & ./tools/dev.ps1 verify -Module desktop -Offline
 $previousArgs = $env:MAVEN_ARGS
 try {
-    $env:MAVEN_ARGS = '-Dtest=WorkspaceLaunchChecks,WorkspaceChecks,InboxViewChecks -DreuseForks=false -Dsurefire.failIfNoSpecifiedTests=false -Dglass.win.uiScale=1.25 -Dqc.checkImages=true'
+    $env:MAVEN_ARGS = '-Dtest=WorkspaceSetupChecks,WorkspaceLaunchChecks,WorkspaceChecks,InboxViewChecks -DreuseForks=false -Dsurefire.failIfNoSpecifiedTests=false -Dglass.win.uiScale=1.25 -Dqc.checkImages=true'
     & ./tools/dev.ps1 test -Module desktop -Offline
 } finally {
     $env:MAVEN_ARGS = $previousArgs
@@ -43,6 +53,10 @@ try {
 截图只取测试进程的合成 JavaFX 场景，保存在忽略目录 `desktop/target-desktop/ui-checks/`。可查看 `launcher.png`、`workspace.png`、`workspace-dark.png`、`workspace-compact.png`、`workspace-links.png`、`workspace-sources.png` 和 `workspace-focus.png`。不加入版本管理。窗口测试覆盖 4,002 条合成记录、窄屏长文、跨日搜索、同号不同来源、静默与重复投递、异步结果乱序、暂停失败重试、设置冲突、显式统计授权与撤销、启动器重试及托盘替身。系统 PowerShell 管道仅使用固定合成返回值验证，真实桌面采样、原生托盘和个人宿主端到端由 01 根据授权另行联测。
 
 新增合成截图同在上述目录。启动错误可见 `launcher-retry.png`，列表摘要和隐私弹窗为 `workspace-preview.png`、`workspace-notice.png`，统计授权为 `workspace-permission.png`。手工任务和来源可查看 `workspace-create.png`、`workspace-live.png`、`workspace-source-settings.png`、`workspace-group.png`。
+
+### 10:55 实测结果（A–P）
+
+首轮普通验证通过 desktop 39 项、core 99 项。完成手工任务和来源权限后，以上离线模块验证通过 desktop 55 项、core 215 项。125% 的三组窗口检查分别通过正式窗口 24 项、独立启动 1 项、旧演示 21 项，零失败或跳过。200% 缩放的正式窗口 24 项也通过。旧入口另用预构建的 app 依赖、最新 desktop/core 类，在 `desktop/target-desktop/` 下全新临时目录执行 `Main --ui-smoke`，输出 `UI_SMOKE_OK items=3 filtered=2`。未重新构建全工程，未打开任何已有演示库。已修正断连文案兼容、只读窗口隐藏的创建按钮和表单校验提示。暂无需用户参与的事项。
 
 ## 旧演示与夜间验收记录
 
