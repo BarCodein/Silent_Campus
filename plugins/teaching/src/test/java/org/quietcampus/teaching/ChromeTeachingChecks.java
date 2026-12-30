@@ -46,6 +46,7 @@ class ChromeTeachingChecks {
             """;
 
     @TempDir Path directory;
+    @TempDir Path workspace;
 
     private static void fixture(BrowserContext context, Map<String, String> pages, ArrayList<String> visited) {
         context.route("**/*", route -> {
@@ -431,6 +432,23 @@ class ChromeTeachingChecks {
         assertEquals(new TeachingReview.Comparison(0, 0, 12, 0), afterRestart.compareWith(first));
         assertEquals(first.page().items(), afterRestart.page().items());
         assertEquals(Instant.parse("2027-01-02T09:21:30Z"), first.tasks().getFirst().item().dueAt().orElseThrow());
+        var source = TeachingInputTest.MOOC.source();
+        var afternoon = Clock.fixed(Instant.parse("2027-01-02T08:00:00Z"), TeachingInput.BEIJING);
+        try (var flow = new TeachingFlow(workspace, afternoon)) {
+            flow.commit(source, flow.db.inbox().state(source), first.page());
+            var view = flow.project(source, true);
+            assertEquals(12, flow.db.health().items());
+            assertEquals(6, flow.db.health().tasks());
+            assertEquals(3, view.daily().today().size());
+            assertEquals(3, view.plan().urgent().size());
+            assertEquals(3, view.plan().deferred().size());
+            var saved = flow.tasks();
+            flow.reopen();
+            flow.commit(source, flow.db.inbox().state(source), afterRestart.page());
+            assertEquals(0, flow.project(source, true).changed());
+            assertEquals(saved, flow.tasks());
+            assertEquals(6, flow.db.health().evidence());
+        }
     }
 
     private TeachingReview readDailyCourse(Optional<String> cursor) throws Exception {
@@ -532,6 +550,16 @@ class ChromeTeachingChecks {
             assertEquals(1, reader.diagnostics().count(SCROLLS));
             assertEquals(1, reader.diagnostics().count(END_MARKERS));
             assertEquals(0, context.pages().getFirst().locator("#attempted").count());
+            var source = TeachingInputTest.RAIN.source();
+            try (var flow = new TeachingFlow(workspace, clock)) {
+                flow.commit(source, flow.db.inbox().state(source), review.page());
+                flow.reopen();
+                var projected = flow.project(source, true);
+                assertEquals(30, projected.selection().lessons().size());
+                assertEquals(0, projected.daily().counts().total());
+                assertTrue(projected.plan().urgent().isEmpty());
+                assertTrue(flow.tasks().isEmpty());
+            }
         }
     }
 
@@ -563,6 +591,18 @@ class ChromeTeachingChecks {
             assertTrue(visited.isEmpty());
             assertEquals("about:blank", page.url());
             assertEquals(0, page.locator("#attempted").count());
+            var source = binding(VisibleTaskImport.YUKETANG).source();
+            try (var flow = new TeachingFlow(workspace, CLOCK.withZone(TeachingInput.BEIJING))) {
+                flow.commit(source, flow.db.inbox().state(source), review.page());
+                var view = flow.project(source, true);
+                assertEquals(3, flow.db.health().items());
+                assertEquals(2, flow.db.health().tasks());
+                assertEquals(1, view.daily().confirmation().size());
+                assertEquals(1, view.daily().today().size());
+                assertEquals(2, view.plan().deferred().size());
+                flow.reopen();
+                assertEquals(0, flow.project(source, true).changed());
+            }
         }
     }
 

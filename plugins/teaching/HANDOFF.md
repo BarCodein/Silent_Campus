@@ -1,5 +1,55 @@
 # 教学插件交接
 
+## 2026-12-30 从列表到加密工作区、任务与简报
+
+本轮已用临时 `PrivateWorkspace` 和合成数据验证下述流程。依赖 `core`、`storage-sqlite` 仅在教学模块的测试范围内生效。线上入口、权限及实际推送仍由 01 接入。下方较早记录按当时范围保留。
+
+### 投影与提醒
+
+直接将整个教学收件箱交给通用规则，实测会把带“请立即签到”“请完成本次作业”的课堂日志当成行动，并把同名改期前后的两个记录键分别建成任务。请在后台先提交来源记录和游标，再按来源调用 `TeachingProjection.select`。必须传入该授权来源完整的已提交记录，每键取最新修订。只传最近一页可能漏掉旧截止。单来源示例中，`snapshots` 为投影后读到的全部任务快照。
+
+```java
+var rows = db.inbox().items(source);
+var selection = TeachingProjection.select(source, rows);
+for (var item : selection.ready()) {
+    processor.process(item, MessageContext.empty());
+}
+db.putProcessorState(processor.exportState());
+var eligible = snapshots.stream()
+        .filter(row -> row.task().evidence().stream().anyMatch(selection.readyKeys()::contains))
+        .toList();
+var plan = new ReminderPlanner(clock).plan(eligible, focus);
+```
+
+- `lessons()` 只展示课堂日志。新鲜的开课线索另从本次成功读取的 `TeachingReview.currentLesson()` 获取。不得由标题推导签到、入课或交卷。
+- `conflicts()` 每组保留同一来源、同一类型、完整标题相同的多个记录键。没有可靠任务号时，改期与真正的同名任务都可能如此。保留旧任务及全部证据，暂停整组自动投影和提醒，在界面单列核对。它们不会自行成为简报中的待确认项。不要绕过筛选直接对全库调用 `ReminderPlanner.plan`，已排队的旧截止也需在投递前复核。标题同时变化时无法可靠关联。只有在首次投影前已有独立核实的课程和任务双重映射时，才可将其传入 `MessageContext`。已投影记录不能靠更换映射重绑。
+- 完整截止按北京时间精确到秒。只有日期的手工导入待办进入 `NEEDS_CONFIRMATION`，等用户选择后调用 `processor.resolve` 并保存处理器状态。未知日期保留空截止。单纯到点列入逾期。来源明确显示“已截止”时，本人进度仍为未知，现有单证据待办在核心中转为 `CANCELLED`，界面可注明“活动已截止，交卷情况未知”。
+- 提交作业与互评分开。首次出现即明确已交的记录不建待办，同键更高修订明确已交则完成已有任务。列表缺项不删除。游标只保存上次列表的修订，暂时缺席后再出现可能产生新修订，提醒应结合完整证据键、截止及既有回执去重。已完成项后来再显示未交，需用户核实后显式重新打开。
+- `DailyBriefing` 传入完整授权范围的记录及当前 `InboxMarks`。未参与投影的记录将重要性设为 `false`。任务使用筛选后的快照。归档影响简报，独立任务提醒仍须单独判断。专注时只放行 `plan.urgent()`，`deferred()` 中的任务仍可在简报分组查看。消息和任务可能指向同一件事，宿主需防止重复投递。
+- 测试宿主 [TeachingFlow](src/test/java/org/quietcampus/teaching/TeachingFlow.java) 仅演示单个来源和一页任务。生产端需完整翻页，另处理其他来源、跨来源证据和无证据的手工任务，保留用户核对结果。每个工作区共用一个处理器，从配套的 `db.processorState()` 恢复。收件箱、任务、处理器状态分别提交。重启先重放已提交记录，再决定能否提醒。
+
+### 离线验收
+
+[TeachingWorkflowTest](src/test/java/org/quietcampus/teaching/TeachingWorkflowTest.java) 通过正式 `SyncService` 配合合成读取器、显式可见表格导入、真实加密 SQLite 和固定业务时钟，验证重启重放、修订冲突、人工决议、同名隔离、改期及专注。登录失效、错班、缺少列表、坏日期和状态冲突保留旧游标及成功时刻。中断不推进。分别在收件箱提交后、任务写入但处理器状态未保存时重开并重放，无重复任务和证据。
+
+三条命令共用 `target-plugins-teaching`，逐条执行。日常三项属于完整浏览器套件。常规验证不会启动浏览器。
+
+```powershell
+& ./plugins/teaching/src/test/verify-browser.ps1 -Daily
+& ./plugins/teaching/src/test/verify-browser.ps1
+& ./tools/dev.ps1 verify -Module plugins/teaching -Offline
+```
+
+本轮常规验证从教学 28 项增至 40 项，含 12 项工作区联测。上游 core 275 项、storage-sqlite 111 项全部通过。浏览器得到 `TEACHING_DAILY_OK tests=3` 和 `TEACHING_BROWSER_OK tests=19`。以上均零失败、错误和跳过。三项日常场景已接到加密库和简报。
+
+| 合成场景 | 实测 |
+| --- | --- |
+| MOOC 列表 12 条 | 6 项待办，专注时 3 项临期放行、3 项暂缓，重开再读无重复 |
+| 雨课堂两屏日志 30 条 | 1 条当前开课线索，重开后 30 条日志、0 项待办 |
+| 雨课堂本人选取表格 3 行 | 2 项待办，今日与待确认各 1 项，专注时均暂缓，重开重放无修改 |
+
+浏览器使用隔离的临时配置和合成页面，工作区另用独立临时目录。未使用真实账号、课程或个人配置，未执行应用窗口、实际推送、硬件断电或真实站点兼容性验收。
+
 ## 2026-12-30 作业、小测与开课提醒的只读核对
 
 适用于本轮及后续接线。下方旧记录保留当时的测试基线。只改 `plugins/teaching/`，保留两个正式插件的构造器、来源标识、`TeachingReader` 和 `t1` 游标。没有注册或启动真实插件，没有修改应用、构建依赖及 P0。

@@ -20,5 +20,17 @@
             <artifactId>playwright</artifactId>
             <version>1.55.0</version>
         </dependency>
+        <dependency>
+            <groupId>org.quietcampus</groupId>
+            <artifactId>core</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.quietcampus</groupId>
+            <artifactId>storage-sqlite</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>
