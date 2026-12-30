@@ -46,7 +46,11 @@ final class StudyPaper {
     }
 
     static StudyPaper compose(Draft draft) {
-        return new Builder(draft.handwriting()).compose(draft);
+        return compose(draft, List.of("STKaiti", "KaiTi"));
+    }
+
+    static StudyPaper compose(Draft draft, List<String> hanFamilies) {
+        return new Builder(draft.handwriting(), hanFamilies).compose(draft);
     }
 
     int count() { return pages.size(); }
@@ -142,17 +146,21 @@ final class StudyPaper {
         private static final String CLOSING = "。，、？！：；）》】」』”’….,!?:;)]%";
         private static final String OPENING = "（《【「『“‘([";
         private final Fonts fonts;
+        private final Fonts prose;
         private final Map<String, Token> cache = new HashMap<>();
         private final List<List<Line>> pages = new ArrayList<>();
         private List<Line> lines = new ArrayList<>();
         private int nextY = TOP;
 
-        Builder(boolean pen) { fonts = new Fonts(pen); }
+        Builder(boolean pen, List<String> hanFamilies) {
+            fonts = new Fonts(pen);
+            prose = pen && !hanFamilies.isEmpty() ? new Fonts(true, hanFamilies) : fonts;
+        }
 
         StudyPaper compose(Draft draft) {
             if (draft.body().isBlank()) throw new LayoutError("请先填写作业正文。");
             var title = draft.title().strip();
-            var heading = title.isEmpty() ? null : fit(fonts.text(title, 54), RIGHT - LEFT - 155, .52);
+            var heading = title.isEmpty() ? null : fit(prose.text(title, 54), RIGHT - LEFT - 155, .52);
             pages.add(lines);
             var source = draft.body().replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
             for (int i = 0; i < source.length; i++) {
@@ -242,7 +250,7 @@ final class StudyPaper {
 
         private Token word(String text, int em) {
             return cache.computeIfAbsent(em + ":" + text, ignored -> {
-                var box = fonts.text(text, em);
+                var box = prose.text(text, em);
                 return new Token(fit(box, RIGHT - LEFT, .66), text.isBlank(),
                         CLOSING.contains(text), OPENING.contains(text));
             });

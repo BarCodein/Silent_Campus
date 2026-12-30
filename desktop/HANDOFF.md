@@ -161,3 +161,17 @@ WorkspaceHost.extensions() 默认关闭。WorkspaceExtensions 的检查、显式
 ## 单线接入规则预览
 
 WorkspaceTools 预览与保存共用校验，后台比较当前规则和草稿。编辑、放弃和加载新值都会使旧回调失效。125% 正式窗口 WorkspaceChecks 34 项通过。宿主和独立示例 JAR 接入详见 app/HANDOFF.md。
+
+## 12 月 31 日 · 手写正文
+
+手写模式标题、正文与常用中文标点优先 STKaiti、KaiTi，按字形回退；数学排版、打印及拉丁字母选字路径保持原样。未加界面、未下载或打包字体。仅复用第七轮[既有调研](../docs/research/paper-r7.md)及本机字库。对照首两行中文像素的红色分量低于 195 的部分累加差值。旧行楷、华文楷体、楷体、华文仿宋相对值 1.000 / 0.652 / 0.655 / 0.542，这是局部墨迹深度指标，不能换算成笔尖直径。选择 B 保留楷书笔势，机器缺字时可能有差异。不对字形做形态侵蚀，避免细笔断开。其他机器与整页流式换行需另核对。
+
+`& ./tools/dev.ps1 verify -Module desktop -Offline` 前 84、后 88 项通过。另用以下命令在项目根目录复现同一份合成物理笔记，输出目录必须是新目录。比较用 P0 不进入应用。4 个版本的预览、PNG 及 PDF 逐像素读回一致。完整页为 A4，局部对照为 3:4。依赖已构建的应用依赖目录和 JDK 21 或更新版本。
+
+```powershell
+$cp = 'desktop/target-desktop/classes;app/target-app/dependency/*'
+$run = 'target-night31/pen-' + [guid]::NewGuid().ToString('N')
+New-Item -ItemType Directory -Path $run | Out-Null
+javac --release 21 -encoding UTF-8 -cp $cp -d $run tools/p0/paper-r6/src/org/quietcampus/desktop/PaperPdfReadback.java tools/p0/paper-night/PenComparison.java
+java '-Djava.awt.headless=true' -cp "$run;$cp" org.quietcampus.desktop.PenComparison "$run/proof"
+```

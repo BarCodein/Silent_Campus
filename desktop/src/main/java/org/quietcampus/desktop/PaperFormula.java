@@ -36,17 +36,29 @@ final class PaperFormula {
     static final class Fonts {
         private static final FontRenderContext METRICS = new FontRenderContext(null, true, true);
         private final List<Font> faces;
+        private final List<Font> han;
 
         Fonts(boolean pen) {
+            this(pen, List.of());
+        }
+
+        Fonts(boolean pen, List<String> hanFamilies) {
             var names = Arrays.asList(GraphicsEnvironment.getLocalGraphicsEnvironment()
                     .getAvailableFontFamilyNames(Locale.ENGLISH));
             var order = pen ? List.of("Segoe Print", "STXingkai", "KaiTi", "STKaiti", "Cambria Math",
                     "Noto Sans CJK SC", "Microsoft YaHei", Font.SERIF)
                     : List.of("Cambria", "Microsoft YaHei", "Noto Sans CJK SC", "Cambria Math", Font.SERIF);
             faces = order.stream().filter(names::contains).map(name -> new Font(name, Font.PLAIN, 1)).toList();
+            han = pen ? hanFamilies.stream().filter(names::contains)
+                    .map(name -> new Font(name, Font.PLAIN, 1)).toList() : List.of();
         }
 
         private Font choose(int point) {
+            if (!han.isEmpty() && (Character.UnicodeScript.of(point) == Character.UnicodeScript.HAN
+                    || Character.UnicodeBlock.of(point) == Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION
+                    || "，。？！：；（）".indexOf(point) >= 0)) {
+                for (var font : han) if (font.canDisplay(point)) return font;
+            }
             return faces.stream().filter(f -> f.canDisplay(point)).findFirst()
                     .orElseThrow(() -> new LayoutError("本机缺少所需字形 U+" +
                             Integer.toHexString(point).toUpperCase(Locale.ROOT) + "，请更换文字或字体。"));

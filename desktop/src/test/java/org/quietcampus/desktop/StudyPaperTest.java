@@ -28,6 +28,49 @@ class StudyPaperTest {
         return new Draft("", content, Paper.PLAIN, true, "", List.of());
     }
 
+    @Test void penUsesTheFirstAvailableKaiFamilyForChineseProse() {
+        var available = java.util.Arrays.asList(java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .getAvailableFontFamilyNames(java.util.Locale.ENGLISH));
+        var expected = List.of("STKaiti", "KaiTi").stream().filter(available::contains).limit(1).toList();
+        var source = new Draft("相位", "振动、频率与周期。", Paper.RULED, true, "", List.of());
+        assertSamePixels(StudyPaper.compose(source, expected), StudyPaper.compose(source));
+    }
+
+    @Test void penChoiceLeavesPrintMathAndLatinTextAlone() {
+        var print = new Draft("物理笔记", "位移和振幅。\n$\\sqrt{2}$", Paper.RULED, false, "", List.of());
+        var notation = draft("Energy and velocity\n$$\nE=\\frac{1}{2}m\\omega^2 A^2\n$$");
+        for (var source : List.of(print, notation)) {
+            assertSamePixels(StudyPaper.compose(source, List.of()), StudyPaper.compose(source));
+        }
+    }
+
+    @Test void unavailableHandwritingFaceFallsBackWithoutChangingLayout() {
+        var source = draft("一、振幅与相位\n在平衡位置，速度达到最大值。".repeat(26));
+        var original = StudyPaper.compose(source, List.of());
+        assertSamePixels(original, StudyPaper.compose(source, List.of("Unavailable_Test_Font_123")));
+        assertSamePixels(StudyPaper.compose(source), StudyPaper.compose(source));
+    }
+
+    @Test void laterParagraphDoesNotChangeAnEarlierPageOfPenText() {
+        var prose = "平衡位置的速度与位移。\n".repeat(30);
+        var a = StudyPaper.compose(draft(prose));
+        var b = StudyPaper.compose(draft(prose + "补记：振幅保持不变。"));
+        assertTrue(a.count() > 1);
+        assertEquals(a.count(), b.count());
+        assertArrayEquals(pixels(a.render(0)), pixels(b.render(0)));
+    }
+
+    private static void assertSamePixels(StudyPaper left, StudyPaper right) {
+        assertEquals(left.count(), right.count());
+        for (int i = 0; i < left.count(); i++) {
+            assertArrayEquals(pixels(left.render(i)), pixels(right.render(i)));
+        }
+    }
+
+    private static int[] pixels(BufferedImage image) {
+        return image.getRGB(0, 0, image.getWidth(), image.getHeight(), null, 0, image.getWidth());
+    }
+
     @Test void pdfPublishesOneFileWithoutOverwritingAnExistingDocument() throws Exception {
         var paper = StudyPaper.compose(draft("多页练习\n".repeat(32)));
         var export = StudyExport.pdf(paper, work, CLOCK);
