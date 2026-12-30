@@ -178,6 +178,29 @@ class MoocConnectorTest {
         return page.items().stream().filter(i -> i.title().equals("测验1")).findFirst().orElseThrow();
     }
 
+    @Test void overlappingPagesRequireStableIdsAndAllPagesBeforeCursorCommit() throws Exception {
+        var homework = new Row("1", "作业", "提交截止时间 2026/12/01 08:00\n互评截止时间 2026/12/02 08:00", "");
+        var quiz = new Row("1", "单元测验", "提交截止时间 2026/12/01 08:00", "");
+        var other = new Row("2", quiz.title(), quiz.details(), "");
+        var first = new MoocSnapshot.Segment("term", 1, 2, 3, List.of(homework, quiz));
+        var last = new MoocSnapshot.Segment("term", 2, 2, 3, List.of(quiz, other));
+        var full = MoocSnapshot.merge("term", List.of(first, last));
+        var page = full.page(context(main), main, Optional.empty());
+        assertEquals(4, page.items().size());
+        assertEquals(4, page.items().stream().map(RawItem::key).distinct().count());
+        assertTrue(page.items().stream().allMatch(i -> i.progress() == RawItem.Progress.UNKNOWN));
+        fails(UNAVAILABLE, () -> MoocSnapshot.merge("term", List.of(first)));
+        fails(UNAVAILABLE, () -> MoocSnapshot.merge("term", List.of(last, first)));
+        fails(INVALID_DATA, () -> MoocSnapshot.merge("other", List.of(first, last)));
+        for (var overlap : List.of(new Row("", quiz.title(), quiz.details(), ""),
+                new Row("1", quiz.title(), quiz.details() + "\n已提交", ""))) {
+            var conflict = new MoocSnapshot.Segment("term", 2, 2, 3, List.of(overlap, other));
+            fails(INVALID_DATA, () -> MoocSnapshot.merge("term", List.of(first, conflict)));
+        }
+        var retry = MoocSnapshot.merge("term", List.of(first, last));
+        assertEquals(page, retry.page(context(main), main, page.nextCursor()));
+    }
+
     @Test void twoIndependentDozensReplayAfterRestartAndFailure() throws Exception {
         PullInput.Page a, b;
         try (var session = factory.open(context(main, sync))) {

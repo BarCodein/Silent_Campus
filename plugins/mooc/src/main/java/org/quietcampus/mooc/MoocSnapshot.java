@@ -25,6 +25,41 @@ record MoocSnapshot(String term, List<Row> rows, boolean explicitEmpty) {
     MoocSnapshot { rows = List.copyOf(rows); }
 
     record Row(String id, String title, String details, String passiveBatch) {}
+
+    record Segment(String term, int number, int pages, int total, List<Row> rows) {
+        Segment { rows = List.copyOf(rows); }
+    }
+
+    // Merge a complete read only. Browser pagination remains blocked without an audited page source.
+    static MoocSnapshot merge(String term, List<Segment> segments) throws InputFailure {
+        require(!term.isBlank());
+        available(!segments.isEmpty() && segments.size() <= 2000);
+        int total = segments.getFirst().total();
+        require(total > 0 && total <= 2000);
+        record Key(boolean quiz, String id) {}
+        var rows = new LinkedHashMap<Key, Row>();
+        int number = 0;
+        for (var segment : segments) {
+            number++;
+            require(term.equals(segment.term()) && segment.total() == total);
+            available(segment.pages() == segments.size() && segment.number() == number
+                    && !segment.rows().isEmpty() && segment.rows().size() <= total);
+            var onPage = new HashSet<Key>();
+            int before = rows.size();
+            for (var row : segment.rows()) {
+                require(row.id().matches("[1-9][0-9]{0,23}"));
+                boolean quiz = row.title().contains("测试") || row.title().contains("测验");
+                require(quiz != row.title().contains("作业"));
+                var key = new Key(quiz, row.id());
+                require(onPage.add(key));
+                var old = rows.putIfAbsent(key, row);
+                require(old == null || old.equals(row));
+            }
+            available(rows.size() > before && rows.size() <= total);
+        }
+        available(rows.size() == total);
+        return new MoocSnapshot(term, List.copyOf(rows.values()), false);
+    }
     record Preview(Target target, int position, String batch) {}
     private record Version(long number, String digest) {}
     private record Entry(RawItem item, String digest, int position, String batch) {}

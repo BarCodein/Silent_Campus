@@ -21,7 +21,9 @@ import static org.quietcampus.mooc.MoocConnector.Signal.*;
 
 final class MoocBrowser implements Pages {
     private static final String HOME = "https://www.icourse163.org/";
-    private static final Pattern TERM = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)|20\\d\\d[-年春秋][^\\n]{0,24}学期");
+    private static final Pattern LEGACY_TERM = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)|20\\d\\d[-年春秋][^\\n]{0,24}学期");
+    private static final Pattern TERM = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)"
+            + "|20\\d\\d(?:-20\\d\\d学年|年)?(?:春|秋|春季|秋季|第一|第二)学期");
     private static final Pattern TASK = Pattern.compile("作业|测验|测试");
     private static final Pattern PUBLIC_BOOTSTRAP_URL = Pattern.compile(
             "https://mc\\.stu\\.126\\.net/rc/bootstraps/main/bootstrap\\.js(?:%3Ft=|\\?t=)[0-9]{1,32}");
@@ -325,9 +327,7 @@ final class MoocBrowser implements Pages {
             settle(center);
             verify(center);
             IDENTITY.emit(sink, 1);
-            int labels = accounts(center, true).count();
-            if (labels != 1) visible(labels == 0 ? IDENTITY_MISSING : IDENTITY_AMBIGUOUS);
-            initialAccount = account(center, query);
+            initialAccount = MoocIdentity.read(center, true, query.expectedAccount(), this::visible);
             require(active(tab));
         }
         center.waitForCondition(() -> blocked || links(center, query.courseHint()).count() > 0 || loginVisible(center)
@@ -562,12 +562,22 @@ final class MoocBrowser implements Pages {
             var group = parent.locator(".term:visible,.semester:visible,[data-role=term]:visible");
             require(group.count() <= 1);
             String label = group.count() == 1 ? group.innerText().strip() : "";
+            if (primary) {
+                String range = MoocTerm.interval(info.replace(name, ""), query.clock());
+                if (label.isEmpty()) label = range;
+                else if (!range.isEmpty()) {
+                    require(range.equals(MoocTerm.interval(label, query.clock())));
+                    label = range;
+                } else {
+                    require(TERM.matcher(label).matches());
+                }
+            }
             if (label.isEmpty()) {
-                var match = TERM.matcher(info.replace(name, ""));
+                var match = (primary ? TERM : LEGACY_TERM).matcher(info.replace(name, ""));
                 if (match.find()) {
                     label = match.group();
                     require(!match.find());
-                } else {
+                } else if (!primary) {
                     var tid = Pattern.compile("[?&](tid|termId)=([0-9]+)").matcher(address);
                     if (tid.find()) label = "学期 " + tid.group(2);
                 }
@@ -579,20 +589,17 @@ final class MoocBrowser implements Pages {
     }
 
     private static String account(Page page, Selection query) throws InputFailure {
-        var labels = accounts(page, query.section().equals("mooc"));
+        if (query.section().equals("mooc")) return MoocIdentity.read(page, true, query.expectedAccount(), ignored -> {});
+        var labels = legacyAccounts(page);
         require(labels.count() == 1);
         var value = labels.innerText().strip();
         require(!value.isBlank() && query.expectedAccount().orElse(value).equals(value));
         return value;
     }
 
-    private static Locator accounts(Page page, boolean primary) {
-        if (!primary) return page.locator(".j-userName:visible,.u-userInfo .name:visible,.user-info .nickname:visible,"
-                + ".m-personInfo .name:visible,.u-navUser .name:visible,.j-nickname:visible,[data-role=account-name]:visible");
+    private static Locator legacyAccounts(Page page) {
         return page.locator(".j-userName:visible,.u-userInfo .name:visible,.user-info .nickname:visible,"
-                + ".m-personInfo .name:visible,.u-navUser .name:visible,[data-role=account-name]:visible")
-                .and(page.locator(":not(:is([aria-hidden=true], [aria-hidden=true] *, article *, "
-                        + "[role=tabpanel] *, [role=dialog] *, [role=log] *, form *))"));
+                + ".m-personInfo .name:visible,.u-navUser .name:visible,.j-nickname:visible,[data-role=account-name]:visible");
     }
 
     @Override public MoocSnapshot tasks(Binding binding, Card card) throws InputFailure, InterruptedException {
@@ -691,15 +698,24 @@ final class MoocBrowser implements Pages {
         verify(course);
         verify(center);
         require(allowed(course.url()) && original.equals(cards(center, query)));
-        var account = accounts(course, !spoc);
-        require(spoc && account.count() == 0 || account.count() == 1 && account.innerText().strip().equals(original.account()));
+        if (spoc) {
+            var labels = legacyAccounts(course);
+            require(labels.count() == 0 || labels.count() == 1 && labels.innerText().strip().equals(original.account()));
+        } else {
+            MoocIdentity.read(course, false, Optional.of(original.account()), this::visible);
+        }
         var title = course.getByText(b.course(), new Page.GetByTextOptions().setExact(true))
                 .filter(new Locator.FilterOptions().setVisible(true));
         require(title.count() == 1);
         if (!spoc) {
             var term = course.locator(".term:visible,.semester:visible,[data-role=term]:visible");
             require(term.count() <= 1);
-            if (term.count() == 1) require(term.innerText().strip().equals(b.group()));
+            if (term.count() == 1) {
+                String value = term.innerText().strip();
+                String range = MoocTerm.interval(value, query.clock());
+                require((range.isEmpty() ? value : range).equals(b.group()));
+            }
+            if (b.group().contains(" 至 ")) require(term.count() == 1);
             if (!expectedCourse.contains("tid=") && !expectedCourse.contains("termId=")
                     || clientCard) require(term.count() == 1);
         }

@@ -192,13 +192,21 @@ class MoocRehearsalTest {
             context.route("**/*", r -> r.abort());
             var page = context.newPage();
             var query = new org.quietcampus.api.CourseConnector.Selection(java.nio.file.Path.of(".").toAbsolutePath().normalize(),
-                    "mooc", "合成", Optional.empty(), Optional.of("本人"), CLOCK, java.time.Duration.ofSeconds(3));
-            page.setContent("""
+                    "mooc", "合成", Optional.empty(), Optional.empty(), CLOCK, java.time.Duration.ofSeconds(3));
+            String center = "https://www.icourse163.org/home.htm?userId=1";
+            page.route(center, route -> route.fulfill(new com.microsoft.playwright.Route.FulfillOptions()
+                    .setContentType("text/html; charset=utf-8").setBody("""
                     <span class=j-userName>本人</span><button aria-selected=true>MOOC课程</button>
                     <section><div><a href="/learn/demo?tid=12">合成课</a></div>第1期 距学期结束</section>
                     <section><div><a href="/learn/demo?tid=10">合成课</a></div>第1期 已结束</section>
-                    """);
+                    """)));
+            page.navigate(center);
+            page.evaluate("window.webUser={id:1,nickName:'本人'}");
             assertEquals("第1期", MoocBrowser.cards(page, query).unique(query, false).group());
+            assertEquals(1, requests[0]);
+            requests[0] = 0;
+            page.unroute(center);
+            page.navigate("about:blank");
             page.setContent("<div class=pagination>第 2 页，共 1 页</div>");
             invalid(() -> MoocBrowser.complete(page));
             String html = """
@@ -218,6 +226,20 @@ class MoocRehearsalTest {
             var question = MoocBrowser.one(block, "batch");
             assertEquals("合成题", question.prompt());
             assertEquals(List.of("y", "x"), question.choices().stream().map(Choice::id).toList());
+            page.evaluate("document.querySelector('ul').prepend(document.querySelector('li:last-child'))");
+            var shuffled = MoocBrowser.one(block, "batch");
+            assertEquals(question.choices().reversed(), shuffled.choices());
+            var original = read(THREE, false);
+            var sheet = new Sheet(original.target(), List.of(new Question(shuffled.id(), shuffled.kind(),
+                    shuffled.prompt(), shuffled.choices())));
+            try (var form = new OfflineForm(browser, sheet)) {
+                var draft = new QuizDraft(REQUEST, sheet, List.of(new QuizDraft.Select("q", List.of("y"))));
+                checked(new MoocRehearsal(REQUEST, form), draft);
+                var values = form.scan().values();
+                assertEquals("1", values.get(new MoocRehearsal.Field("q", "y")));
+                assertEquals("", values.get(new MoocRehearsal.Field("q", "x")));
+                assertEquals(1, form.writes);
+            }
             for (String invalid : List.of(html.replace("合成题", "<img>"), html.replace("合成题", "<math>1</math>"),
                     html.replace("合成题", ""), html.replace("合成题", "合成\u202e题"), html.replace("disabled checked", "checked"),
                     html.replace("合成题", "<b hidden>题</b>"), html.replace("data-choice-count=2", "data-choice-count=3"))) {

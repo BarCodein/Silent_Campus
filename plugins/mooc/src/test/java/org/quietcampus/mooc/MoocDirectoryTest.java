@@ -35,6 +35,8 @@ class MoocDirectoryTest {
     private static final String CENTER = "home.htm?userId=1";
     private static final String COURSE = "learn/sample?tid=7";
     private static final String ACCOUNT = "<span class=j-userName>合成甲</span>";
+    private static final String USER = "<script>window.webUser={id:1,nickName:'合成甲'}</script>";
+    private static final String LABEL = "合成甲 · e96c486a2f0c4c29643771967abdf0e6";
     private static final String TAB = "<button aria-selected=true aria-controls=list>MOOC 课程 (1)</button>"
             + "<button aria-selected=false onclick=\"location='/spoc/learn/other'\">SPOC课程</button>";
     private static final String CARD = """
@@ -59,13 +61,13 @@ class MoocDirectoryTest {
     private boolean abortHome;
     private String home = "<a role=button target=_blank href='/" + CENTER + "'>我的课程</a>";
     private String center = directory(CARD);
-    private String identity = ACCOUNT + "<h1>合成近代物理</h1><span class=term>第1期</span>";
+    private String identity = USER + ACCOUNT + "<h1>合成近代物理</h1><span class=term>第1期</span>";
     private String rows = ROWS;
     private final MoocConnector connector = new MoocConnector(() -> new MoocBrowser(this::fulfill),
             (key, n) -> counts.merge(key, n, Integer::sum));
 
     private static String directory(String cards) {
-        return ACCOUNT + TAB + "<main id=list>" + cards + "</main>";
+        return USER + ACCOUNT + TAB + "<main id=list>" + cards + "</main>";
     }
 
     private void fulfill(Route route) {
@@ -97,7 +99,7 @@ class MoocDirectoryTest {
     }
 
     private Session open() throws InputFailure {
-        return connector.open(new Context(profile, "合成甲", List.of(BINDING), CLOCK, Duration.ofSeconds(20)));
+        return connector.open(new Context(profile, LABEL, List.of(BINDING), CLOCK, Duration.ofSeconds(20)));
     }
 
     private void rejected(String html, InputFailure.Reason reason) {
@@ -136,6 +138,37 @@ class MoocDirectoryTest {
         rejected(directory(CARD.replace("距学期结束", "已结束")), INVALID_DATA);
         rejected(directory(CARD) + "<button>登录/注册</button>", LOGIN_REQUIRED);
         assertEquals(1, counts.get("LOGIN_VISIBLE"));
+    }
+
+    @Test void currentUserMustOwnCenterEvenWhenDisplayNameMatches() {
+        rejected(directory(CARD).replace(USER, ""), INVALID_DATA);
+        rejected(directory(CARD).replace("id:1", "id:2"), INVALID_DATA);
+        rejected(directory(CARD).replace("nickName:'合成甲'", "nickName:'合成乙'"), INVALID_DATA);
+        assertFalse(counts.containsKey("LIST_VISIBLE"));
+    }
+
+    @Test void stablePublicOwnerAndVisibleIntervalDoNotNeedLegacySelectors() throws Exception {
+        String plain = directory(CLIENT).replace(ACCOUNT, "<h2>合成甲</h2>")
+                .replace("<span class=term>第1期</span>", "<p>开课时间：2026年9月1日 至 2027年1月1日</p>");
+        center = plain;
+        var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(20));
+        var match = connector.match(query);
+        assertEquals(LABEL, match.accountLabel());
+        assertEquals("2026-09-01 至 2027-01-01", match.group());
+        assertEquals(List.of(HOME, HOME + CENTER), requests);
+        rejected(plain.replace(" 至 2027年1月1日", ""), INVALID_DATA);
+        rejected(directory(CARD.replace("第1期", "")), INVALID_DATA);
+        rejected(plain.replace("开课时间：2026年9月1日 至 2027年1月1日", "2026年12月31日学期结束"), INVALID_DATA);
+    }
+
+    @Test void intervalRejectsImpossibleExpiredFutureAndConflictingDates() throws Exception {
+        assertEquals("2026-09-01 至 2027-01-01", MoocTerm.interval("2026/9/1—2027.1.1", CLOCK));
+        for (String value : List.of("2026-02-30 至 2027-01-01", "2025-01-01 至 2025-06-30",
+                "2027-01-01 至 2027-05-01", "2026-09-01 至 2027-01-01\n2026-10-01 至 2027-03-01")) {
+            assertThrows(InputFailure.class, () -> MoocTerm.interval(value, CLOCK));
+        }
+        assertEquals("", MoocTerm.interval("作业截止 2026-09-01 至 2027-01-01", CLOCK));
     }
 
     @Test void challengeStopsEvenWithVisibleDirectoryButton() {
@@ -565,6 +598,7 @@ class MoocDirectoryTest {
         try (var session = open()) {
             String original = identity;
             for (var wrong : List.of(original.replace("甲", "乙"), original.replace(ACCOUNT, ""),
+                    original.replace("id:1", "id:2"),
                     original.replace("第1期", "第2期"))) {
                 identity = wrong;
                 assertEquals(INVALID_DATA, assertThrows(InputFailure.class,
