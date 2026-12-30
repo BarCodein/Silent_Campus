@@ -7,6 +7,7 @@ import org.quietcampus.core.SourceRefresh;
 import org.quietcampus.core.SyncScheduler;
 import org.quietcampus.core.SyncService;
 import org.quietcampus.dingtalk.DingTalkInput;
+import org.quietcampus.dingtalk.DwsEvents;
 import org.quietcampus.dingtalk.DwsHistoryReader;
 import org.quietcampus.domain.SourceKey;
 
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
 
 /** One refresh owner per selected source. Live plugins are constructed only after decrypting consent. */
 final class PersonalSync implements AutoCloseable {
@@ -28,27 +30,52 @@ final class PersonalSync implements AutoCloseable {
     private final SyncScheduler scheduler;
     private final Map<SourceKey, SourceRefresh> active = new HashMap<>();
     private final Set<SourceKey> sources;
+    private final DwsEvents events;
+    private Consumer<SourceKey> listener;
     private boolean closed;
 
     static PersonalSync live(Path executable, PersonalVault.Profile profile, InboxStore inbox, Clock clock) {
         var reader = new DwsHistoryReader(executable, profile.bindings());
         var input = new DingTalkInput(reader, profile.bindings().keySet(), clock,
                 CampusPlugin.Origin.LIVE, profile.since());
-        return new PersonalSync(input, profile.bindings().keySet(), inbox, clock);
+        return new PersonalSync(input, profile.bindings().keySet(), inbox, clock,
+                new DwsEvents(executable, profile.bindings()));
     }
 
     PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock) {
+        this(input, sources, inbox, clock, null);
+    }
+
+    private PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
+                         DwsEvents events) {
+        this.events = events;
         this.sources = Set.copyOf(sources);
         catalog = new PluginCatalog(List.of(input));
         catalog.enable(input.id());
         scheduler = new SyncScheduler(new SyncService(catalog, inbox, clock, input.origin()), 4);
     }
 
+    synchronized void listen(Consumer<SourceKey> signal) {
+        if (closed || listener != null) throw new IllegalStateException("Inactive subscription owner");
+        listener = signal;
+        if (events != null) active.keySet().forEach(key -> events.start(key, signal));
+    }
+
+    boolean canListen() {
+        return events != null;
+    }
+
+    DwsEvents.State state(SourceKey source) {
+        return events == null ? DwsEvents.State.STOPPED : events.state(source);
+    }
+
     synchronized void setEnabled(SourceKey source, boolean enabled) {
         if (closed || !sources.contains(source)) throw new IllegalStateException("Unknown or closed source");
         if (enabled) {
             active.computeIfAbsent(source, key -> new SourceRefresh(scheduler, key, LIMITS));
+            if (events != null && listener != null) events.start(source, listener);
         } else {
+            if (events != null) events.stop(source);
             var prior = active.remove(source);
             if (prior != null) prior.close();
         }
@@ -64,6 +91,7 @@ final class PersonalSync implements AutoCloseable {
     public synchronized void close() {
         if (closed) return;
         closed = true;
+        if (events != null) events.close();
         active.values().forEach(SourceRefresh::close);
         active.clear();
         scheduler.close();

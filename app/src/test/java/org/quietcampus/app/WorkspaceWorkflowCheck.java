@@ -4,6 +4,7 @@ import javafx.application.Platform;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.control.TextField;
 import javafx.stage.Window;
 import org.quietcampus.domain.Task;
 import org.quietcampus.storage.PrivateWorkspace;
@@ -32,7 +33,7 @@ public final class WorkspaceWorkflowCheck {
         try {
             handle.ready().toCompletableFuture().get(20, TimeUnit.SECONDS);
             click("确认已读");
-            receipt("提醒已处理");
+            receipt("已确认提醒，任务状态保持不变");
             click("任务");
             until("expected two extracted tasks", () -> {
                 for (var window : Window.getWindows()) {
@@ -46,12 +47,20 @@ public final class WorkspaceWorkflowCheck {
             });
             click("标记完成");
             receipt("本地任务状态已保存");
+            click("新建任务");
+            type("#manual-title", "图书馆还书");
+            click("保存任务");
+            receipt("已新建本地任务");
             click("专注");
             click("25 分钟");
-            receipt("专注记录已更新");
+            receipt("已开始 25 分钟专注");
             click("结束专注");
-            receipt("专注记录已更新");
+            receipt("本轮专注已结束");
             click("来源");
+            click("来源设置");
+            type("#source-name", "演示课程");
+            click("保存来源设置");
+            receipt("来源设置已保存");
             click("暂停同步");
             receipt("此来源已暂停同步");
             click("恢复同步");
@@ -66,11 +75,24 @@ public final class WorkspaceWorkflowCheck {
         try (var reopened = new PrivateWorkspace(data, key)) {
             var tasks = new TaskUpdates(reopened.tasks()).snapshot();
             int items = WorkspaceApplication.samples().keySet().stream().mapToInt(s -> reopened.inbox().items(s).size()).sum();
-            if (items != 5 || tasks.size() != 2 || tasks.stream().filter(t -> t.status() == Task.Status.COMPLETED).count() != 1) {
+            if (items != 5 || tasks.size() != 3 || tasks.stream().noneMatch(t -> t.title().equals("图书馆还书"))
+                    || tasks.stream().filter(t -> t.status() == Task.Status.COMPLETED).count() != 1) {
                 throw new AssertionError("Restart changed state");
             }
-            System.out.println("WORKSPACE_OK sources=2 items=5 tasks=2 completed=1 receipt=true focus=true pause=true restart=true");
+            System.out.println("WORKSPACE_OK sources=2 items=5 tasks=3 manual=1 completed=1 receipt=true focus=true labels=true pause=true restart=true");
         }
+    }
+
+    private static void type(String selector, String value) throws Exception {
+        until("field " + selector, () -> {
+            for (var window : Window.getWindows()) {
+                if (window.getScene().lookup(selector) instanceof TextField field && !field.isDisabled()) {
+                    field.setText(value);
+                    return true;
+                }
+            }
+            return false;
+        });
     }
 
     private static void click(String caption) throws Exception {

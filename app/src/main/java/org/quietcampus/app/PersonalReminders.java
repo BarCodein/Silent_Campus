@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /** Only anonymous delivery IDs and leases enter the reminder DB. Content stays in the encrypted store. */
 final class PersonalReminders {
@@ -43,7 +44,7 @@ final class PersonalReminders {
         this.planner = new ReminderPlanner(clock);
     }
 
-    void reconcile(WorkspaceSnapshot snapshot) {
+    void reconcile(WorkspaceSnapshot snapshot, Predicate<RawItem> allowsImmediate) {
         relevant.clear();
         messages.clear();
         var kept = new HashSet<ItemKey>();
@@ -61,6 +62,9 @@ final class PersonalReminders {
             var latest = task.evidence().stream().map(items::get).filter(java.util.Objects::nonNull)
                     .map(RawItem::observedAt).max(Instant::compareTo).orElse(Instant.EPOCH);
             String key = "task:" + task.id() + ":" + tasks.find(task.id()).orElseThrow().version();
+            if (!imminent.contains(task.id()) && task.evidence().stream()
+                    .filter(k -> urgent(snapshot, k)).map(items::get).filter(java.util.Objects::nonNull)
+                    .noneMatch(allowsImmediate) && !existing(key)) continue;
             enqueue(key, SqliteReminderStore.Ref.task(task.id()), latest);
         }
         for (var item : snapshot.items()) {
@@ -68,10 +72,19 @@ final class PersonalReminders {
             var source = item.key().source();
             String opaque = String.join("\0", source.pluginId(), source.account(), source.scope(), item.key().localId());
             String key = "msg:" + UUID.nameUUIDFromBytes(opaque.getBytes(StandardCharsets.UTF_8)) + ":" + item.revision();
+            if (!allowsImmediate.test(item) && !existing(key)) continue;
             messages.put(key, item.key());
             enqueue(key, SqliteReminderStore.Ref.source(source), item.observedAt());
         }
-        shown.keySet().removeIf(key -> !relevant.contains(key));
+        shown.keySet().removeIf(key -> {
+            if (relevant.contains(key)) return false;
+            store.cancel(key);
+            return true;
+        });
+    }
+
+    private boolean existing(String key) {
+        return scheduled.contains(key) || store.receipt(key).isPresent();
     }
 
     private static boolean urgent(WorkspaceSnapshot snapshot, ItemKey key) {

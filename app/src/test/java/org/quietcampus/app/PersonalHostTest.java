@@ -6,6 +6,7 @@ import org.quietcampus.core.SourceState;
 import org.quietcampus.desktop.WorkspaceCommand;
 import org.quietcampus.desktop.WorkspaceSettings;
 import org.quietcampus.desktop.WorkspaceSnapshot;
+import org.quietcampus.desktop.SourcePreferences;
 import org.quietcampus.domain.ItemKey;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
@@ -192,6 +193,83 @@ class PersonalHostTest {
             db.putMetadata("workspace.settings", Base64.getEncoder().encodeToString(java.util.Arrays.copyOf(data, data.length - 1)));
             assertFalse(WorkspacePreferences.load(db).collectUsage());
             assertEquals(List.of("补交"), WorkspacePreferences.load(db).urgentKeywords());
+        }
+    }
+
+    @Test void taskEditsRejectStaleOrPlatformBackedValuesAndPreserveEvidence() throws Exception {
+        var screen = new Recording();
+        UUID id = UUID.randomUUID();
+        try (var host = start(screen)) {
+            var original = screen.settled().tasks().getFirst();
+            assertThrows(java.util.concurrent.CompletionException.class,
+                    () -> host.cancelTask(original).toCompletableFuture().join());
+            var created = host.createTask(id, "借书", Optional.empty()).toCompletableFuture().join();
+            assertEquals(3, created.tasks().size());
+            var manual = created.tasks().stream().filter(t -> t.id().equals(id)).findFirst().orElseThrow();
+            var retry = host.createTask(id, "借书", Optional.empty()).toCompletableFuture().join();
+            assertEquals(3, retry.tasks().size());
+            var changed = host.editTask(manual, "还书", Optional.of(clock.instant().plusSeconds(7200)))
+                    .toCompletableFuture().join();
+            assertThrows(java.util.concurrent.CompletionException.class,
+                    () -> host.cancelTask(manual).toCompletableFuture().join());
+            host.cancelTask(changed.tasks().stream().filter(t -> t.id().equals(id)).findFirst().orElseThrow())
+                    .toCompletableFuture().join();
+        }
+        var reopened = new Recording();
+        try (var host = start(reopened)) {
+            var stored = reopened.settled();
+            assertEquals(3, stored.tasks().size());
+            var manual = stored.tasks().stream().filter(t -> t.id().equals(id)).findFirst().orElseThrow();
+            assertEquals(Task.Status.CANCELLED, manual.status());
+            assertEquals("还书", manual.title());
+        }
+    }
+
+    @Test void labelsAreEncryptedAndCannotTurnGroupMembersIntoTeachers() throws Exception {
+        var screen = new Recording();
+        var desired = new SourcePreferences("本地课程别名", true, true);
+        SourceKey personal;
+        try (var host = start(screen)) {
+            var data = screen.settled();
+            personal = data.activity().keySet().stream().filter(s -> data.activity().get(s).canLabelContact())
+                    .findFirst().orElseThrow();
+            var group = data.activity().keySet().stream().filter(s -> !s.equals(personal)).findFirst().orElseThrow();
+            assertThrows(java.util.concurrent.CompletionException.class, () -> host.configureSource(
+                    group, SourcePreferences.defaults(), desired).toCompletableFuture().join());
+            var saved = host.configureSource(personal, SourcePreferences.defaults(), desired).toCompletableFuture().join();
+            assertEquals(desired, saved.activity().get(personal).preferences());
+            assertTrue(saved.flags().values().stream().anyMatch(f -> f.privateChat() && f.importantContact()));
+            assertThrows(java.util.concurrent.CompletionException.class, () -> host.configureSource(
+                    personal, SourcePreferences.defaults(), SourcePreferences.defaults()).toCompletableFuture().join());
+        }
+        var reopened = new Recording();
+        try (var host = start(reopened)) {
+            assertEquals(desired, reopened.settled().activity().get(personal).preferences());
+        }
+        for (String name : List.of("state.db", "sealed.qc")) {
+            assertFalse(new String(Files.readAllBytes(dir.resolve(name)), StandardCharsets.UTF_8).contains(desired.displayName()));
+        }
+    }
+
+    @Test void changedRulesReclassifyButDoNotInterruptForOldMessages() throws Exception {
+        var screen = new Recording();
+        try (var host = start(screen)) {
+            screen.settled();
+            String event = screen.events.poll(3, TimeUnit.SECONDS);
+            assertNotNull(event);
+            host.execute(new WorkspaceCommand.Reminder(event, Optional.empty())).toCompletableFuture().join();
+            var next = new WorkspaceSettings(true, true, false, 5, List.of("答疑地点"));
+            var snapshot = host.execute(new WorkspaceCommand.Settings(next)).toCompletableFuture().join();
+            var selected = snapshot.items().stream().filter(r -> r.body().contains("答疑地点")).findFirst().orElseThrow();
+            assertEquals(org.quietcampus.core.MessageDecision.Delivery.URGENT,
+                    snapshot.flags().get(selected.key()).delivery());
+            assertTrue(screen.events.isEmpty());
+        }
+        var reopened = new Recording();
+        try (var host = start(reopened)) {
+            reopened.settled();
+            host.execute(new WorkspaceCommand.Focus(1)).toCompletableFuture().join();
+            assertTrue(reopened.events.isEmpty());
         }
     }
 }

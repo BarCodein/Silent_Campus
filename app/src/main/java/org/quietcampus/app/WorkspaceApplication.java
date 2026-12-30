@@ -46,9 +46,11 @@ final class WorkspaceApplication {
                 transport = practice(db, clock, profile.since());
             }
             host = new PersonalHost(db, vault.preferencesFile(), profile.bindings(), clock, transport,
-                    PersonalFocus.Monitor.windows());
+                    live ? PersonalFocus.Monitor.windows() : receive -> () -> {});
             if (Thread.interrupted()) throw new InterruptedException();
-            return host.open();
+            var handle = host.open();
+            if (!live) handle.markOffline();
+            return handle;
         } catch (Exception | LinkageError failure) {
             if (host != null) host.close();
             else {

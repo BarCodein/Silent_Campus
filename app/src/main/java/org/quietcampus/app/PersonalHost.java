@@ -4,9 +4,12 @@ import org.quietcampus.desktop.WorkspaceCommand;
 import org.quietcampus.desktop.WorkspaceHost;
 import org.quietcampus.desktop.WorkspaceSnapshot;
 import org.quietcampus.desktop.WorkspaceWindow;
+import org.quietcampus.desktop.SourceActivity;
+import org.quietcampus.desktop.SourcePreferences;
 import org.quietcampus.dingtalk.DwsBinding;
 import org.quietcampus.domain.ItemKey;
 import org.quietcampus.domain.SourceKey;
+import org.quietcampus.domain.Task;
 import org.quietcampus.storage.PrivateWorkspace;
 import org.quietcampus.storage.SqliteActivityStore;
 import org.quietcampus.storage.SqliteReminderStore;
@@ -16,11 +19,15 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -42,6 +49,9 @@ final class PersonalHost implements WorkspaceHost {
     private final Set<SourceKey> sources;
     private final Set<SourceKey> paused = new HashSet<>();
     private final Set<SourceKey> busy = new HashSet<>();
+    private final Set<SourceKey> dueAfterRead = new HashSet<>();
+    private final Set<SourceKey> signalled = ConcurrentHashMap.newKeySet();
+    private Map<SourceKey, SourceActivity.Live> lastConnections = Map.of();
     private Screen screen;
     private Instant lastRefresh;
     private Instant lastPlan;
@@ -59,11 +69,7 @@ final class PersonalHost implements WorkspaceHost {
         focus = new PersonalFocus(clock, db, new SqliteActivityStore(localState), monitor);
         focus.setCollect(timeline.settings().collectUsage());
         for (var source : sources) {
-            boolean disabled = db.metadata(pauseKey(source)).map(value -> switch (value) {
-                case "1" -> true;
-                case "0" -> false;
-                default -> throw new IllegalStateException("Invalid pause state");
-            }).orElse(false);
+            boolean disabled = paused(db, source);
             if (disabled) paused.add(source);
             sync.setEnabled(source, !disabled);
         }
@@ -71,6 +77,14 @@ final class PersonalHost implements WorkspaceHost {
 
     private static String pauseKey(SourceKey source) {
         return "paused." + source.pluginId() + "." + source.scope();
+    }
+
+    static boolean paused(PrivateWorkspace db, SourceKey source) {
+        return db.metadata(pauseKey(source)).map(value -> switch (value) {
+            case "1" -> true;
+            case "0" -> false;
+            default -> throw new IllegalStateException("Invalid pause state");
+        }).orElse(false);
     }
 
     WorkspaceWindow.Handle open() {
@@ -87,6 +101,7 @@ final class PersonalHost implements WorkspaceHost {
         return submit(() -> {
             if (screen != null) throw new IllegalStateException("Already connected");
             screen = target;
+            if (sync.canListen()) sync.listen(this::signal);
             worker.scheduleWithFixedDelay(this::pulse, 1, 1, TimeUnit.SECONDS);
             refresh();
             return publish();
@@ -102,15 +117,30 @@ final class PersonalHost implements WorkspaceHost {
         return CompletableFuture.supplyAsync(action, worker).minimalCompletionStage();
     }
 
+    private Map<SourceKey, SourceActivity.Live> connections() {
+        var connections = new HashMap<SourceKey, SourceActivity.Live>();
+        for (var source : sources) {
+            connections.put(source, switch (sync.state(source)) {
+                case STOPPED -> SourceActivity.Live.OFF;
+                case CONNECTING -> SourceActivity.Live.CONNECTING;
+                case LISTENING -> SourceActivity.Live.LISTENING;
+                case RETRYING -> SourceActivity.Live.POLLING;
+                case LOGIN_REQUIRED -> SourceActivity.Live.LOGIN_REQUIRED;
+            });
+        }
+        return connections;
+    }
+
     private WorkspaceSnapshot current() {
-        return timeline.snapshot(paused, busy, focus.snapshot());
+        lastConnections = connections();
+        return timeline.snapshot(paused, busy, focus.snapshot(), lastConnections);
     }
 
     private WorkspaceSnapshot publish() {
         var snapshot = current();
         if (screen != null) {
             screen.publish(snapshot);
-            reminders.reconcile(snapshot);
+            reminders.reconcile(snapshot, timeline::allowsImmediate);
             reminders.deliver(screen, snapshot.settings().remindersEnabled());
             lastPlan = clock.instant();
         }
@@ -122,10 +152,26 @@ final class PersonalHost implements WorkspaceHost {
         for (var source : sources) request(source);
     }
 
+    // DWS history has second precision and an exclusive upper bound. Coalesce bursts before polling.
+    private void signal(SourceKey source) {
+        if (closing || !sources.contains(source) || !signalled.add(source)) return;
+        try {
+            worker.schedule(() -> {
+                signalled.remove(source);
+                if (closing || paused.contains(source)) return;
+                if (busy.contains(source)) dueAfterRead.add(source);
+                else request(source);
+            }, 2, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException closed) {
+            signalled.remove(source);
+        }
+    }
+
     private void request(SourceKey source) {
         if (closing || paused.contains(source) || !busy.add(source)) return;
         sync.request(source).whenComplete((result, failure) -> submit(() -> {
             busy.remove(source);
+            if (dueAfterRead.remove(source)) request(source);
             if (failure != null) System.err.println("Workspace sync failed");
             return publish();
         }).exceptionally(problem -> {
@@ -138,7 +184,7 @@ final class PersonalHost implements WorkspaceHost {
         if (closing) return;
         try {
             Instant now = clock.instant();
-            boolean changed = focus.tick();
+            boolean changed = focus.tick() || !lastConnections.equals(connections());
             if (lastRefresh == null || now.isBefore(lastRefresh) || !now.isBefore(lastRefresh.plusSeconds(120))) {
                 refresh();
                 changed = true;
@@ -184,6 +230,37 @@ final class PersonalHost implements WorkspaceHost {
                     request(source);
                 }
             }
+            return publish();
+        });
+    }
+
+    @Override public boolean supportsManualTasks() { return true; }
+
+    @Override public CompletionStage<WorkspaceSnapshot> createTask(UUID id, String title, Optional<Instant> dueAt) {
+        return submit(() -> {
+            timeline.create(id, title, dueAt);
+            return publish();
+        });
+    }
+
+    @Override public CompletionStage<WorkspaceSnapshot> editTask(Task expected, String title, Optional<Instant> dueAt) {
+        return submit(() -> {
+            timeline.edit(expected, title, dueAt);
+            return publish();
+        });
+    }
+
+    @Override public CompletionStage<WorkspaceSnapshot> cancelTask(Task expected) {
+        return submit(() -> {
+            timeline.cancel(expected);
+            return publish();
+        });
+    }
+
+    @Override public CompletionStage<WorkspaceSnapshot> configureSource(SourceKey source,
+            SourcePreferences expected, SourcePreferences desired) {
+        return submit(() -> {
+            timeline.configureSource(source, expected, desired);
             return publish();
         });
     }
