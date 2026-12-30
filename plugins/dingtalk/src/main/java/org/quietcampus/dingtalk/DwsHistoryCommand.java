@@ -15,13 +15,22 @@ final class DwsHistoryCommand {
     }
 
     DwsHistoryCommand(DwsBinding binding, HistoryReader.Query query, int pageSize) throws InputFailure {
+        this(binding, query, pageSize, false);
+    }
+
+    DwsHistoryCommand(DwsBinding binding, HistoryReader.Query query, int pageSize, boolean exactConversation)
+            throws InputFailure {
         if (pageSize < 1 || pageSize > 50) throw new IllegalArgumentException("Invalid history page size");
         var span = Duration.between(query.fromInclusive(), query.untilExclusive());
         if (!span.isPositive() || span.compareTo(Duration.ofDays(1)) > 0) throw HistoryWindow.invalid();
         String selector = binding.kind() == DwsBinding.Kind.GROUP ? "--group" : "--open-dingtalk-id";
+        if (exactConversation && (binding.kind() != DwsBinding.Kind.DIRECT
+                || !binding.conversationId().startsWith("cid"))) throw HistoryWindow.invalid();
         var parts = new ArrayList<>(List.of("chat", "+chat-messages",
                 "--profile", binding.organizationId() + ":" + binding.userId(),
-                selector, binding.targetId(), "--start", query.fromInclusive().toString(),
+                exactConversation ? "--open-conversation-id" : selector,
+                exactConversation ? binding.conversationId() : binding.targetId(),
+                "--start", query.fromInclusive().toString(),
                 "--end", query.untilExclusive().toString(), "--order", "desc", "--limit", Integer.toString(pageSize),
                 "--no-reactions", "--format", "json", "--timeout", "15"));
         if (query.pageToken().isPresent()) {

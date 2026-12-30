@@ -463,6 +463,7 @@ public final class PrivateWorkspace implements AutoCloseable {
         private void prepareExtensions() throws SQLException {
             prepareMetadata();
             PrivateActionJournal.prepare(memory);
+            PrivateMessageStore.prepare(memory);
             try (var sql = memory.createStatement()) {
                 sql.execute("""
                         CREATE TABLE IF NOT EXISTS private_processor (

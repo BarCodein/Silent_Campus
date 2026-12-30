@@ -26,7 +26,7 @@ public final class PersonalCheck {
             var profile = vault.load().orElseThrow();
             var clock = Clock.systemDefaultZone();
             try (var db = PrivateWorkspace.openExisting(vault.dataFile(), profile.key());
-                 var sync = PersonalSync.live(executable(), profile, db.inbox(), clock)) {
+                 var sync = PersonalSync.live(executable(), profile, db, clock)) {
                 var enabled = profile.bindings().keySet().stream().filter(s -> !PersonalHost.paused(db, s)).toList();
                 if (enabled.isEmpty()) throw new IllegalStateException("No enabled sources");
                 var requests = enabled.stream().map(source -> {
@@ -34,8 +34,7 @@ public final class PersonalCheck {
                     return sync.request(source).toCompletableFuture();
                 }).toList();
                 if (listen) {
-                    var count = new java.util.concurrent.atomic.AtomicInteger();
-                    sync.listen(source -> count.incrementAndGet());
+                    sync.listen(source -> {});
                     long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
                     while (System.nanoTime() < limit && enabled.stream()
                             .anyMatch(source -> sync.state(source) == DwsEvents.State.CONNECTING)) {
@@ -44,7 +43,7 @@ public final class PersonalCheck {
                     for (var source : enabled) {
                         System.out.println("mode=" + profile.bindings().get(source).kind() + " event=" + sync.state(source));
                     }
-                    System.out.println("signals=" + count.get());
+                    System.out.println("signals=" + sync.signals());
                     if (enabled.stream().anyMatch(source -> sync.state(source) != DwsEvents.State.LISTENING)) {
                         throw new IllegalStateException("Incomplete readiness");
                     }

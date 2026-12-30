@@ -53,6 +53,7 @@ public final class DwsDirectory implements AutoCloseable {
     private final Reader reader;
     private Map<UUID, Entry> choices = Map.of();
     private Account owner;
+    private boolean directOnly;
     private boolean closed;
 
     public static DwsDirectory open(Path executable) {
@@ -65,10 +66,21 @@ public final class DwsDirectory implements AutoCloseable {
 
     /** Calling this method is the first remote operation. Only call after explicit UI consent. */
     public synchronized List<Option> load() throws InputFailure, InterruptedException {
+        return load(null);
+    }
+
+    /** Restrict the directory and the confirmation read to private chats in the enrolled account. */
+    public synchronized List<Option> loadDirectFor(DwsBinding enrolled) throws InputFailure, InterruptedException {
+        return load(new Account(enrolled.organizationId(), enrolled.userId()));
+    }
+
+    private List<Option> load(Account expected) throws InputFailure, InterruptedException {
         if (closed) throw invalid();
         choices = Map.of();
         owner = null;
         var account = account();
+        directOnly = expected != null;
+        if (directOnly && !expected.equals(account)) throw invalid();
         var entries = directory(account);
         ensureCurrent(account);
         var index = new LinkedHashMap<UUID, Entry>();
@@ -131,7 +143,9 @@ public final class DwsDirectory implements AutoCloseable {
 
     private Map<String, Entry> directory(Account account) throws InputFailure, InterruptedException {
         var items = new LinkedHashMap<String, Entry>();
-        append(items, account, scoped(account, "chat", "+my-groups", "--page-all"), DwsBinding.Kind.GROUP);
+        if (!directOnly) {
+            append(items, account, scoped(account, "chat", "+my-groups", "--page-all"), DwsBinding.Kind.GROUP);
+        }
         append(items, account, scoped(account, "chat", "+chat-list", "--types", "p2p", "--page-all"),
                 DwsBinding.Kind.DIRECT);
         return items;
@@ -181,7 +195,14 @@ public final class DwsDirectory implements AutoCloseable {
     private Map<?, ?> scoped(Account account, String... args) throws InputFailure, InterruptedException {
         var command = new ArrayList<>(List.of(args));
         command.addAll(List.of("--profile", account.selector(), "--format", "json", "--timeout", "15"));
-        var root = checked(request(List.copyOf(command)), account);
+        var response = request(List.copyOf(command));
+        // DWS can report a completed p2p listing without a known pagination scheme. It is a
+        // list of candidates only. Resolution still requires a unique peer and reverse lookup.
+        boolean candidates = "+chat-list".equals(args[1]) && Boolean.FALSE.equals(response.get("paginationKnown"))
+                && Boolean.TRUE.equals(response.get("complete")) && Boolean.FALSE.equals(response.get("hasMore"))
+                && Boolean.FALSE.equals(response.get("truncated")) && response.containsKey("count")
+                && response.get("chats") instanceof List<?>;
+        var root = checked(response, account, candidates);
         if (root.containsKey("user_id") && !account.user().equals(root.get("user_id"))) throw invalid();
         return root;
     }
@@ -211,12 +232,16 @@ public final class DwsDirectory implements AutoCloseable {
     }
 
     private static Map<?, ?> checked(Object value, Account account) throws InputFailure {
+        return checked(value, account, false);
+    }
+
+    private static Map<?, ?> checked(Object value, Account account, boolean candidates) throws InputFailure {
         if (!(value instanceof Map<?, ?> row)) throw invalid();
         DwsHistoryDecoder.checkErrors(row, 0);
         DwsHistoryDecoder.checkAccount(row, account.organization(), account.user());
         if (row.containsKey("hasMore") && !Boolean.FALSE.equals(row.get("hasMore"))
                 || row.containsKey("complete") && !Boolean.TRUE.equals(row.get("complete"))
-                || row.containsKey("paginationKnown") && !Boolean.TRUE.equals(row.get("paginationKnown"))
+                || !candidates && row.containsKey("paginationKnown") && !Boolean.TRUE.equals(row.get("paginationKnown"))
                 || row.get("nextPageToken") != null && !"".equals(row.get("nextPageToken"))) throw invalid();
         return row;
     }

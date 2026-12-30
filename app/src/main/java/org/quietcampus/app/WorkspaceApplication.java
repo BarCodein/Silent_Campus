@@ -3,7 +3,6 @@ package org.quietcampus.app;
 import org.quietcampus.api.CampusPlugin;
 import org.quietcampus.desktop.WorkspaceLauncher;
 import org.quietcampus.desktop.WorkspaceWindow;
-import org.quietcampus.dingtalk.DingTalkInput;
 import org.quietcampus.dingtalk.DwsBinding;
 import org.quietcampus.dingtalk.HistoryReader;
 import org.quietcampus.domain.SourceKey;
@@ -45,7 +44,7 @@ final class WorkspaceApplication {
         PersonalHost host = null;
         try {
             if (live) {
-                transport = PersonalSync.live(DwsLocation.executable(), profile, db.inbox(), clock);
+                transport = PersonalSync.live(DwsLocation.executable(), profile, db, clock);
             } else {
                 if (!profile.bindings().equals(samples())) throw new IllegalStateException("Invalid practice binding");
                 transport = practice(db, clock, profile.since());
@@ -89,8 +88,7 @@ final class WorkspaceApplication {
                     && row.createdAt().isBefore(query.untilExclusive())).toList();
             return new Batch(query.source(), page, Coverage.COMPLETE, Optional.empty());
         };
-        var input = new DingTalkInput(reader, samples().keySet(), clock, CampusPlugin.Origin.DEMO);
-        return new PersonalSync(input, samples().keySet(), db.inbox(), clock);
+        return PersonalSync.messages(reader, samples().keySet(), db, clock, CampusPlugin.Origin.DEMO, null, null);
     }
 
     private static Message sample(SourceKey source, String id, Instant time, String text) {

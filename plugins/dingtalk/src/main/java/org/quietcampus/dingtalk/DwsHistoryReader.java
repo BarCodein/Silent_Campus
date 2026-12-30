@@ -26,6 +26,13 @@ public final class DwsHistoryReader implements HistoryReader {
     private final Map<SourceKey, DwsBinding> bindings;
     private final Runner runner;
     private final int pageSize;
+    private final boolean exactConversation;
+
+    /** Read-only fallback for a confirmed direct conversation. Never used to start an event listener. */
+    public static DwsHistoryReader oneDirectByConversation(Path executable, SourceKey source, DwsBinding binding) {
+        return new DwsHistoryReader(Map.of(source, binding),
+                new DwsProcess(executable, Duration.ofSeconds(15), 4 * 1024 * 1024), 1, true);
+    }
 
     public DwsHistoryReader(Path executable, Map<SourceKey, DwsBinding> bindings) {
         this(executable, bindings, 50);
@@ -40,6 +47,11 @@ public final class DwsHistoryReader implements HistoryReader {
     }
 
     private DwsHistoryReader(Map<SourceKey, DwsBinding> bindings, Runner runner, int pageSize) {
+        this(bindings, runner, pageSize, false);
+    }
+
+    private DwsHistoryReader(Map<SourceKey, DwsBinding> bindings, Runner runner, int pageSize, boolean exactConversation) {
+        this.exactConversation = exactConversation;
         if (pageSize < 1 || pageSize > 50) throw new IllegalArgumentException("Invalid page size");
         this.pageSize = pageSize;
         this.bindings = Map.copyOf(bindings);
@@ -67,7 +79,7 @@ public final class DwsHistoryReader implements HistoryReader {
         var source = query.source();
         var binding = resolve(source);
         if (Thread.interrupted()) throw new InterruptedException();
-        var command = new DwsHistoryCommand(binding, query, pageSize);
+        var command = new DwsHistoryCommand(binding, query, pageSize, exactConversation);
         if (runner instanceof DwsProcess process) {
             process.verify(binding);
             var reply = process.run(command);

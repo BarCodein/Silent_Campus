@@ -10,6 +10,22 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DwsDirectoryTest {
+    @Test void confirmedDirectPollingUsesOnlyTheExactConversationAndNoPeerSearch() throws Exception {
+        var source = new org.quietcampus.domain.SourceKey("dingtalk", "test", "direct");
+        var start = java.time.Instant.parse("2026-12-30T02:03:04Z");
+        var query = new HistoryReader.Query(source, start, start.plusSeconds(10), java.util.Optional.empty());
+        var binding = new DwsBinding("org", "user", DwsBinding.Kind.DIRECT, "ignored-peer", "cid-demo");
+        var args = new DwsHistoryCommand(binding, query, 1, true).arguments();
+        assertEquals("cid-demo", args.get(args.indexOf("--open-conversation-id") + 1));
+        assertEquals("1", args.get(args.indexOf("--limit") + 1));
+        assertFalse(args.contains("--group") || args.contains("--user") || args.contains("ignored-peer"));
+        assertTrue(new DwsHistoryCommand(binding, query, 1).arguments().contains("--open-dingtalk-id"));
+        for (var other : List.of(new DwsBinding("org", "user", DwsBinding.Kind.GROUP, "cid-demo", "cid-demo"),
+                new DwsBinding("org", "user", DwsBinding.Kind.DIRECT, "peer", "display-name"))) {
+            assertThrows(InputFailure.class, () -> new DwsHistoryCommand(other, query, 1, true));
+        }
+    }
+
     private static final String AUTH = """
             {"authenticated":true,"corp_id":"org","user_id":"user"}""";
     private static final String GROUPS = """
@@ -62,6 +78,24 @@ class DwsDirectoryTest {
         assertThrows(InputFailure.class, directory::load);
     }
 
+    @Test void privateDirectoryChecksEnrolledAccountBeforeAnyListingAndNeverLoadsGroups() throws Exception {
+        var fixture = new Fixture();
+        try (var directory = new DwsDirectory(fixture)) {
+            var expected = new DwsBinding("org", "user", DwsBinding.Kind.GROUP, "class", "class");
+            fixture.auth = AUTH.replace("org", "other");
+            assertThrows(InputFailure.class, () -> directory.loadDirectFor(expected));
+            assertEquals(List.of("status"), fixture.calls);
+            fixture.auth = AUTH;
+            var selected = directory.loadDirectFor(expected);
+            assertEquals(1, selected.size());
+            assertEquals(DwsBinding.Kind.DIRECT, selected.getFirst().kind());
+            assertEquals("peer", directory.resolve(selected).get(selected.getFirst().id()).targetId());
+            assertEquals(2, fixture.calls.stream().filter("+chat-list"::equals).count());
+            assertFalse(fixture.calls.contains("+my-groups"));
+            assertEquals(2, directory.load().size());
+        }
+    }
+
     @Test void resolvesPrivatePeerOnlyAfterVerifyingItsConversation() throws Exception {
         var fixture = new Fixture();
         try (var directory = new DwsDirectory(fixture)) {
@@ -74,6 +108,27 @@ class DwsDirectoryTest {
             fixture.info = INFO;
             fixture.search = SEARCH.replace("true", "false");
             assertThrows(InputFailure.class, () -> directory.resolve(choices));
+        }
+    }
+
+    @Test void completedDirectCandidatesWithUnknownPaginationRequireIndependentPeerVerification() throws Exception {
+        var fixture = new Fixture();
+        var page = DIRECT.replace("\"chats\"", "\"count\":1,\"paginationKnown\":false,"
+                + "\"truncated\":false,\"hasMore\":false,\"chats\"");
+        try (var directory = new DwsDirectory(fixture)) {
+            fixture.dm = page;
+            var selection = List.of(directory.load().getLast());
+            fixture.search = "{\"data\":{\"complete\":true,\"users\":[]}}";
+            assertThrows(InputFailure.class, () -> directory.resolve(selection));
+            fixture.search = SEARCH;
+            assertEquals("peer", directory.resolve(selection).get(selection.getFirst().id()).targetId());
+            for (String invalid : List.of(page.replace("\"count\":1", "\"count\":2"),
+                    page.replace("\"hasMore\":false", "\"hasMore\":true"),
+                    page.replace("\"truncated\":false,", ""), page.replace("\"truncated\":false", "\"truncated\":true"),
+                    page.replace("\"count\":1", "\"nextPageToken\":\"next\",\"count\":1"))) {
+                fixture.dm = invalid;
+                assertThrows(InputFailure.class, directory::load);
+            }
         }
     }
 

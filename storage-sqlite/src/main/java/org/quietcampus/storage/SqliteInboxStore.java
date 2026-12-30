@@ -55,23 +55,25 @@ public final class SqliteInboxStore implements InboxStore {
 
     @Override
     public List<RawItem> items(SourceKey source) {
-        return database.read(connection -> {
-            try (var query = connection.prepareStatement("""
-                    SELECT local_id, revision, kind, title, body, observed_at, due_at, progress FROM items
-                    WHERE plugin=? AND account=? AND scope=? ORDER BY local_id""")) {
-                bindSource(query, source);
-                var items = new ArrayList<RawItem>();
-                try (var row = query.executeQuery()) {
-                    while (row.next()) {
-                        items.add(new RawItem(new ItemKey(source, row.getString("local_id")), row.getLong("revision"),
-                                RawItem.Kind.valueOf(row.getString("kind")), row.getString("title"),
-                                row.getString("body"), Instant.parse(row.getString("observed_at")),
-                                readTime(row, "due_at"), RawItem.Progress.valueOf(row.getString("progress"))));
-                    }
+        return database.read(connection -> loadItems(connection, source));
+    }
+
+    static List<RawItem> loadItems(Connection connection, SourceKey source) throws SQLException {
+        try (var query = connection.prepareStatement("""
+                SELECT local_id, revision, kind, title, body, observed_at, due_at, progress FROM items
+                WHERE plugin=? AND account=? AND scope=? ORDER BY local_id""")) {
+            bindSource(query, source);
+            var items = new ArrayList<RawItem>();
+            try (var row = query.executeQuery()) {
+                while (row.next()) {
+                    items.add(new RawItem(new ItemKey(source, row.getString("local_id")), row.getLong("revision"),
+                            RawItem.Kind.valueOf(row.getString("kind")), row.getString("title"),
+                            row.getString("body"), Instant.parse(row.getString("observed_at")),
+                            readTime(row, "due_at"), RawItem.Progress.valueOf(row.getString("progress"))));
                 }
-                return List.copyOf(items);
             }
-        });
+            return List.copyOf(items);
+        }
     }
 
     @Override

@@ -170,3 +170,10 @@ if (page.next().isPresent()) {
 ## 待协调
 
 无阻塞，无需用户参与。
+
+
+## 12 月 30 日 · 私聊与群聊的原始发送时间
+
+- 01 将 PrivateMessageStore 接入 PrivateWorkspace。history(source) 一致读取当前修订及其事实。commit(source, next, entries) 将一页消息、该修订的发送时间和可选标记、同步游标放入同一事务，随后加密保存。旧密文在内存补表，明文演示库不增加该表。
+- 同版已知事实冲突抛 RevisionConflictException，整页回滚。缺失标记保持未知，未采集到发送时间的旧记录不使用编辑时间推算。消息持久化和后续任务投影仍分两步。
+- 离线核对包含旧库、重开与备份、同版冲突、乱序修订和来源隔离。存储模块 111 项通过。

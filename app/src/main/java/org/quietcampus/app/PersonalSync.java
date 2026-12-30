@@ -9,17 +9,21 @@ import org.quietcampus.core.SyncService;
 import org.quietcampus.dingtalk.DingTalkInput;
 import org.quietcampus.dingtalk.DwsEvents;
 import org.quietcampus.dingtalk.DwsHistoryReader;
+import org.quietcampus.dingtalk.HistoryReader;
 import org.quietcampus.domain.SourceKey;
+import org.quietcampus.storage.PrivateWorkspace;
 
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /** One refresh owner per selected source. Live plugins are constructed only after decrypting consent. */
@@ -32,15 +36,21 @@ final class PersonalSync implements AutoCloseable {
     private final Set<SourceKey> sources;
     private final DwsEvents events;
     private final boolean practice;
+    private final AtomicLong signals = new AtomicLong();
     private Consumer<SourceKey> listener;
     private boolean closed;
 
-    static PersonalSync live(Path executable, PersonalVault.Profile profile, InboxStore inbox, Clock clock) {
-        var reader = new DwsHistoryReader(executable, profile.bindings());
-        var input = new DingTalkInput(reader, profile.bindings().keySet(), clock,
-                CampusPlugin.Origin.LIVE, profile.since());
-        return new PersonalSync(input, profile.bindings().keySet(), inbox, clock,
+    static PersonalSync live(Path executable, PersonalVault.Profile profile, PrivateWorkspace db, Clock clock) {
+        return messages(new DwsHistoryReader(executable, profile.bindings()), profile.bindings().keySet(),
+                db, clock, CampusPlugin.Origin.LIVE, profile.since(),
                 new DwsEvents(executable, profile.bindings()));
+    }
+
+    static PersonalSync messages(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db, Clock clock,
+                                 CampusPlugin.Origin mode, Instant since, DwsEvents events) {
+        var inbox = new DingTalkInbox(db);
+        var input = new DingTalkInput(reader, sources, clock, mode, since, inbox);
+        return new PersonalSync(input, sources, inbox, clock, events);
     }
 
     PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock) {
@@ -59,9 +69,14 @@ final class PersonalSync implements AutoCloseable {
 
     synchronized void listen(Consumer<SourceKey> signal) {
         if (closed || listener != null) throw new IllegalStateException("Inactive subscription owner");
-        listener = signal;
-        if (events != null) active.keySet().forEach(key -> events.start(key, signal));
+        listener = source -> {
+            signals.incrementAndGet();
+            signal.accept(source);
+        };
+        if (events != null) active.keySet().forEach(key -> events.start(key, listener));
     }
+
+    long signals() { return signals.get(); }
 
     boolean canListen() {
         return events != null;

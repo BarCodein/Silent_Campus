@@ -25,6 +25,7 @@ import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
 import org.quietcampus.storage.PrivateWorkspace;
+import org.quietcampus.storage.PrivateMessageStore;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -47,6 +48,8 @@ final class PersonalTimeline {
     private final Map<SourceKey, Long> projected = new HashMap<>();
     private final Map<SourceKey, List<RawItem>> pages = new HashMap<>();
     private final Map<ItemKey, MessageFlags> flags = new HashMap<>();
+    private final PrivateMessageStore messages;
+    private final Map<ItemKey, PrivateMessageStore.Facts> metadata = new HashMap<>();
     private WorkspaceSettings settings;
     private final TaskUpdates updates;
     private final LocalTaskEditor editor;
@@ -61,6 +64,7 @@ final class PersonalTimeline {
 
     PersonalTimeline(PrivateWorkspace db, Map<SourceKey, DwsBinding> bindings, Clock clock) {
         this.db = db;
+        this.messages = new PrivateMessageStore(db);
         this.bindings = Map.copyOf(bindings);
         this.clock = clock;
         this.updates = new TaskUpdates(db.tasks());
@@ -86,9 +90,10 @@ final class PersonalTimeline {
         int total = 0, urgentBefore = 0, urgentAfter = 0, silentBefore = 0, silentAfter = 0, changed = 0;
         for (var source : pages.values()) {
             for (var item : source) {
-                var facts = context(item);
-                var before = current.evaluate(item, facts).delivery();
-                var after = proposed.evaluate(item, facts).delivery();
+                var facts = metadata.get(item.key());
+                var context = context(item, facts);
+                var before = outgoing(facts) ? Delivery.SILENT : current.evaluate(item, context).delivery();
+                var after = outgoing(facts) ? Delivery.SILENT : proposed.evaluate(item, context).delivery();
                 total++;
                 if (before == Delivery.URGENT) urgentBefore++;
                 if (after == Delivery.URGENT) urgentAfter++;
@@ -188,7 +193,7 @@ final class PersonalTimeline {
 
     void followUp(RawItem item, String title, Optional<Instant> dueAt) {
         requireOriginal(item);
-        var result = processor.followUp(item, context(item), title, dueAt);
+        var result = processor.followUp(item, context(item, metadata.get(item.key())), title, dueAt);
         if (result.created()) processor.suppressHistory(List.of(item));
         persist();
     }
@@ -215,28 +220,44 @@ final class PersonalTimeline {
         }
     }
 
-    private MessageContext context(RawItem item) {
+    private static boolean outgoing(PrivateMessageStore.Facts facts) {
+        return facts != null && facts.outgoing().orElse(false);
+    }
+
+    private MessageContext context(RawItem item, PrivateMessageStore.Facts facts) {
         var binding = bindings.get(item.key().source());
-        boolean direct = binding.kind() == DwsBinding.Kind.DIRECT;
-        // DWS uses the remote timestamp as revision. Never substitute the time we pulled a page.
-        var base = new MessageContext(direct, false, false, false, Optional.empty(),
-                Optional.of(Instant.ofEpochMilli(item.revision())), Optional.empty());
-        return groups.resolve(item.key().source(), Optional.empty(), base).context();
+        boolean direct = binding.kind() == DwsBinding.Kind.DIRECT && !outgoing(facts);
+        // An old row may contain only the update time, which is unsafe for relative deadlines.
+        var sent = facts == null ? Optional.<Instant>empty() : Optional.of(facts.sentAt());
+        boolean mentioned = facts != null && !outgoing(facts) && facts.mentioned().orElse(false);
+        var sender = facts == null || outgoing(facts) ? Optional.<String>empty() : facts.senderAlias();
+        var base = new MessageContext(direct, mentioned, false, false, Optional.empty(), sent, Optional.empty());
+        return groups.resolve(item.key().source(), sender, base).context();
     }
 
     private void project(SourceKey source, SourceState state) {
         if (Long.valueOf(state.generation()).equals(projected.get(source))) return;
-        var items = db.inbox().items(source);
+        var history = messages.history(source);
+        var items = history.items();
         var changes = new HashMap<ItemKey, MessageFlags>();
         for (var item : items) {
-            var context = context(item);
+            var facts = history.facts().get(item.key());
+            if (outgoing(facts)) {
+                changes.put(item.key(), new MessageFlags(false, false, false, Delivery.SILENT));
+                continue;
+            }
+            var context = context(item, facts);
             var result = processor.project(item, context);
             changes.put(item.key(), new MessageFlags(context.privateChat(), context.mentioned(),
                     context.importantContact() || context.teacher(), result.delivery()));
         }
         persist();
         seen.putAll(marks.observe(items));
-        for (var item : items) originals.put(item.key(), item);
+        for (var item : items) {
+            originals.put(item.key(), item);
+            metadata.remove(item.key());
+        }
+        metadata.putAll(history.facts());
         pages.put(source, items);
         flags.putAll(changes);
         projected.put(source, state.generation());
