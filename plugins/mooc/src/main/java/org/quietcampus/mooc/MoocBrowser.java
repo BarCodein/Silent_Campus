@@ -22,8 +22,6 @@ import static org.quietcampus.mooc.MoocConnector.Signal.*;
 final class MoocBrowser implements Pages {
     private static final String HOME = "https://www.icourse163.org/";
     private static final Pattern LEGACY_TERM = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)|20\\d\\d[-年春秋][^\\n]{0,24}学期");
-    private static final Pattern TERM = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)"
-            + "|20\\d\\d(?:-20\\d\\d学年|年)?(?:春|秋|春季|秋季|第一|第二)学期");
     private static final Pattern TASK = Pattern.compile("作业|测验|测试");
     private static final Pattern PUBLIC_BOOTSTRAP_URL = Pattern.compile(
             "https://mc\\.stu\\.126\\.net/rc/bootstraps/main/bootstrap\\.js(?:%3Ft=|\\?t=)[0-9]{1,32}");
@@ -545,8 +543,8 @@ final class MoocBrowser implements Pages {
                     """, tab.elementHandle())));
             String name = link.innerText().strip();
             if (!name.contains(query.courseHint())) continue;
-            var parent = link.locator("xpath=../..");
-            String info = parent.innerText();
+            var publicCard = primary ? MoocPublicCard.read(link, query.clock()) : null;
+            String info = primary ? publicCard.status() : link.locator("xpath=../..").innerText();
             if (info.contains("已结束") || info.contains("已结课")) continue;
             require(info.contains("学期结束") && !info.contains("未开课"));
             String href = link.getAttribute("href");
@@ -559,33 +557,26 @@ final class MoocBrowser implements Pages {
                 if (primary) require(publicAddress(address));
                 courseKey(address);
             }
-            var group = parent.locator(".term:visible,.semester:visible,[data-role=term]:visible");
-            require(group.count() <= 1);
-            String label = group.count() == 1 ? group.innerText().strip() : "";
-            if (primary) {
-                String range = MoocTerm.interval(info.replace(name, ""), query.clock());
-                if (label.isEmpty()) label = range;
-                else if (!range.isEmpty()) {
-                    require(range.equals(MoocTerm.interval(label, query.clock())));
-                    label = range;
-                } else {
-                    require(TERM.matcher(label).matches());
-                }
-            }
-            if (label.isEmpty()) {
-                var match = (primary ? TERM : LEGACY_TERM).matcher(info.replace(name, ""));
-                if (match.find()) {
-                    label = match.group();
-                    require(!match.find());
-                } else if (!primary) {
-                    var tid = Pattern.compile("[?&](tid|termId)=([0-9]+)").matcher(address);
-                    if (tid.find()) label = "学期 " + tid.group(2);
-                }
-            }
+            String label = primary ? publicCard.term() : legacyLabel(link, info.replace(name, ""), address);
             if (primary) require(!label.isBlank());
             cards.add(new Card(name, label, false, address));
         }
         return new Directory(account, query.section(), List.copyOf(cards));
+    }
+
+    private static String legacyLabel(Locator link, String info, String address) throws InputFailure {
+        var group = link.locator("xpath=../..").locator(".term:visible,.semester:visible,[data-role=term]:visible");
+        require(group.count() <= 1);
+        String label = group.count() == 1 ? group.innerText().strip() : "";
+        if (!label.isEmpty()) return label;
+        var match = LEGACY_TERM.matcher(info);
+        if (match.find()) {
+            label = match.group();
+            require(!match.find());
+            return label;
+        }
+        var tid = Pattern.compile("[?&](tid|termId)=([0-9]+)").matcher(address);
+        return tid.find() ? "学期 " + tid.group(2) : "";
     }
 
     private static String account(Page page, Selection query) throws InputFailure {
@@ -711,9 +702,7 @@ final class MoocBrowser implements Pages {
             var term = course.locator(".term:visible,.semester:visible,[data-role=term]:visible");
             require(term.count() <= 1);
             if (term.count() == 1) {
-                String value = term.innerText().strip();
-                String range = MoocTerm.interval(value, query.clock());
-                require((range.isEmpty() ? value : range).equals(b.group()));
+                require(MoocPublicCard.detail(term, query.clock()).equals(b.group()));
             }
             if (b.group().contains(" 至 ")) require(term.count() == 1);
             if (!expectedCourse.contains("tid=") && !expectedCourse.contains("termId=")

@@ -476,7 +476,7 @@ class MoocDirectoryTest {
     @Test void failedAllowedHomeNavigationIsCountedWithoutTimeout() {
         abortHome = true;
         var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
-                CLOCK, Duration.ofSeconds(3));
+                CLOCK, Duration.ofSeconds(20));
         assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> connector.match(query)).reason());
         assertEquals(1, counts.get("LOAD_FAILED"));
         assertEquals(1, counts.get("NAVIGATION_FAILED"));
@@ -557,13 +557,23 @@ class MoocDirectoryTest {
     @Test void unreviewedRedirectIsBlockedBeforeAnyOtherSection() {
         home = "<script>location.replace('https://www.icourse163.org/unreviewed')</script>";
         var query = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
-                CLOCK, Duration.ofSeconds(3));
+                CLOCK, Duration.ofSeconds(20));
         assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> connector.match(query)).reason());
         assertEquals(1, counts.get("BLOCK_DOCUMENT"));
         assertEquals(1, counts.get("CLOSE"));
         assertFalse(counts.containsKey("DIRECTORY"));
         assertFalse(counts.containsKey("DETAIL"));
         assertFalse(counts.containsKey("NAVIGATION_FAILED"));
+    }
+
+    @Test void secondaryWindowCannotNavigateOutsideTheDirectory() {
+        home = "<script>window.open('/unreviewed')</script><p>等待页面</p>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, this::smoke).reason());
+        assertEquals(List.of(HOME), requests);
+        assertEquals(1, counts.get("BLOCK_DOCUMENT"));
+        assertEquals(1, counts.get("CLOSE"));
+        assertFalse(counts.containsKey("DETAIL"));
+        assertFalse(counts.containsKey("TIMEOUT"));
     }
 
     @Test void readsOnlyVisibleRowsAndResumesAfterFailureAndReopen() throws Exception {
@@ -599,6 +609,7 @@ class MoocDirectoryTest {
             String original = identity;
             for (var wrong : List.of(original.replace("甲", "乙"), original.replace(ACCOUNT, ""),
                     original.replace("id:1", "id:2"),
+                        original.replace("class=term", "aria-hidden=true class=term"),
                     original.replace("第1期", "第2期"))) {
                 identity = wrong;
                 assertEquals(INVALID_DATA, assertThrows(InputFailure.class,

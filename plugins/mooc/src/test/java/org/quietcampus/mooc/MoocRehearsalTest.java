@@ -184,6 +184,64 @@ class MoocRehearsalTest {
         }
     }
 
+    @Test void publicTermMustBelongToOneVisibleUnambiguousCard() throws Exception {
+        try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
+                .setJavaScriptEnabled(false).setAcceptDownloads(false))) {
+            var requests = new ArrayList<String>();
+            context.route("**/*", r -> r.abort());
+            var page = context.newPage();
+            page.onRequest(r -> requests.add(r.resourceType()));
+            var query = new org.quietcampus.api.CourseConnector.Selection(java.nio.file.Path.of(".").toAbsolutePath().normalize(),
+                    "mooc", "合成", Optional.empty(), Optional.empty(), CLOCK, java.time.Duration.ofSeconds(20));
+            String center = "https://www.icourse163.org/home.htm?userId=1";
+            page.route(center, route -> route.fulfill(new com.microsoft.playwright.Route.FulfillOptions()
+                    .setContentType("text/html; charset=utf-8").setBody("""
+                    <span class=j-userName>本人</span><button aria-selected=true>MOOC课程</button>
+                    <main></main>
+                    """)));
+            page.navigate(center);
+            page.evaluate("window.webUser={id:1,nickName:'本人'}");
+            String title = "<div><a href='/learn/demo?tid=7'>合成课</a></div>";
+            String start = "<section>" + title + "距学期结束";
+            String dates = "2026-09-01 至 2027-01-01";
+            String end = "</section>";
+            String label = "<span class=term>第3期</span>";
+            List<String> invalid = List.of(
+                    start + "<div aria-hidden=true>" + label + "</div>" + end,
+                    start + label + "<b>第4期</b>" + end,
+                    start + "<div><a href='/learn/other?tid=8'>邻课</a></div><p>" + dates + "</p>" + end,
+                    start + "<i style='opacity:0'>第3期</i>" + end,
+                    start + "<p>2026-09-01 至</p><p>2027-01-01</p>" + end,
+                    start + "<p>开课时间：2026-09-01</p>" + end,
+                    start + label + "<p>" + dates + "</p>" + end,
+                    start + "<p>2026-09-01 至 <b hidden>2027-01-01</b></p>" + end,
+                    "<section>" + title + label + "<span aria-hidden=true>距学期结束</span>" + end,
+                    "<div>" + title + label + "距学期结束</div>",
+                    start + "<article><p>" + dates + "</p></article>" + end);
+            var accepted = new ArrayList<Integer>();
+            for (int i = 0; i < invalid.size(); i++) {
+                page.locator("main").evaluate("(e, s) => e.innerHTML = s", invalid.get(i));
+                try {
+                    MoocBrowser.cards(page, query).unique(query, false);
+                    accepted.add(i);
+                } catch (InputFailure expected) {
+                    assertEquals(InputFailure.Reason.INVALID_DATA, expected.reason());
+                }
+            }
+            assertEquals(List.of(), accepted, "indeterminate cards accepted");
+            for (String markup : List.of("<p>开课时间：2026年9月1日<br>至 2027年1月1日</p>",
+                    "<span class=term>2026-09-01 至<br>2027-01-01</span>",
+                    "<p><span>2026/9/1</span>—<span>2027.1.1</span></p>")) {
+                page.locator("main").evaluate("(e, s) => e.innerHTML = s", start + markup + end);
+                assertEquals(dates, MoocBrowser.cards(page, query).unique(query, false).group());
+            }
+            page.locator("main").evaluate("(e, s) => e.innerHTML = s",
+                    "<article>" + start + label + end + "<section><p>" + dates + "</p></section></article>");
+            assertEquals("第3期", MoocBrowser.cards(page, query).unique(query, false).group());
+            assertEquals(List.of("document"), requests);
+        }
+    }
+
     @Test void offlineDirectoryListAndOnePassiveQuestion() throws Exception {
         try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
                 .setJavaScriptEnabled(false).setAcceptDownloads(false))) {

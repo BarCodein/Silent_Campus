@@ -150,3 +150,9 @@ var counts = org.quietcampus.api.QuizRehearsal.checked(copy, draft);
 ### 复现与 L2
 
 仓库根运行上文预检及交付命令。预检自身 15、契约 13。最终数值见脚本生成的 plugins/mooc/target-lane-report/verification.json。离线开发中 Maven Unsafe 弃用警告不影响验收。A 用同一 HEAD 执行 & ./tools/Test-DevelopmentLane.ps1 -Lane mooc -CheckReport -Delivery。无需改公共签名。请先复核专用目录、登录账号标签、激活页签、卡片期次或可见课程链接的 tid、导航与只读资源白名单。无 href 的客户端卡片、未识别的账号或期次、未审核路径和非单题回顾都可能被拒绝。只在已有授权内核对，禁止通过放宽身份检查、打开整卷或重试未知提交解决。
+
+## 12 月 31 日 · 单线复核公开课期次
+
+基于 B 的独立断网实验及仓库[先前调研](../../docs/research/mooc-p0.md)。JDK 25、Playwright 现有本机 Chrome、合成 DOM。先在原解析器运行 `MoocRehearsalTest#publicTermMustBelongToOneVisibleUnambiguousCard`，11 个反例中有 7 个被接受（编号 0、1、2、3、8、9、10）。首轮测试本身的路径含点号，规范化后才取得该基线。引入 `MoocPublicCard` 取代公开课固定上溯两级，限制在可识别的单卡、单链接内。隐藏和冲突信息不能提供期次，拒绝跨字段日期，只允许同一个日期字段换行。复测全部拒绝，4 个正例均通过。遇到没有明确边界的模板、多链接、同卡含日期和期号时保守停止，不能保证真实模板一定匹配。
+
+`& ./tools/dev.ps1 verify -Module plugins/mooc -Offline` 85 项和 13 项契约通过，含新增二级窗口拦截与详情隐藏期次。两个只检验阻断分类的合成测试使用通常的 20 秒总预算以隔离浏览器冷启动，保留真实超时测试及原断言。未改认证、网络许可或生产超时。未知 302 仍拒绝。未启用独立实验的 CDP 原型，不能推断保护失联情况下的原型可用性。未读取实站或 SPOC，公开课 L1–L5 仍未证。下一步 A 在授权范围内复核官方只读认证路径及真实单卡片边界，单日期不能绑定。
