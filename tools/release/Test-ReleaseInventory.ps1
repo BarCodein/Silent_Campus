@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Image)
+param([Parameter(Mandatory)][string]$Image, [switch]$RequireModelDependencies)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -16,6 +16,7 @@ function Confirm-ReleaseFile([string]$Relative) {
 $all = @(Get-ChildItem -LiteralPath $path -Recurse -Force)
 foreach ($item in $all) {
     if ($item.LinkType -or $item.Name -match '^(\.local|p0|dws-p0|test-classes)$|\.(db|sqlite|qc|dpapi|pem|pfx|key|log|ps1|cmd|bat|java|cs)$' -or
+            ($item.Extension -eq '.jar' -and [IO.Path]::GetRelativePath($path,$item.FullName) -cnotmatch '^(?:app\\(?:fx\\)?[^\\]+\.jar|runtime\\lib\\jrt-fs\.jar)$') -or
             ($item.Extension -eq '.exe' -and $item.FullName -ne (Join-Path $path 'QuietCampus.exe'))) {
         throw 'Unexpected link, user data or external executable.'
     }
@@ -43,7 +44,7 @@ foreach ($term in 'OpenJFX 21.0.8','Classpath Exception','SQLite JDBC 3.49.1.0',
 if (!(Select-String -LiteralPath "$path/app/legal/SQLite-LICENSE.txt" -Pattern 'Apache License' -Quiet)) {
     throw 'Expected Apache license text.'
 }
-$libs = @(Get-ChildItem -LiteralPath "$path/app" -Filter '*.jar' -Recurse -File)
+$libs = @(Get-ChildItem -LiteralPath "$path/app" -Filter '*.jar' -Recurse -File -Force)
 foreach ($id in 'core','demo','desktop','dingtalk','domain','plugin-api','storage-sqlite') {
     if (@($libs | Where-Object Name -Match ('^' + $id + '-\d+\.\d+\.\d+(-SNAPSHOT)?\.jar$')).Count -ne 1) {
         throw "Missing or duplicate application module $id"
@@ -53,7 +54,11 @@ foreach ($lib in 'fx/javafx-base-21.0.8-win.jar','fx/javafx-graphics-21.0.8-win.
     'fx/javafx-controls-21.0.8-win.jar','sqlite-jdbc-3.49.1.0.jar','json-simple-3.0.2.jar') {
     Confirm-ReleaseFile "app/$lib"
 }
-if ($libs.Count -ne 13) { throw 'Unexpected class path.' }
+$config = Get-Content -LiteralPath "$path/app/QuietCampus.cfg" -Encoding UTF8
+# Legacy images predate these dependencies. A partial or stripped current image must not pass as legacy.
+$hasModel = $RequireModelDependencies -or $notice -match 'Gson|Error Prone|error_prone_annotations' -or
+    ($libs.Name -match '^(gson|error_prone_annotations)-') -or ($config -match '(gson|error_prone_annotations)-')
+if ($libs.Count -notin 13,15) { throw 'Unexpected class path.' }
 foreach ($lib in $libs) {
     $archive = [IO.Compression.ZipFile]::OpenRead($lib.FullName)
     try {
@@ -68,6 +73,14 @@ foreach ($lib in $libs) {
                 if (!$reader.ReadToEnd().Contains('QUIETCAMPUS_DWS')) { throw 'Review changed DWS lookup policy.' }
             } finally { $reader.Dispose() }
         }
+        if ($lib.Name -match '^core-' -and !$hasModel) {
+            $pom = $archive.GetEntry('META-INF/maven/org.quietcampus/core/pom.xml')
+            if ($pom) {
+                $reader = [IO.StreamReader]::new($pom.Open(),[Text.Encoding]::UTF8)
+                try { $hasModel = $reader.ReadToEnd() -match '<artifactId>\s*gson\s*</artifactId>' }
+                finally { $reader.Dispose() }
+            }
+        }
         if ($lib.Name -eq 'sqlite-jdbc-3.49.1.0.jar') {
             foreach ($license in 'LICENSE','LICENSE.zentus') {
                 $stream = $archive.GetEntry("META-INF/maven/org.xerial/sqlite-jdbc/$license").Open()
@@ -79,6 +92,35 @@ foreach ($lib in $libs) {
         }
     } finally { $archive.Dispose() }
 }
+if ($hasModel) {
+    if ($libs.Count -ne 15) { throw 'Expected both model dependencies.' }
+    if ($RequireModelDependencies -and 'java.compiler' -notin $modules) { throw 'Missing annotation API runtime module.' }
+    $pair = @{
+        'gson-2.12.1.jar' = 'com/google/code/gson/gson/2.12.1'
+        'error_prone_annotations-2.36.0.jar' = 'com/google/errorprone/error_prone_annotations/2.36.0'
+    }
+    foreach ($name in $pair.Keys) {
+        if ($name -cnotin $libs.Name) { throw "Missing exact dependency $name" }
+        Confirm-ReleaseFile "app/$name"
+        $cached = Get-Item -LiteralPath (Join-Path $PSScriptRoot "../../.local/m2/$($pair[$name])/$name") -Force
+        if ($cached.LinkType -or $cached.PSIsContainer -or
+            (Get-FileHash -LiteralPath $cached.FullName).Hash -ne (Get-FileHash -LiteralPath "$path/app/$name").Hash) {
+            throw "Maven cache mismatch for $name"
+        }
+    }
+    foreach ($term in 'Gson 2.12.1（com.google.code.gson:gson）采用 Apache License 2.0。','Copyright 2008 Google LLC',
+        'Error Prone Annotations 2.36.0（com.google.errorprone:error_prone_annotations）采用 Apache License 2.0。',
+        'Copyright 2015 The Error Prone Authors.','Apache 2.0 许可正文见同目录 SQLite-LICENSE.txt。') {
+        if ($term -cnotin ($notice -split '\r?\n')) { throw 'Missing versioned Apache license notice.' }
+    }
+    $actual = @($config | Where-Object { $_ -match '^\s*app\.classpath\s*=' })
+    $expected = @($libs | Where-Object DirectoryName -EQ (Join-Path $path 'app') |
+        ForEach-Object { 'app.classpath=$APPDIR\' + $_.Name })
+    if ($expected.Count -ne 12 -or $actual.Count -ne $expected.Count -or
+        (Compare-Object -ReferenceObject $expected -DifferenceObject $actual -CaseSensitive)) {
+        throw 'Launcher class path differs from packaged JARs.'
+    }
+} elseif ($libs.Count -ne 13) { throw 'Unexpected legacy class path.' }
 $powerShell = Test-Path -LiteralPath "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -PathType Leaf
 if (!$powerShell) { throw 'Windows PowerShell required for encrypted offline practice.' }
 Write-Host "RELEASE_INVENTORY_OK runtimeLicenses=$($modules.Count) jars=$($libs.Count) dws=bundled-no powershell=present"

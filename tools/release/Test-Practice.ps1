@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Image)
+param([Parameter(Mandatory)][string]$Image, [switch]$Study)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -57,9 +57,17 @@ function Wait-PracticeWindow($App,[string]$Title) {
 }
 
 function Invoke-SelectorProbe($Window,[string]$CasePath,[string]$Action) {
-    $child = New-PracticeProcess $probe $CasePath @("$($Window.Id)",$exe,$Action)
+    $options = @("$($Window.Id)",$exe,$Action)
+    if ($Action -eq 'study') {
+        if ($Window.MainWindowTitle -cne 'QuietCampus · 离线体验' -or !$Window.MainWindowHandle) {
+            throw 'Offline study window unavailable.'
+        }
+        $options += $Window.MainWindowHandle.ToInt64().ToString([Globalization.CultureInfo]::InvariantCulture)
+    }
+    $child = New-PracticeProcess $probe $CasePath $options
     try {
-        if (!$child.WaitForExit(22000)) { throw 'Selector probe timed out.' }
+        $timeout = if ($Action -eq 'study') { 65000 } else { 22000 }
+        if (!$child.WaitForExit($timeout)) { throw "Window probe timed out at $Action." }
         if ($child.ExitCode -ne 0) { throw "Selector check failed at $Action ($($child.ExitCode))." }
     } finally {
         if (!$child.HasExited) { $child.Kill() }
@@ -97,6 +105,10 @@ function Test-PracticeCase([string]$Name) {
         }
         $offline = Wait-PracticeWindow $app 'QuietCampus · 离线体验'
         if (!(Test-Path -LiteralPath $db) -or !(Test-Path -LiteralPath $profile)) { throw 'Incomplete offline profile.' }
+        if ($Study -and $Name -eq '恢复') {
+            Invoke-SelectorProbe $offline $dir 'study'
+            $offline = Wait-PracticeWindow $app 'QuietCampus · 离线体验'
+        }
         if (!$offline.CloseMainWindow() -or !$app.WaitForExit(18000) -or $app.ExitCode -ne 0) { throw 'Offline exit failed.' }
         if ($errors.Result -match 'Exception in thread|NoClassDefFoundError|UnsatisfiedLinkError') { throw 'Offline exception.' }
         if (Test-Path -LiteralPath (Join-Path $dir 'QuietCampus/Personal')) { throw 'Unexpected personal directory.' }
@@ -112,4 +124,5 @@ function Test-PracticeCase([string]$Name) {
 
 Test-PracticeCase '初次'
 Test-PracticeCase '恢复'
+if ($Study) { Write-Host 'PRACTICE_STUDY_OK imported=5 filled=4 verified=4/5 ui=not-submitted draft=discarded' }
 Write-Host 'PRACTICE_TEST_OK direct=1 selector=1 warning=1 retry=1'

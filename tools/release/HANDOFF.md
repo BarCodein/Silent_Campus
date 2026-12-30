@@ -1,5 +1,37 @@
 # 04 · Windows x64 本地交付
 
+## Gson 与 Error Prone Annotations 运行依赖
+
+新的 `Build-Portable.ps1` 要求 14 个选定依赖，加上主程序后 `app` 含 15 个 JAR。新增的两个文件必须同时存在，并逐一对照 `.local/m2` 中对应构件的 SHA-256。仓库的第三方声明按两个构件自带 POM 和清单补充版权、版本、项目地址及 Apache License 2.0，共用随包的 `app/legal/SQLite-LICENSE.txt` 许可正文。
+
+| Maven 构件 | 本机已核对的 SHA-256 |
+| --- | --- |
+| `com.google.code.gson:gson:2.12.1` | `EBEE13D5FB7477CD7F1CC010E0C356DF8CA80709715248DA97F79E35CCB4FBEC` |
+| `com.google.errorprone:error_prone_annotations:2.36.0` | `77440E270B0BC9A249903C5A076C36A722C4886CA4F42675F2903A1C53ED61A5` |
+
+本机 JDK 的 `jar --describe-module` 和 `jdeps` 确认注解库引用 `javax.lang.model.element.Modifier`。新构建加入运行时 API 模块 `java.compiler`，继续排除 `jdk.compiler` 和 `javac`。构建脚本自动调用 `Test-ReleaseInventory.ps1 -Image $image -RequireModelDependencies`，要求两项依赖、版本及版权声明、运行时 API、随包许可与启动类路径一致。
+
+不带新开关时仍兼容旧版 13 个 JAR 的镜像。发现新依赖、对应声明、启动配置或核心 JAR 内 POM 的 Gson 依赖时，必须提供完整的新依赖对。新镜像复验请保留构建机本地 Maven 缓存。
+
+2026-12-30 在隔离目录复用 `7c3b5c214a27` 的合成镜像副本，旧镜像 13 个 JAR、新依赖与清单样本 15 个 JAR 均通过。另在副本中模拟新增运行时模块声明并复制本机 JDK 的模块许可，严格库存检查通过。独立执行打包前只读依赖筛选，完整 14 项通过，7 项负例被拒绝。库存 17 项负例覆盖单缺、双缺、错版、缓存不符、额外 JAR、声明和版权缺失、启动配置或 API 缺失等。未运行打包或启动程序，未修改原镜像。实际构建和启动验收由 01 负责。
+
+## 便携包离线小测黑盒验证
+
+在 Windows 可交互桌面、PowerShell 7.2 或以上环境运行。指定已审核的便携镜像目录。省略 `-Study` 保持原离线初次启动、缺配置保护与重试检查。
+
+```powershell
+$image = '.local/release/04/7c3b5c214a27/便携 应用/QuietCampus'
+& ./tools/release/Test-Practice.ps1 -Image $image -Study
+```
+
+附加流程仅在隔离的合成工作区恢复成功后执行。PowerShell 把本次启动的可执行文件路径、进程和已确认的离线主窗口句柄传给探针。探针再次核对所属进程、标题和可见性，只查找该窗口所属线程的唯一“作业与小测”窗口。按钮通过 UI Automation 调用，关闭请求仅投递给已核对的工作台。未使用全局键鼠，也不操作其他应用。
+
+2026-12-30 实测镜像 `7c3b5c214a27` 的清单检查、初次启动、缺少配置时保留合成库、恢复配置后选择离线体验和正常退出均通过。首轮由探针重新查找主窗口时未通过句柄复核，停止在打开工作台之前。改为传入启动脚本已确认的窗口句柄后，使用全新隔离目录复验通过。
+
+- 从“作业与小测”进入“小测助手”，点击“读取样卷”，确认替换当前示例。核对插件读入 5 题，可核算 4 题。
+- 点击“填入空题”后核对已填 4 题、待填 1 题。点击“核对题号”后，窗口明确显示批次、题号和选项一致，已核对 4 / 5 题的答案归属，未判分、未提交。关闭工作台并选择“放弃修改”，确认回到离线主窗口。
+- 成功标记为 `PRACTICE_STUDY_OK imported=5 filled=4 verified=4/5 ui=not-submitted draft=discarded` 和 `PRACTICE_TEST_OK direct=1 selector=1 warning=1 retry=1`。未连接教学平台、选择个人工作区或读取真实资料。“未提交”来自窗口回执，未进行网络抓包或外部服务审计。
+
 ## S–U · 课程源码、归档验收与 Windows 使用说明
 
 在仓库根目录使用 PowerShell 7.2 以上、Git、完整 JDK 和已有 .local/m2。01 先选定已审核的本地交付提交。命令只接受 7 至 40 位十六进制的本地提交哈希，建议使用完整哈希。下面的参考提交用于重放，发布时应换成包含最新版文档及工具的交付提交。

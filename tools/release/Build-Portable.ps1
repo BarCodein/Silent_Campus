@@ -39,32 +39,41 @@ function Assert-ReleaseJar([string]$Path, [bool]$Internal) {
     } finally { $zip.Dispose() }
 }
 
-$files = @(Get-ChildItem -LiteralPath $lib -File -Filter '*.jar')
-$allowed = @('domain','plugin-api','core','storage-sqlite','desktop','demo','dingtalk','json-simple','sqlite-jdbc',
-    'javafx-base','javafx-graphics','javafx-controls')
+$files = @(Get-ChildItem -LiteralPath $lib -File -Filter '*.jar' -Force)
+$internal = @('domain','plugin-api','core','storage-sqlite','desktop','demo','dingtalk')
+$external = @{
+    'json-simple' = 'com/github/cliftonlabs/json-simple/3.0.2/json-simple-3.0.2.jar'
+    'sqlite-jdbc' = 'org/xerial/sqlite-jdbc/3.49.1.0/sqlite-jdbc-3.49.1.0.jar'
+    'gson' = 'com/google/code/gson/gson/2.12.1/gson-2.12.1.jar'
+    'error_prone_annotations' = 'com/google/errorprone/error_prone_annotations/2.36.0/error_prone_annotations-2.36.0.jar'
+}
+foreach ($name in 'javafx-base','javafx-graphics','javafx-controls') {
+    $external[$name] = "org/openjfx/$name/21.0.8/$name-21.0.8-win.jar"
+}
 $selected = [ordered]@{}
 foreach ($file in $files) {
     if ($file.Name -cmatch '^javafx-(base|graphics|controls)-21\.0\.8\.jar$') { continue }
-    if ($file.Name -cnotmatch '^(?:(domain|plugin-api|core|storage-sqlite|desktop|demo|dingtalk)-\d+\.\d+\.\d+(?:-SNAPSHOT)?|(json-simple)-3\.0\.2|(sqlite-jdbc)-3\.49\.1\.0|(javafx-(?:base|graphics|controls))-21\.0\.8-win)\.jar$') {
+    if ($file.Name -cnotmatch '^(?<id>[a-z_-]+)-\d+\.\d+\.\d+(?:\.\d+)?(?:-SNAPSHOT|-win)?\.jar$') {
         throw 'Unexpected dependency. Review the allowlist before packaging.'
     }
-    $id = @($Matches[1],$Matches[2],$Matches[3],$Matches[4]) | Where-Object { $_ }
+    $id = $Matches['id']
     if ($selected.Contains($id) -or $file.LinkType) { throw 'Repeated or linked dependency.' }
-    if ($id -notin $allowed[0..6]) {
-        $coordinate = switch ($id) {
-            'json-simple' { 'com/github/cliftonlabs/json-simple/3.0.2' }
-            'sqlite-jdbc' { 'org/xerial/sqlite-jdbc/3.49.1.0' }
-            default { "org/openjfx/$id/21.0.8" }
+    if ($id -cin $internal) {
+        if ($file.Name -cnotmatch '-\d+\.\d+\.\d+(?:-SNAPSHOT)?\.jar$') { throw 'Unexpected project JAR version.' }
+    } else {
+        if (!$external.ContainsKey($id) -or $file.Name -cne [IO.Path]::GetFileName($external[$id])) {
+            throw 'Unexpected dependency. Review the allowlist before packaging.'
         }
-        $cached = Join-Path $root ".local/m2/$coordinate/$($file.Name)"
-        if ((Get-FileHash -LiteralPath $cached).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+        $cached = Get-Item -LiteralPath (Join-Path $root ".local/m2/$($external[$id])") -Force
+        if ($cached.LinkType -or $cached.PSIsContainer -or
+            (Get-FileHash -LiteralPath $cached.FullName).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
             throw 'Third party JAR differs from the local Maven cache.'
         }
     }
-    Assert-ReleaseJar $file.FullName ($id -in $allowed[0..6])
+    Assert-ReleaseJar $file.FullName ($id -cin $internal)
     $selected[$id] = $file
 }
-foreach ($id in $allowed) { if (!$selected.Contains($id)) { throw "Missing dependency $id" } }
+foreach ($id in ($internal + @($external.Keys))) { if (!$selected.Contains($id)) { throw "Missing dependency $id" } }
 $bytecode = & "$jdkRoot/bin/javap.exe" -c -classpath $classes $main
 if ($LASTEXITCODE -or !(($bytecode -join ' ') -match 'WorkspaceLauncher\.open:')) { throw 'Expected workspace selector in main entry point.' }
 
@@ -87,7 +96,8 @@ if ($LASTEXITCODE) { throw 'Cannot assemble the application JAR.' }
 foreach ($name in $selected.Keys) {
     if (!$name.StartsWith('javafx-')) { [IO.File]::Copy($selected[$name].FullName,(Join-Path $inputDir $selected[$name].Name)) }
 }
-$modules = 'java.desktop,java.sql,java.logging,java.management,java.naming,java.net.http,java.scripting,java.xml,jdk.charsets,jdk.crypto.ec,jdk.crypto.mscapi,jdk.localedata,jdk.unsupported,jdk.zipfs'
+# error_prone_annotations uses javax.lang.model.element.Modifier. The API module does not include javac.
+$modules = 'java.compiler,java.desktop,java.sql,java.logging,java.management,java.naming,java.net.http,java.scripting,java.xml,jdk.charsets,jdk.crypto.ec,jdk.crypto.mscapi,jdk.localedata,jdk.unsupported,jdk.zipfs'
 $options = @('--type','app-image','--name','QuietCampus','--input',$inputDir,'--dest',$outputDir,
     '--main-jar','quietcampus.jar','--main-class',$main,'--app-version',$Version,'--vendor','QuietCampus',
     '--add-modules',$modules,'--java-options','--module-path=$APPDIR/fx',
@@ -114,7 +124,7 @@ try {
 if (Get-ChildItem -LiteralPath $image -File -Recurse | Where-Object Name -Match '^(javac|jpackage|jdeps|jlink|jdb|jar|java|javaw)\.exe$|\.(java|ps1|log|db|pfx|qc|pem|key)$') {
     throw 'Unexpected payload in the application image.'
 }
-& "$PSScriptRoot/Test-ReleaseInventory.ps1" -Image $image
+& "$PSScriptRoot/Test-ReleaseInventory.ps1" -Image $image -RequireModelDependencies
 # Freeze exactly this clean tree before any launch. Installers never re-collect a used image.
 $zipPath = Join-Path $run "QuietCampus-$Version-windows-x64.zip"
 [IO.Compression.ZipFile]::CreateFromDirectory($image, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)

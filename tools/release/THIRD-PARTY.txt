@@ -8,6 +8,12 @@ SQLite JDBC 3.49.1.0 请见 SQLite-LICENSE.txt、SQLite-LICENSE.zentus.txt 及�
 https://github.com/xerial/sqlite-jdbc
 JSON.simple 3.0.2 采用 Apache License 2.0。
 https://github.com/cliftonlabs/json-simple
+Gson 2.12.1（com.google.code.gson:gson）采用 Apache License 2.0。
+Copyright 2008 Google LLC
+https://github.com/google/gson
+Error Prone Annotations 2.36.0（com.google.errorprone:error_prone_annotations）采用 Apache License 2.0。
+Copyright 2015 The Error Prone Authors.
+https://github.com/google/error-prone
 https://www.apache.org/licenses/LICENSE-2.0
 Apache 2.0 许可正文见同目录 SQLite-LICENSE.txt。
 
