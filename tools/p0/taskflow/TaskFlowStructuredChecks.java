@@ -38,7 +38,7 @@ final class TaskFlowStructuredChecks {
               <label><input type=checkbox value=n1><code>n1</code><span>7</span></label>
               <label><input type=checkbox value=n6><code>n6</code><span>8</span></label></fieldset>
             """;
-    private static final String HTML = HEADER + "<main>" + SINGLE + MULTIPLE + """
+    static final String HTML = HEADER + "<main>" + SINGLE + MULTIPLE + """
             <fieldset data-id=q12><legend><code>q12</code><span>判断</span></legend><p>圆有四条边。</p>
               <label><input type=radio value=yes><code>yes</code><span>正确</span></label>
               <label><input type=radio value=no><code>no</code><span>错误</span></label></fieldset>
@@ -52,7 +52,7 @@ final class TaskFlowStructuredChecks {
     // This independent expectation deliberately uses non-sequential, non-alphabetical identifiers.
     private static final Target TARGET = new Target(new ItemKey(
             new SourceKey("taskflow.preview", "student-a", "course-x"), "quiz-p"), 7, "preview-a");
-    private static final Sheet EXPECTED = new Sheet(TARGET, List.of(
+    static final Sheet EXPECTED = new Sheet(TARGET, List.of(
             new Question("q19", Kind.SINGLE, "哪个图形有四条边？", List.of(new Choice("c8", "圆"), new Choice("c2", "方"))),
             new Question("q3", Kind.MULTIPLE, "哪些是偶数？", List.of(
                     new Choice("n9", "4"), new Choice("n1", "7"), new Choice("n6", "8"))),
@@ -99,7 +99,7 @@ final class TaskFlowStructuredChecks {
         return new Question(id, kind, text(card.locator("p")), choices);
     }
 
-    private record Preview(Page page) implements QuizInput {
+    record Preview(Page page) implements QuizInput {
         public String id() { return TARGET.item().source().pluginId(); }
         public int apiMajor() { return API_MAJOR; }
         public Origin origin() { return Origin.DEMO; }
@@ -143,6 +143,9 @@ final class TaskFlowStructuredChecks {
         // Keep the exact ordered records. Sorting by ID or comparing only the text loses changes.
         return reviewed.equals(input.read(reviewed.target()));
     }
+
+    static String reorderedQuestions() { return HTML.replace(SINGLE + MULTIPLE, MULTIPLE + SINGLE); }
+    static String reorderedChoices() { return HTML.replace(FIRST + SECOND, SECOND + FIRST); }
 
     private static void check(boolean ok, String label) {
         if (!ok) throw new AssertionError(label);
@@ -205,7 +208,7 @@ final class TaskFlowStructuredChecks {
             check(confirmed(reviewed, reread), "same sheet in a fresh page");
             // Each of these is individually well formed. Never reuse review across a structural change.
             for (String changed : List.of(
-                    HTML.replace(SINGLE + MULTIPLE, MULTIPLE + SINGLE), HTML.replace(FIRST + SECOND, SECOND + FIRST),
+                    reorderedQuestions(), reorderedChoices(),
                     HTML.replace("q19", "q24"), HTML.replace("c8", "c9"), HTML.replace("四条", "三条"),
                     HTML.replace(">方<", ">三角形<"), HTML.replace(MULTIPLE, ""))) {
                 replay.setContent(changed);
