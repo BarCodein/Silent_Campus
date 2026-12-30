@@ -7,9 +7,12 @@
 ### 给 01 的集成约定
 
 - [WorkspaceLauncher.open](src/main/java/org/quietcampus/desktop/WorkspaceLauncher.java) 接收 `Starter`。选择前不访问工作区，后台调用 `WorkspaceWindow.Handle start(Mode mode) throws Exception`。按 `OFFLINE`、`PERSONAL` 创建隔离的宿主并返回窗口句柄。加载失败时由宿主清理未移交的资源，启动器显示通用错误并可重试。返回的 `CompletionStage<Void>` 在取消或选中的窗口关闭后完成。加载时退出会中断启动线程，宿主需响应中断。不要在此调用独立启动 JavaFX 的旧演示。
+- 独立体验入口（例如宿主 `--practice`）在 `open` 返回后调用 `handle.markOffline()` 标识合成数据。它只修改窗口标题和左上角标识，数据隔离和关闭真实监测仍由宿主负责。
 - [WorkspaceWindow.open](src/main/java/org/quietcampus/desktop/WorkspaceWindow.java) 接收 `WorkspaceSnapshot initial, Clock clock, WorkspaceHost host`。句柄提供 `ready()`、`closed()`、`publish(snapshot)`、`restore()`、`close()` 和 `notifyUrgent`。避免在 FX 线程阻塞等待。主动退出会在后台执行一次宿主 `close()`，仅隐藏到托盘时不会执行。
 - [WorkspaceSnapshot](src/main/java/org/quietcampus/desktop/WorkspaceSnapshot.java) 支持四、六、八、九参构造。依次为 `revision, items, tasks, states`，追加 `settings, focus`，追加 `activity, flags`，最后可追加 `deadlineCandidates`。每次推送或命令回执都按提交顺序使用更高版本的完整快照。读取失败可异常完成以保留上次快照。单个来源失败仍须带上允许读取的缓存及真实状态，删除的范围不会从旧版本补回。候选可用 `TaskProcessor.deadlineCandidates(id)`，若该任务没有候选映射，才回退到当前任务和原始记录的结构化截止。界面不猜测日期。
 - [WorkspaceHost](src/main/java/org/quietcampus/desktop/WorkspaceHost.java) 默认只读，`capabilities()` 声明可用命令。后台调用 `execute(WorkspaceCommand)`，宿主复核权限、任务身份和版本，负责持久化、异步刷新与重试。刷新、完成和重开、截止确认、提醒、专注、设置对应 `Refresh, Status, Deadline, Reminder, Focus, Settings`。已配置来源还可传 `SourceActivity(paused, syncing, canPause)`，宿主实现 `setPaused(SourceKey, boolean)`。暂停不等于清空记录。无来源、未初始化、失效、断连、同步中及已同步为空均有独立说明。
+- 手工任务单独启用 `supportsManualTasks()`，保留原命令种类。宿主实现 `createTask(UUID id, String title, Optional<Instant> dueAt)`、`editTask(Task expected, String title, Optional<Instant> dueAt)`、`cancelTask(Task expected)`，均返回 `CompletionStage<WorkspaceSnapshot>`。只允许编辑或取消无平台依据的 OPEN、COMPLETED 任务。提交失败后同一表单只允许用冻结的原始字段与 UUID 重试。宿主须复核任务版本，再交给 `LocalTaskEditor`。
+- [SourceActivity](src/main/java/org/quietcampus/desktop/SourceActivity.java) 可追加 `Live live, SourcePreferences preferences, boolean canConfigure, boolean canLabelContact`。只有私聊对端可以标记身份。群来源须使用七参构造并传 `canLabelContact=false`，界面只显示别名。六参构造按私聊兼容，三参构造关闭设置和角色标记。配置回调 `configureSource(SourceKey source, SourcePreferences expected, SourcePreferences desired)` 返回完整快照，宿主必须再次校验范围、角色权限和原值。名称只用于显示与搜索，授权和定位始终使用完整 key。监听状态和最近读取结果分开显示。
 - `MessageFlags(privateChat, mentioned, importantContact, delivery)` 只传可信分类和规则最终分级。无需联系人名单。先推送工作区，再 `notifyUrgent(eventId, UUID)` 或 `notifyUrgent(eventId, ItemKey)`。非任务消息须有 URGENT 标记，静默消息只保留在收件箱。弹窗关闭不等于确认，确认不改变任务进度，`Reminder.snoozeUntil()` 为空表示确认。去重和延期由宿主持久化并在到期后重投。窗口在内存中按目标合并并保留最近 1024 个处理结果。
 - [WorkspaceSettings](src/main/java/org/quietcampus/desktop/WorkspaceSettings.java) 保留五、九参，十参末尾为 `collectUsage`，旧构造及默认值均关闭统计。只在已保存同意且专注计时有效时由宿主创建 [ForegroundApps](src/main/java/org/quietcampus/desktop/ForegroundApps.java) 并调用 `start(Consumer<String>)`。一个实例限一次，撤销、专注结束、窗口退出时 `close()`。约每秒回调小写可执行文件名，空串须中断归属。首帧前、子进程不可用或关闭后 `available()` 为假。Windows 使用单个按需启动的系统 PowerShell 子进程，只读取前台模块基本名，不读取标题、路径、命令行或键盘内容。宿主负责将名称映射为本地别名、按时段累计并回传 `FocusStats`，不可用时仍可计时。
 
@@ -20,6 +23,9 @@
 3. 详情中 Page Up、Page Down、Home、End 翻页。Ctrl + Enter 打开第一条关联项，也可直接点击其他关联项。Alt + 左方向键返回前次阅读位置并恢复筛选。冲突任务需主动选择候选时间才可确认。完成和重开只修改本地状态。
 4. 紧急提醒默认隐藏标题，私聊始终仅显示通用提示。可打开任务或原文、稍后提醒、确认已读。关闭弹窗后可从底栏重开。默认关闭退出；开启托盘并成功安装后，关闭会留在后台，托盘可恢复或明确退出。无托盘时底栏提示关闭退出，顶部“退出”始终可用。
 5. 在专注页选择时长，点“管理统计权限”进入设置。只有勾选“专注期间统计前台应用使用时间”并保存后才授权。取消勾选并保存可随时停止统计。自定义关键词每行一个。后台设置改变时保留草稿，需核对最新设置再保存。
+6. 在任务页选择“新建任务”或按 Ctrl + N。截止按窗口时区填写，如 `2027-01-08 18:00`，留空表示无截止。时区跳时、回拨造成的无效或歧义时刻会被拒绝。编辑可改标题、改期或清空截止，保留完成状态。取消前需二次确认，记录仍保留。若提交后失去回执，直接点“重试”，关闭后请先刷新核对。
+7. 来源页可核对未开启、连接中、实时监听、轮询补拉、需登录五种状态。在允许操作的来源下选择“来源设置”，本地显示名最长 128 个字符，清空可恢复默认名称。仅在核实私聊对端后勾选“重要联系人”或“教师来源”。编辑期间权限撤销会自动关闭旧对话框。
+8. 今日、任务、收件箱和简报给通用标题补充单行预览，任务优先展示最近一条有正文的依据。原文搜索不受预览长度限制，提醒弹窗不会使用预览文本。
 
 普通模块验证会清理本模块构建目录。随后单独运行可见窗口验收并保留合成截图。每组窗口测试独立初始化 JavaFX，须使用不同测试进程。
 
@@ -35,6 +41,8 @@ try {
 ```
 
 截图只取测试进程的合成 JavaFX 场景，保存在忽略目录 `desktop/target-desktop/ui-checks/`。可查看 `launcher.png`、`workspace.png`、`workspace-dark.png`、`workspace-compact.png`、`workspace-links.png`、`workspace-sources.png` 和 `workspace-focus.png`。不加入版本管理。窗口测试覆盖 4,002 条合成记录、窄屏长文、跨日搜索、同号不同来源、静默与重复投递、异步结果乱序、暂停失败重试、设置冲突、显式统计授权与撤销、启动器重试及托盘替身。系统 PowerShell 管道仅使用固定合成返回值验证，真实桌面采样、原生托盘和个人宿主端到端由 01 根据授权另行联测。
+
+新增合成截图同在上述目录。启动错误可见 `launcher-retry.png`，列表摘要和隐私弹窗为 `workspace-preview.png`、`workspace-notice.png`，统计授权为 `workspace-permission.png`。手工任务和来源可查看 `workspace-create.png`、`workspace-live.png`、`workspace-source-settings.png`、`workspace-group.png`。
 
 ## 旧演示与夜间验收记录
 

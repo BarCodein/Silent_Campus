@@ -72,6 +72,9 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     private static final String POPUP = "QuietCampus · 紧急提醒";
     private final LinkedBlockingQueue<Call> calls = new LinkedBlockingQueue<>();
     private final LinkedBlockingQueue<Pause> pauses = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<Manual> edits = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<Configure> configs = new LinkedBlockingQueue<>();
+    private boolean manual;
     private final AtomicInteger closes = new AtomicInteger();
     private final AtomicInteger removals = new AtomicInteger();
     private WorkspaceWindow.Handle handle;
@@ -85,6 +88,9 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
 
     private record Call(WorkspaceCommand command, CompletableFuture<WorkspaceSnapshot> result) {}
     private record Pause(SourceKey key, boolean paused, CompletableFuture<WorkspaceSnapshot> result) {}
+    private record Manual(ManualChange request, CompletableFuture<WorkspaceSnapshot> result) {}
+    private record Configure(SourceKey key, SourcePreferences expected, SourcePreferences desired,
+                             CompletableFuture<WorkspaceSnapshot> result) {}
 
     private static RawItem item(SourceKey source, String title, int hours) {
         return new RawItem(new ItemKey(source, title), 1, RawItem.Kind.ANNOUNCEMENT, title,
@@ -119,6 +125,40 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
         var reply = new CompletableFuture<WorkspaceSnapshot>();
         calls.add(new Call(command, reply));
         return reply;
+    }
+
+    @Override
+    public boolean supportsManualTasks() { return manual; }
+
+    private CompletionStage<WorkspaceSnapshot> manual(ManualChange change) {
+        assertFalse(Platform.isFxApplicationThread());
+        var result = new CompletableFuture<WorkspaceSnapshot>();
+        edits.add(new Manual(change, result));
+        return result;
+    }
+
+    @Override
+    public CompletionStage<WorkspaceSnapshot> createTask(UUID id, String title, Optional<Instant> dueAt) {
+        return manual(new ManualChange(id, null, title, dueAt, false));
+    }
+
+    @Override
+    public CompletionStage<WorkspaceSnapshot> editTask(Task expected, String title, Optional<Instant> dueAt) {
+        return manual(new ManualChange(expected.id(), expected, title, dueAt, false));
+    }
+
+    @Override
+    public CompletionStage<WorkspaceSnapshot> cancelTask(Task expected) {
+        return manual(new ManualChange(expected.id(), expected, expected.title(), expected.dueAt(), true));
+    }
+
+    @Override
+    public CompletionStage<WorkspaceSnapshot> configureSource(SourceKey source, SourcePreferences expected,
+                                                              SourcePreferences desired) {
+        assertFalse(Platform.isFxApplicationThread());
+        var result = new CompletableFuture<WorkspaceSnapshot>();
+        configs.add(new Configure(source, expected, desired, result));
+        return result;
     }
 
     @Override
@@ -800,6 +840,167 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
         click("退出");
         active.toCompletableFuture().get(5, TimeUnit.SECONDS);
         assertTrue(fx(() -> find(title).isEmpty()));
+    }
+
+    @Test
+    void manualTaskRetriesSameIntentAfterLostReceiptThenEditsAndCancels() throws Exception {
+        manual = true;
+        open(data(1, CONFLICT));
+        click("任务");
+        assertTrue(fx(() -> scene.getRoot().lookupAll(".button").stream().map(Button.class::cast)
+                .noneMatch(b -> b.getText().equals("编辑任务"))));
+        key(KeyCode.N, true);
+        var main = scene;
+        scene = fx(() -> find("QuietCampus · 新建任务").orElseThrow().getScene());
+        click("保存任务");
+        assertTrue(fx(() -> contains(scene, "请输入任务标题")));
+        run(() -> {
+            ((TextField) scene.lookup("#manual-title")).setText("合成复习计划");
+            ((TextField) scene.lookup("#manual-due")).setText("2026-12-30 19:00");
+        });
+        snapshot("workspace-create");
+        click("保存任务");
+        click("保存任务");
+        var submitted = edits.poll(4, TimeUnit.SECONDS);
+        assertNotNull(submitted);
+        assertTrue(edits.isEmpty());
+        var request = submitted.request();
+        assertEquals(Optional.of(NOW.plusSeconds(10800)), request.dueAt());
+        var created = new Task(request.id(), request.title(), request.dueAt(), Task.Status.OPEN,
+                Task.Urgency.BRIEFING, Task.Handler.HUMAN, List.of());
+        handle.publish(data(2, CONFLICT, created));
+        submitted.result().completeExceptionally(new IllegalStateException("synthetic private error"));
+        await(() -> contains(scene, "原请求重试"));
+        assertTrue(fx(() -> scene.lookup("#manual-title").isDisabled()));
+        click("重试");
+        var retry = edits.poll(4, TimeUnit.SECONDS);
+        assertNotNull(retry);
+        assertEquals(request, retry.request());
+        retry.result().complete(data(3, CONFLICT, created));
+        scene = main;
+        await(() -> feedback().contains("已新建本地任务") && selected().equals(created.title()));
+        assertEquals(2, fx(() -> list().getItems().size()));
+        click("标记完成");
+        var completed = new Task(created.id(), created.title(), created.dueAt(), Task.Status.COMPLETED,
+                created.urgency(), created.handler(), List.of());
+        request(WorkspaceCommand.Kind.STATUS).result().complete(data(4, CONFLICT, completed));
+        await(() -> feedback().contains("状态已保存"));
+        click("编辑任务");
+        scene = fx(() -> find("QuietCampus · 编辑任务").orElseThrow().getScene());
+        run(() -> {
+            ((TextField) scene.lookup("#manual-title")).setText("改期复习计划");
+            ((TextField) scene.lookup("#manual-due")).clear();
+        });
+        click("保存任务");
+        var edit = edits.poll(4, TimeUnit.SECONDS);
+        assertNotNull(edit);
+        assertEquals(completed, edit.request().expected());
+        assertTrue(edit.request().dueAt().isEmpty());
+        var revised = new Task(created.id(), "改期复习计划", Optional.empty(), Task.Status.COMPLETED,
+                created.urgency(), created.handler(), List.of());
+        edit.result().complete(data(5, revised, CONFLICT));
+        scene = main;
+        await(() -> feedback().contains("本地任务已更新") && selected().equals(revised.title()));
+        click("取消任务");
+        assertTrue(edits.isEmpty());
+        scene = fx(() -> find("QuietCampus · 取消任务").orElseThrow().getScene());
+        click("确认取消任务");
+        var cancel = edits.poll(4, TimeUnit.SECONDS);
+        assertNotNull(cancel);
+        assertEquals(revised, cancel.request().expected());
+        assertTrue(cancel.request().cancel());
+        cancel.result().complete(data(6, new Task(created.id(), revised.title(), Optional.empty(), Task.Status.CANCELLED,
+                created.urgency(), created.handler(), List.of()), CONFLICT));
+        scene = main;
+        await(() -> feedback().contains("已取消"));
+        assertTrue(fx(() -> contains(scene, "已取消")));
+    }
+
+    private WorkspaceSnapshot profile(long version, SourceActivity.Live live, SourcePreferences settings) {
+        var initial = data(version, CONFLICT);
+        return new WorkspaceSnapshot(version, initial.items(), initial.tasks(), initial.states(), DEFAULT,
+                FocusStats.empty(), Map.of(A, new SourceActivity(false, false, true, live, settings, true)), Map.of());
+    }
+
+    @Test
+    void sourceSettingsProtectConcurrentUpdatesAndFollowLiveTransitions() throws Exception {
+        var initial = SourcePreferences.defaults();
+        open(profile(1, SourceActivity.Live.CONNECTING, initial));
+        click("来源");
+        assertTrue(fx(() -> contains(scene, "连接中") && contains(scene, "未开启")));
+        click("来源设置");
+        var main = scene;
+        scene = fx(() -> find("QuietCampus · 来源设置").orElseThrow().getScene());
+        var renamed = new SourcePreferences("新别名", false, false);
+        handle.publish(profile(2, SourceActivity.Live.POLLING, renamed));
+        await(() -> contains(main, "轮询补拉"));
+        click("保存来源设置");
+        assertTrue(fx(() -> contains(scene, "设置已变化")));
+        assertTrue(configs.isEmpty());
+        click("放弃并返回");
+        scene = main;
+        click("来源设置");
+        scene = fx(() -> find("QuietCampus · 来源设置").orElseThrow().getScene());
+        run(() -> {
+            ((TextField) scene.lookup("#source-name")).setText("代数答疑");
+            scene.getRoot().lookupAll(".check-box").stream().map(CheckBox.class::cast).forEach(CheckBox::fire);
+        });
+        snapshot("workspace-source-settings");
+        click("保存来源设置");
+        var config = configs.poll(4, TimeUnit.SECONDS);
+        assertNotNull(config);
+        assertEquals(A, config.key());
+        assertEquals(renamed, config.expected());
+        assertEquals(new SourcePreferences("代数答疑", true, true), config.desired());
+        assertFalse(config.desired().toString().contains("代数答疑"));
+        config.result().complete(profile(3, SourceActivity.Live.LISTENING, config.desired()));
+        scene = main;
+        await(() -> contains(scene, "实时监听") && contains(scene, "代数答疑") && contains(scene, "教师来源"));
+        snapshot("workspace-live");
+        handle.publish(profile(4, SourceActivity.Live.LOGIN_REQUIRED, config.desired()));
+        await(() -> contains(scene, "需登录"));
+        click("收件箱");
+        run(() -> ((TextField) scene.lookup(".text-field")).setText("代数答疑"));
+        assertEquals(1, fx(() -> list().getItems().size()));
+        assertEquals(REPORT.title(), fx(this::selected));
+        click("任务");
+        assertTrue(fx(() -> contains(scene, "代数答疑")));
+    }
+
+    @Test
+    void groupCannotUseContactTagsAndRevocationClosesOldDialog() throws Exception {
+        var base = SourcePreferences.defaults();
+        assertFalse(new SourceActivity(false, false, true).canLabelContact());
+        assertTrue(new SourceActivity(false, false, true, SourceActivity.Live.OFF, base, true).canLabelContact());
+        var initial = profile(1, SourceActivity.Live.OFF, base);
+        open(initial);
+        click("来源");
+        click("来源设置");
+        String dialog = "QuietCampus · 来源设置";
+        var group = new SourceActivity(false, false, false, SourceActivity.Live.POLLING, base, true, false);
+        handle.publish(new WorkspaceSnapshot(2, initial.items(), initial.tasks(), initial.states(), DEFAULT,
+                FocusStats.empty(), Map.of(A, group), Map.of()));
+        await(() -> find(dialog).isEmpty() && feedback().contains("权限已变化"));
+        click("来源设置");
+        var main = scene;
+        scene = fx(() -> find(dialog).orElseThrow().getScene());
+        assertTrue(fx(() -> scene.getRoot().lookupAll(".check-box").isEmpty()));
+        run(() -> ((TextField) scene.lookup("#source-name")).setText("组".repeat(129)));
+        click("保存来源设置");
+        assertTrue(fx(() -> contains(scene, "128 个字符")));
+        assertTrue(configs.isEmpty());
+        run(() -> ((TextField) scene.lookup("#source-name")).setText("合成小组"));
+        snapshot("workspace-group");
+        click("保存来源设置");
+        var change = configs.poll(4, TimeUnit.SECONDS);
+        assertNotNull(change);
+        assertEquals(new SourcePreferences("合成小组", false, false), change.desired());
+        var updated = new SourceActivity(false, false, false, group.live(), change.desired(), true, false);
+        change.result().complete(new WorkspaceSnapshot(3, initial.items(), initial.tasks(), initial.states(), DEFAULT,
+                FocusStats.empty(), Map.of(A, updated), Map.of()));
+        scene = main;
+        await(() -> feedback().contains("来源设置已保存") && contains(scene, "合成小组"));
+        assertFalse(fx(() -> contains(scene, "重要联系人") || contains(scene, "教师来源")));
     }
 
     @Test

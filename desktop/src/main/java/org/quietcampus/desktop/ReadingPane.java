@@ -27,11 +27,11 @@ final class ReadingPane {
     private final ScrollPane health = scroll("来源状态");
 
     ReadingPane(Agenda agenda, ZoneId zone, Consumer<SourceHealth> showRecords, TaskActions actions, Runnable saving) {
-        this(agenda, zone, showRecords, actions, saving, null);
+        this(agenda, zone, showRecords, actions, saving, null, null);
     }
 
     ReadingPane(Agenda agenda, ZoneId zone, Consumer<SourceHealth> showRecords, TaskActions actions, Runnable saving,
-                Function<SourceHealth, Button> pause) {
+                Function<SourceHealth, Button> pause, Function<SourceHealth, Button> configure) {
         this.actions = actions;
         this.saving = saving;
         this.agenda = agenda;
@@ -58,8 +58,29 @@ final class ReadingPane {
                     .isPresent() && !source.activity().syncing() && !source.activity().paused()) {
                 card.getChildren().add(paragraph("请确认来源客户端可连接，恢复后再刷新。", "muted"));
             }
-            if (pause != null && source.activity().canPause()) {
-                card.getChildren().add(pause.apply(source));
+            if (actions == null) {
+                boolean login = source.activity().live() == SourceActivity.Live.LOGIN_REQUIRED;
+                var connection = paragraph(source.connection(), login ? "warning-text" : "muted");
+                connection.setGraphic(WorkspaceIcon.SOURCES.graphic());
+                card.getChildren().add(2, connection);
+                if (login && !source.activity().paused()) {
+                    card.getChildren().add(paragraph("实时连接需要登录。请在来源客户端重新登录后核对同步进度。", "warning-text"));
+                }
+                var tags = source.activity().preferences();
+                if (source.activity().canLabelContact() && (tags.importantContact() || tags.teacher())) {
+                    card.getChildren().add(paragraph((tags.importantContact() ? "重要联系人    " : "")
+                            + (tags.teacher() ? "教师来源" : ""), "accent-text"));
+                }
+                var controls = new FlowPane(8, 6);
+                if (source.activity().canPause()) {
+                    controls.getChildren().add(pause.apply(source));
+                }
+                if (source.activity().canConfigure()) {
+                    controls.getChildren().add(configure.apply(source));
+                }
+                if (!controls.getChildren().isEmpty()) {
+                    card.getChildren().add(controls);
+                }
             }
             if (source.count() > 0 && agenda.sources().size() > 1) {
                 var open = button("查看此来源的记录", "仅显示此来源的记录", "text-button",

@@ -107,6 +107,9 @@ final class WorkspaceView {
     private final VBox sidebar = new VBox(13);
     private final Button back = button("‹  返回列表", "返回事项列表，Esc", "text-button", this::back);
     private final WorkspaceTools tools;
+    private final WorkspaceEditors editors;
+    private final boolean manual;
+    private final Button create;
     private ReadingPane reading;
     private Agenda agenda;
     private WorkspaceSnapshot previous;
@@ -125,7 +128,7 @@ final class WorkspaceView {
                          MessageFilter category, UUID task, ItemKey item, double scroll) {}
 
     WorkspaceView(Clock clock, Set<WorkspaceCommand.Kind> available, Consumer<WorkspaceCommand> submit,
-                  BiConsumer<SourceKey, Boolean> pause, Runnable exit) {
+                  BiConsumer<SourceKey, Boolean> pause, Runnable exit, boolean manual, WorkspaceEditors.Runner runner) {
         this.clock = clock;
         this.available = available;
         this.submit = submit;
@@ -135,6 +138,11 @@ final class WorkspaceView {
         var bounds = Screen.getPrimary().getVisualBounds();
         scene = new Scene(root, Math.min(1120, bounds.getWidth() * .91), Math.min(760, bounds.getHeight() * .89));
         scene.getStylesheets().add(getClass().getResource("inbox.css").toExternalForm());
+        this.manual = manual;
+        editors = new WorkspaceEditors(scene, clock.getZone(), busy, runner, this::message, this::showTask);
+        create = button("新建任务", "新建本地手工任务，Ctrl + N", "change-status", () -> editors.task(null, false));
+        create.disableProperty().bind(busy);
+        create.managedProperty().bind(create.visibleProperty());
         var header = new HBox(8, brand, spacer());
         brand.setGraphic(WorkspaceIcon.CAMPUS.graphic());
         header.setAlignment(Pos.CENTER_LEFT);
@@ -184,7 +192,10 @@ final class WorkspaceView {
 
     Scene scene() { return scene; }
     void markOffline() { brand.setText("离线体验"); }
-    void stop() { timer.stop(); }
+    void stop() {
+        timer.stop();
+        editors.close();
+    }
     void trayStatus(String text) { policy.setText(text); }
     void onNotices(Runnable action) { alerts.setOnAction(event -> action.run()); }
     void noticeCount(int size) {
@@ -194,7 +205,10 @@ final class WorkspaceView {
 
     private void setupList() {
         sidebar.getStyleClass().add("sidebar");
-        var title = new HBox(6, heading, spacer(), count);
+        var title = new HBox(8, heading, spacer(), count);
+        if (manual) {
+            title.getChildren().add(create);
+        }
         title.setAlignment(Pos.CENTER_LEFT);
         search.setPromptText("搜索标题、原文或来源     Ctrl + F");
         search.setAccessibleText("搜索当前列表");
@@ -241,6 +255,7 @@ final class WorkspaceView {
     void render(WorkspaceSnapshot data, Agenda agenda) {
         var before = previous;
         previous = data;
+        editors.update(data);
         var priorTime = now;
         now = ZonedDateTime.now(clock);
         tools.update(data, now);
@@ -268,7 +283,7 @@ final class WorkspaceView {
             navigate(Page.INBOX);
             source = Optional.of(selected.key());
             filter();
-        }, null, null, this::pauseButton);
+        }, null, null, this::pauseButton, this::configureButton);
         if (available.contains(REFRESH) && agenda.sources().stream().anyMatch(source ->
                 !source.current() && source.state().isPresent() && !source.activity().paused()
                         && !source.activity().syncing())) {
@@ -301,6 +316,13 @@ final class WorkspaceView {
             }
         });
         return action;
+    }
+
+    private Button configureButton(SourceHealth source) {
+        var configure = button("来源设置", "修改此来源的本地显示名与身份标记", "theme", () -> editors.source(source));
+        configure.setGraphic(WorkspaceIcon.SETTINGS.graphic());
+        configure.disableProperty().bind(busy);
+        return configure;
     }
 
     void pauseResult(SourceKey key, boolean paused, boolean success) {
@@ -438,6 +460,7 @@ final class WorkspaceView {
         }
         boolean filtered = deadlines.isSelected() || !search.getText().isBlank() || source.isPresent() || byCategory;
         heading.setText(page.caption);
+        create.setVisible(manual && page == Page.TASKS);
         count.setText((page == Page.TODAY ? TimeLabels.day(now) + "    " : "") + rows.size() + " 项");
         list.setAccessibleText(page.caption + "，" + rows.size() + " 项");
         scope.setVisible(source.isPresent());
@@ -501,6 +524,13 @@ final class WorkspaceView {
                     }
                 });
                 actions.getChildren().addAll(change, paragraph("仅修改本地任务，不影响平台。", "small"));
+            }
+            if (manual && ManualChange.editable(task)) {
+                var edit = button("编辑任务", "编辑手工任务的标题和截止时间", "theme", () -> editors.task(task, false));
+                var cancel = button("取消任务", "取消手工任务，需再次确认", "text-button", () -> editors.task(task, true));
+                edit.disableProperty().bind(busy);
+                cancel.disableProperty().bind(busy);
+                actions.getChildren().add(new FlowPane(8, 6, edit, cancel));
             }
             if (!actions.getChildren().isEmpty()) {
                 content.getChildren().add(4, actions);
@@ -693,7 +723,9 @@ final class WorkspaceView {
 
     private void keys(KeyEvent event) {
         var key = event.getCode();
-        if (listing() && event.isAltDown() && key == KeyCode.LEFT && origin != null) {
+        if (manual && !busy.get() && event.isShortcutDown() && key == KeyCode.N) {
+            editors.task(null, false);
+        } else if (listing() && event.isAltDown() && key == KeyCode.LEFT && origin != null) {
             returnToOrigin();
         } else if (listing() && event.isShortcutDown() && key == KeyCode.ENTER && firstLink != null) {
             firstLink.run();

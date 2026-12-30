@@ -16,6 +16,7 @@ import org.quietcampus.domain.Task;
 import java.time.ZoneId;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -33,13 +34,14 @@ final class WorkspaceEditors {
     private final ZoneId zone;
     private final BooleanProperty busy;
     private final Runner runner;
-    private final Consumer<String> feedback;
+    private final BiConsumer<String, Boolean> feedback;
     private final Consumer<UUID> reveal;
     private Stage dialog;
     private WorkspaceSnapshot data;
+    private SourceHealth editing;
 
     WorkspaceEditors(Scene owner, ZoneId zone, BooleanProperty busy, Runner runner,
-                     Consumer<String> feedback, Consumer<UUID> reveal) {
+                     BiConsumer<String, Boolean> feedback, Consumer<UUID> reveal) {
         this.owner = owner;
         this.zone = zone;
         this.busy = busy;
@@ -48,7 +50,19 @@ final class WorkspaceEditors {
         this.reveal = reveal;
     }
 
-    void update(WorkspaceSnapshot data) { this.data = data; }
+    void update(WorkspaceSnapshot data) {
+        this.data = data;
+        if (editing != null && !authorized(editing)) {
+            close();
+            feedback.accept("来源权限已变化，请重新查看来源设置。", true);
+        }
+    }
+
+    private boolean authorized(SourceHealth source) {
+        var current = data.activity().get(source.key());
+        return data.states().containsKey(source.key()) && current != null && current.canConfigure()
+                && current.canLabelContact() == source.activity().canLabelContact();
+    }
 
     void close() {
         if (dialog != null) {
@@ -77,6 +91,8 @@ final class WorkspaceEditors {
                         paragraph("截止时间    ·    " + zone, "section-title"), due,
                         paragraph("留空表示无截止。只保存在本地，不修改平台。", "muted"));
         var form = new Form(heading, content, cancel ? "确认取消任务" : "保存任务");
+        title.textProperty().addListener((o, old, text) -> form.warn(""));
+        due.textProperty().addListener((o, old, text) -> form.warn(""));
         form.confirm.setOnAction(event -> {
             try {
                 var change = ManualChange.prepare(expected, title.getText(), due.getText(), zone, cancel);
@@ -88,7 +104,7 @@ final class WorkspaceEditors {
                     if (create) {
                         reveal.accept(change.id());
                     }
-                    feedback.accept(cancel ? "本地任务已取消" : create ? "已新建本地任务" : "本地任务已更新");
+                    feedback.accept(cancel ? "本地任务已取消" : create ? "已新建本地任务" : "本地任务已更新", false);
                 });
             } catch (IllegalArgumentException invalid) {
                 form.warn(invalid.getMessage());
@@ -101,6 +117,11 @@ final class WorkspaceEditors {
     }
 
     void source(SourceHealth source) {
+        if (!authorized(source)) {
+            return;
+        }
+        editing = source;
+        boolean direct = source.activity().canLabelContact();
         var base = source.activity().preferences();
         var name = field("source-name", base.displayName(), "来源本地显示名");
         name.setPromptText("留空恢复默认名称");
@@ -108,25 +129,30 @@ final class WorkspaceEditors {
         var teacher = new CheckBox("教师来源");
         important.setSelected(base.importantContact());
         teacher.setSelected(base.teacher());
-        var content = new VBox(10, paragraph(source.name(), "section-title"),
-                paragraph("本地显示名", "muted"), name, important, teacher,
-                paragraph("仅对这个来源应用本地规则。请核实身份后再标记，设置不会修改平台或扩大授权范围。", "muted"));
+        var content = new VBox(10, paragraph(source.name(), "section-title"), paragraph("本地显示名", "muted"), name);
+        if (direct) {
+            content.getChildren().addAll(important, teacher,
+                    paragraph("仅标记这个私聊对端。请先核实身份，设置只影响本地规则。", "muted"));
+        } else {
+            content.getChildren().add(paragraph("此来源仅能设置本地显示名，不会标记群内成员身份。", "muted"));
+        }
         var form = new Form("来源设置", content, "保存来源设置");
+        name.textProperty().addListener((o, old, text) -> form.warn(""));
         form.confirm.setOnAction(event -> {
-            if (!data.states().containsKey(source.key()) || !data.activity().containsKey(source.key())
-                    || !data.activity().get(source.key()).canConfigure()
+            if (!authorized(source)
                     || !data.activity().get(source.key()).preferences().equals(base)) {
                 form.warn("此来源或设置已变化，请关闭后重新核对。");
                 return;
             }
             try {
-                var desired = new SourcePreferences(name.getText(), important.isSelected(), teacher.isSelected());
+                var desired = new SourcePreferences(name.getText(), direct && important.isSelected(),
+                        direct && teacher.isSelected());
                 form.submit(host -> host.configureSource(source.key(), base, desired),
                         result -> result.states().containsKey(source.key()) && result.activity().containsKey(source.key())
                                 && result.activity().get(source.key()).preferences().equals(desired),
-                        () -> feedback.accept("来源设置已保存"));
+                        () -> feedback.accept("来源设置已保存", false));
             } catch (IllegalArgumentException invalid) {
-                form.warn("请使用单行显示名。");
+                form.warn("请使用不超过 128 个字符的单行显示名。");
             }
         });
         form.show();
@@ -144,6 +170,8 @@ final class WorkspaceEditors {
             this.fields = fields;
             confirm = button(caption, caption, "change-status");
             confirm.disableProperty().bind(busy);
+            warning.managedProperty().bind(warning.textProperty().isNotEmpty());
+            warning.visibleProperty().bind(warning.managedProperty());
             var content = new VBox(15, paragraph(heading, "heading"), fields, warning,
                     new FlowPane(8, 6, confirm, dismiss));
             content.getStyleClass().add("notice");
@@ -164,7 +192,10 @@ final class WorkspaceEditors {
             stage.initModality(Modality.WINDOW_MODAL);
             stage.setMinWidth(320);
             stage.setScene(scene);
-            stage.setOnHidden(event -> dialog = null);
+            stage.setOnHidden(event -> {
+                dialog = null;
+                editing = null;
+            });
         }
 
         void show() {
@@ -192,9 +223,10 @@ final class WorkspaceEditors {
                         stage.close();
                         success.run();
                     } else {
-                        feedback.accept("本地更改已保存");
+                        feedback.accept("本地更改已保存", false);
                     }
                 } else {
+                    feedback.accept("未能确认保存结果，请刷新核对。", true);
                     confirm.setText("重试");
                     confirm.setAccessibleText("使用原请求重试");
                     warn("未能确认保存结果。可用原请求重试，或关闭后刷新核对。");

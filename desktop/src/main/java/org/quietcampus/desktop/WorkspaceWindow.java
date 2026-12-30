@@ -33,8 +33,9 @@ public final class WorkspaceWindow {
         handle.worker.execute(() -> {
             try {
                 var capabilities = Set.copyOf(host.capabilities());
+                boolean manual = host.supportsManualTasks();
                 var agenda = prepare(initial);
-                startFx(() -> handle.start(initial, agenda, clock, capabilities, tray));
+                startFx(() -> handle.start(initial, agenda, clock, capabilities, manual, tray));
                 // 发布与提醒在同一队列按调用顺序交给 JavaFX，包括 open 返回后立即收到的消息。
                 handle.ready.join();
             } catch (RuntimeException | LinkageError failure) {
@@ -100,11 +101,12 @@ public final class WorkspaceWindow {
         }
 
         private void start(WorkspaceSnapshot data, Agenda agenda, Clock clock, Set<WorkspaceCommand.Kind> capabilities,
-                           WorkspaceTray tray) {
+                           boolean manual, WorkspaceTray tray) {
             try {
                 this.tray = tray;
                 window = new Stage();
-                view = new WorkspaceView(clock, capabilities, this::submit, this::pause, this::close);
+                view = new WorkspaceView(clock, capabilities, this::submit, this::pause, this::close, manual,
+                        (operation, receipt) -> run(() -> operation.apply(host), receipt));
                 notices = new UrgentNotices(clock, capabilities.contains(WorkspaceCommand.Kind.REMINDER),
                         this::submit, task -> {
                             restore();

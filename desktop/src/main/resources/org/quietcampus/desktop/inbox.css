@@ -210,13 +210,13 @@
     -fx-prompt-text-fill: -qc-subtle;
 }
 .text-area .content { -fx-background-color: -qc-paper; }
-#snooze {
+#snooze, .editor-input {
     -fx-background-color: -qc-wash;
     -fx-border-color: -qc-line;
     -fx-border-radius: 7;
     -fx-padding: 6 10;
 }
-#snooze:focused { -fx-border-color: -qc-focus; }
+#snooze:focused, .editor-input:focused { -fx-border-color: -qc-focus; }
 .timer { -fx-text-fill: -qc-accent; -fx-font-size: 36px; -fx-font-weight: bold; }
 .progress-bar { -fx-accent: -qc-accent; }
 .progress-bar .track { -fx-background-color: -qc-wash; }
