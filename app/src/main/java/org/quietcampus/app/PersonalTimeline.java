@@ -46,6 +46,7 @@ final class PersonalTimeline {
     private final PrivateWorkspace db;
     private final Clock clock;
     private final Map<SourceKey, DwsBinding> bindings;
+    private Map<SourceKey, String> courses = Map.of();
     private final Map<SourceKey, Long> projected = new HashMap<>();
     private final Map<SourceKey, List<RawItem>> pages = new HashMap<>();
     private final Map<ItemKey, MessageFlags> flags = new HashMap<>();
@@ -83,6 +84,24 @@ final class PersonalTimeline {
         return settings;
     }
 
+    void addCourses(Map<SourceKey, String> labels) {
+        if (!courses.isEmpty() || !java.util.Collections.disjoint(bindings.keySet(), labels.keySet())) {
+            throw new IllegalStateException("Duplicate workspace source");
+        }
+        courses = Map.copyOf(labels);
+    }
+
+    void requirePreview(Task task, RawItem item) {
+        var source = item.key().source();
+        if (!courses.containsKey(source) || !task.evidence().contains(item.key())
+                || task.status() == Task.Status.CANCELLED
+                || db.inbox().state(source).status() != SourceState.Status.CURRENT) {
+            throw new ConcurrentModificationException();
+        }
+        requireCurrent(task);
+        requireOriginal(item);
+    }
+
     RulePreview preview(WorkspaceSettings draft) {
         // Evaluate both rules at the same instant, even when a large inbox crosses midnight.
         var fixed = Clock.fixed(clock.instant(), clock.getZone());
@@ -91,6 +110,10 @@ final class PersonalTimeline {
         int total = 0, urgentBefore = 0, urgentAfter = 0, silentBefore = 0, silentAfter = 0, changed = 0;
         for (var source : pages.values()) {
             for (var item : source) {
+                if (lessonLog(item)) {
+                    total++;
+                    continue;
+                }
                 var facts = metadata.get(item.key());
                 var context = context(item, facts);
                 var before = outgoing(facts) ? Delivery.SILENT : current.evaluate(item, context).delivery();
@@ -170,7 +193,7 @@ final class PersonalTimeline {
 
     private void requireOriginal(RawItem item) {
         var source = item.key().source();
-        if (!bindings.containsKey(source) || !item.equals(originals.get(item.key()))) {
+        if ((!bindings.containsKey(source) && !courses.containsKey(source)) || !item.equals(originals.get(item.key()))) {
             throw new ConcurrentModificationException();
         }
         // A background transport may have committed a revision before its UI callback arrived.
@@ -226,6 +249,7 @@ final class PersonalTimeline {
     }
 
     private MessageContext context(RawItem item, PrivateMessageStore.Facts facts) {
+        if (courses.containsKey(item.key().source())) return MessageContext.empty();
         var binding = bindings.get(item.key().source());
         boolean direct = binding.kind() == DwsBinding.Kind.DIRECT && !outgoing(facts);
         // An old row may contain only the update time, which is unsafe for relative deadlines.
@@ -236,14 +260,25 @@ final class PersonalTimeline {
         return groups.resolve(item.key().source(), sender, base).context();
     }
 
+    private boolean lessonLog(RawItem item) {
+        return courses.containsKey(item.key().source()) && item.kind() == RawItem.Kind.LESSON;
+    }
+
     private void project(SourceKey source, SourceState state) {
         if (Long.valueOf(state.generation()).equals(projected.get(source))) return;
-        var history = messages.history(source);
+        var history = courses.containsKey(source)
+                ? new PrivateMessageStore.History(db.inbox().items(source), Map.of()) : messages.history(source);
         var items = history.items();
         var changes = new HashMap<ItemKey, MessageFlags>();
         for (var item : items) {
+            // A log can mention quizzes or check-ins without assigning either to this user.
+            if (lessonLog(item)) {
+                changes.put(item.key(), new MessageFlags(false, false, false, Delivery.BRIEFING));
+                continue;
+            }
             var facts = history.facts().get(item.key());
-            var hint = switch (AttendanceCard.classify(item, bindings.get(source).kind())) {
+            var hint = courses.containsKey(source) ? MessageFlags.CardHint.NONE
+                    : switch (AttendanceCard.classify(item, bindings.get(source).kind())) {
                 case GROUP_SUMMARY_CANDIDATE -> MessageFlags.CardHint.ATTENDANCE_SUMMARY;
                 case MEMBER_RECEIPT_CANDIDATE -> MessageFlags.CardHint.MEMBER_RECEIPT;
                 case UNCLASSIFIED -> MessageFlags.CardHint.NONE;
@@ -274,18 +309,23 @@ final class PersonalTimeline {
         var states = new HashMap<SourceKey, SourceState>();
         var activity = new HashMap<SourceKey, SourceActivity>();
         var items = new ArrayList<RawItem>();
-        for (var source : bindings.keySet()) {
+        var included = new java.util.HashSet<>(bindings.keySet());
+        included.addAll(courses.keySet());
+        for (var source : included) {
             var state = db.inbox().state(source);
             project(source, state);
             states.put(source, state);
+            boolean course = courses.containsKey(source);
+            var label = course ? new SourcePreferences(courses.get(source), false, false) : preferences(source);
             activity.put(source, new SourceActivity(paused.contains(source), busy.contains(source), true,
-                    live.getOrDefault(source, SourceActivity.Live.OFF), preferences(source), true,
-                    bindings.get(source).kind() == DwsBinding.Kind.DIRECT));
+                    live.getOrDefault(source, SourceActivity.Live.OFF), label, !course,
+                    !course && bindings.get(source).kind() == DwsBinding.Kind.DIRECT));
             items.addAll(pages.get(source));
         }
         items.sort(Comparator.comparingLong(RawItem::revision).reversed()
                 .thenComparing(item -> item.key().source().scope()).thenComparing(item -> item.key().localId()));
-        var tasks = updates.snapshot();
+        var tasks = updates.snapshot().stream()
+                .filter(task -> task.evidence().stream().allMatch(key -> included.contains(key.source()))).toList();
         var candidates = new HashMap<UUID, List<Instant>>();
         var editable = new HashMap<ItemKey, UUID>();
         for (var task : tasks) {

@@ -1,17 +1,40 @@
 # QuietCampus 应用交接
 
-## Astra A · 待批准
+## Astra A · 2026-12-30 · 主体离线验收
 
-按[主程序任务书](../docs/development/main.md)独立开发，无跨线协调职责。开工后在本节更新，保留以下历史。提取、存储或回放合成数据不得计作真实教学平台成功。
+按[主程序任务书](../docs/development/main.md)独立实施，代码起点 `0ad2ef6`，技术准备基线 `8abcdbe`。采用[选型记录](../docs/development/references.md)中的只读清单、任务判断与本地演练分离设计。按[平台验收清单](../docs/tasks/coordination.md#平台调研与集成验收)划分证据。本轮是宿主本机合成数据、JavaFX 实窗及内存空白控件验证。未加载第三方实现或 B、C 代码，未接账号、实站、真实控件、模型、提交或独立平台回执。未暂存、提交、推送。
 
-| 验收 | 状态 | 测试方法、观测与限制 |
+### 三步体验
+
+1. 仓库根目录用 PowerShell 7 运行 `& ./tools/dev.ps1 practice -Offline`。在「来源」点击「加载教学样本」。首次启用会在离线工作区记录这个选择，重开后无需重复添加。默认两条钉钉来源和五条消息不变。
+2. 去「简报」搜索「波的叠加」，看来源和采集时间。去「任务」搜索「数学小测」，核对来源依据，点「查看课程测验」。可先选「演练示例答案」，回读两题、留空一题，当前草稿不动。
+3. 亲自选择第一题 B、第二题 A 和 C、第三题留空，点「试填我的答案」，再点「保存草稿」。退出并重新打开同一离线工作区和任务，核对选项。保存与试填不修改完成状态。可在「来源」独立暂停或恢复同步。
+
+### 验收记录
+
+以下方法名除特别注明外均属 [CourseWorkspaceTest](src/test/java/org/quietcampus/app/CourseWorkspaceTest.java)。
+
+| 验收 | 结果 | 复现与观测 |
 | --- | --- | --- |
-| A1 多来源隔离 | 未开始 | 待填 |
-| A2 任务和课堂线索 | 未开始 | 待填 |
-| A3 草稿及重启 | 未开始 | 待填 |
-| 三线共同样例 | 未开始 | 待填 |
+| A1 多来源与失败隔离 | 通过 | `loginBadPageAndTimeoutKeepEarlierRecordsWhileSiblingAdvances` 覆盖登录失效、错来源整页、超时、重开与恢复，保留旧记录、游标、上次成功时间。另一个账号同范围同题号正常刷新。`liveDuplicateOrMislabeledProvidersCannotBeAddedToPractice` 拒绝 LIVE、重复插件及错误绑定。 |
+| A1 启用范围 | 通过 | `independentPauseInvalidatesDelayedReadAndPersistsByAccount` 和 `restoringTheSameBindingDoesNotReviveAnOldWindowOrAPausedSelection` 验证暂停只影响选定账号。恢复不会复活旧窗口权限。 |
+| A2 投影与展示 | 通过 | `activationPreservesMessagesAndLessonIsNeverAnAssignment` 验证 4 个来源、7 条记录、3 个任务。教学测验只有一个任务和一条证据，刷新未增加提醒。日志仅列入简报，无本人出勤推断。`StudyWindowCheck.verifyCourses` 验证实际简报、任务入口、只读题面和停用时未保存修改的处理。 |
+| A2 失败与迟到 | 通过 | `missingEntryLoginAndUnreadableSheetsHaveDifferentUserFeedback` 区分无预览、登录、不可用和格式错误。`StudyWindowCheck.verifyDelayedPreview` 在已有加密草稿时拒绝展示未确认的旧题，阻塞读题时关窗，释放后不复开。 |
+| A3 共同样例与重启 | 通过 | `commonFixtureUsesStableIdsAndLeavesTheThirdControlUntouchedAcrossRestart` 用[约定](../docs/development/README.md)中的固定请求号检查 Markdown 与 Q2、Q3、Q1 乱序 JSON。映射 `q9 → c1`、`q2 → n5,n3`、`q6 → Review`。内存副本独立回读 2/1。加密重开保留 B、AC、空，普通草稿隔离，任务仍 OPEN。窗口每次生成新的请求号。 |
+| A3 拦截 | 通过 | `mismatchedRequestAndIncompleteReplyNeverTouchControls` 与 `noPreviewStaleRevisionReorderedOptionsAndIncorrectReadbackCannotSucceed` 验证请求号、缺题、换序、换账号、换批次、修订变化和回读不一致。未通过检查不显示试填成功。 |
 
-待交接内容包括基线和改动路径、可点击入口、命令和实际结果、三步演示、风险与下阶段接口请求。按[验收清单](../docs/tasks/coordination.md#平台调研与集成验收)标记证据。
+环境为 Windows、PowerShell 7、JDK 25.0.1、Java 21 语言级别。测试使用临时工作区，旧学习窗口中的模型和计费均为本机替身。课程预览页面不提供模型操作。
+
+- 开发前 `& ./tools/Test-DevelopmentLane.ps1 -Lane main` 通过 706 项，含 app 95 项。开发后 `& ./tools/Test-DevelopmentLane.ps1 -Lane main -Delivery` 通过 715 项，含 app 104、plugin-api 7、core 299、storage-sqlite 111、desktop 82、demo 6、dingtalk 106，失败、错误和跳过均为 0。
+- `& ./tools/dev.ps1 workspace-smoke -Offline` 退出码 0。`WORKSPACE_OK` 覆盖原两来源五消息、任务、提醒、专注、暂停和重启。`EXTENSION_WINDOW_OK` 覆盖三个示例提供者。`STUDY_WINDOW_OK` 原 130 项保留，`COURSE_WINDOW_OK` 累计 183 项窗口检查，含本次新增 53 项，已填 2、未动 1、重开成功、课程发送 0。合成截图位于 `app/target-workspace-smoke/study-*/course-briefing.png` 和同目录 `course-rehearsal.png`，下次清理构建会重建。
+- 早期窗口复现过重开无法预览。测试每次重建不同的起始时刻，导致同一修订号的截止时间改变，被同版冲突保护拦截。测试现复用固定起点，与正式离线配置一致。课堂样本文本不再包含依赖本地时区的日期，展示时使用采集时刻。
+- `git diff --check HEAD -- app core desktop storage-sqlite plugins/dingtalk` 通过，新增源码另查行尾空白。开始和结束均检查了 `git status --short`，保留其他线与既有改动。
+
+### 接线与下阶段
+
+- `app/src/main` 下新增 `CourseSources`、`PracticeCourses` 和 `CoursePreview`。调整 `WorkspaceApplication`、`PersonalHost`、`PersonalSync`、`DingTalkInbox`、`PersonalTimeline`。在宿主包中以 `WorkspaceApplication.practice(db, clock, base, courses)` 显式注入，每个 ID 一个 `CourseSources.Provider(input, labels, Optional.ofNullable(rehearsal))`。标签按完整 SourceKey 授权。可选第四参仅供固定合成答复。仅接受 DEMO，个人工作区继续走原钉钉入口。通过 `PersonalHost.close()` 停止预览线程、同步与工作区，未来平台自有传输资源须单独核对关闭责任。
+- `desktop/src/main` 下 `WorkspaceStudy` 提供默认关闭的课程能力，`WorkspaceView` 管理选中证据，`StudyWindow` 与 `StudyQuizPane` 复核原题和草稿。`AgendaEntry`、`AgendaCell`、`ReadingPane` 区分无截止、未知进度的课堂日志。`core/src/main` 的 `QuizExchange.draftSaved` 兼容新增人工选择到类型化草稿的转换。测试位于 `app/src/test`。未改变插件协议、POM 或存储结构。
+- 下一阶段先在隔离配置中装配一个新提供者，核对插件 ID 冲突、跨入口状态、关闭与重开，再接第二个。保留旧库和旧清单，不能静默合并。核对雨课堂事件去重、课次证据及题目目录的跨进程恢复，尤其是在已提交游标之后不能仅靠进程内缓存定位题面。本轮无需改动公共接口。真实平台读取、登录恢复、网页控件回填和平台回执均待另验。
 
 ## 历史交接
 

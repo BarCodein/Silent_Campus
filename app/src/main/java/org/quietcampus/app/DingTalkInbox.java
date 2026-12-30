@@ -34,6 +34,8 @@ final class DingTalkInbox implements InboxStore, DingTalkInput.MetadataSink {
         // A cancellation may have skipped commit. A new pull cannot inherit those facts.
         page.remove();
         var previous = inbox.state(source);
+        // Only DingTalk emits message facts. Other registered providers use the plain inbox transaction.
+        if (!DingTalkInput.ID.equals(source.pluginId())) return previous;
         page.set(new Pending(source, previous.generation(), new HashMap<>()));
         return previous;
     }
@@ -58,7 +60,7 @@ final class DingTalkInbox implements InboxStore, DingTalkInput.MetadataSink {
     @Override public void commit(SourceKey source, SourceState next, List<RawItem> items) {
         var current = page.get();
         page.remove();
-        if (items.isEmpty()) {
+        if (items.isEmpty() || !DingTalkInput.ID.equals(source.pluginId())) {
             // Also handles the independent INVALID_DATA state after a rejected transaction.
             inbox.commit(source, next, items);
             return;

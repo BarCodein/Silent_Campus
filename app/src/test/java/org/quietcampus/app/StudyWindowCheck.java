@@ -14,8 +14,13 @@ import javafx.stage.Stage;
 import javafx.stage.Window;
 import javafx.stage.WindowEvent;
 import com.google.gson.JsonParser;
+import org.quietcampus.api.InputFailure;
+import org.quietcampus.api.PullInput;
+import org.quietcampus.api.QuizDiscovery;
 import org.quietcampus.desktop.SampleSelection;
 import org.quietcampus.desktop.WorkspaceWindow;
+import org.quietcampus.domain.RawItem;
+import org.quietcampus.domain.SourceKey;
 import org.quietcampus.storage.PrivateWorkspace;
 
 import javax.crypto.spec.SecretKeySpec;
@@ -25,9 +30,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,7 +45,9 @@ public final class StudyWindowCheck {
     private final Path directory;
     private final Path outputs;
     private final Clock clock = Clock.systemDefaultZone();
+    private final Instant profileStart = clock.instant().minusSeconds(90);
     private final AtomicInteger sends = new AtomicInteger();
+    private PersonalHost currentHost;
     private int checks;
 
     private StudyWindowCheck(Path directory) throws Exception {
@@ -59,8 +68,13 @@ public final class StudyWindowCheck {
     }
 
     private WorkspaceWindow.Handle start() {
+        return start(null);
+    }
+
+    private WorkspaceWindow.Handle start(CourseSources courses) {
         var db = new PrivateWorkspace(directory.resolve("practice.qc"), KEY);
-        var sync = WorkspaceApplication.practice(db, clock, clock.instant().minusSeconds(90));
+        var sync = courses == null ? WorkspaceApplication.practice(db, clock, profileStart)
+                : WorkspaceApplication.practice(db, clock, profileStart, courses);
         var service = new DeepSeekStudy(directory, (p, request) -> () -> {
             if (Platform.isFxApplicationThread()) throw new AssertionError("Model call on FX thread");
             sends.incrementAndGet();
@@ -73,6 +87,7 @@ public final class StudyWindowCheck {
         });
         var host = new PersonalHost(db, directory.resolve("local.db"), WorkspaceApplication.samples(),
                 clock, sync, receive -> { throw new AssertionError("Unexpected foreground capture"); }, service);
+        currentHost = host;
         var handle = host.connect(SampleSelection.study(host, clock, outputs));
         handle.markOffline();
         return handle;
@@ -286,6 +301,137 @@ public final class StudyWindowCheck {
             if (sends.get() != 2 || StudyBudget.used(directory) != 800) throw new AssertionError("Unexpected usage");
         }
         System.out.println("STUDY_WINDOW_OK checks=" + checks + " paste=5 plugin=5 png=1 pdf=1 reopened=true taskDraft=true");
+        verifyCourses();
+    }
+
+    private void verifyCourses() throws Exception {
+        var first = start();
+        try {
+            first.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            clickText("来源");
+            click("load-course-samples");
+            until("course activation", () -> !visible("load-course-samples"));
+            clickText("简报");
+            edit("workspace-search", "波的叠加");
+            until("lesson in briefing", () -> node("entries") instanceof ListView<?> entries
+                    && entries.getItems().size() == 1 && !visible("study-course-quiz"));
+            expect("detail-title", "波的叠加");
+            until("lesson is informational", () -> node("detail-title").getScene().getRoot()
+                    .lookupAll(".label").stream().anyMatch(n -> n instanceof Label label
+                            && visible(label) && label.getText().contains("无法据此确认本人")));
+            screenshot("course-briefing", "entries");
+            openCourse();
+            expect("study-note", "已核对课程题面");
+            until("passive source", () -> node("study-questions") instanceof TextInputControl text
+                    && !text.isEditable() && text.getText().contains("二加三")
+                    && !visible("quiz-model") && !visible("quiz-import"));
+            click("quiz-rehearse-example");
+            expect("study-note", "示例答案 · 本地回读一致，已填 2 题，未动 1 题");
+            expect("quiz-progress", "已填 0 题");
+            click("quiz-choice-B");
+            click("quiz-next");
+            click("quiz-choice-A");
+            click("quiz-choice-C");
+            click("quiz-rehearse");
+            expect("study-note", "我的答案 · 本地回读一致，已填 2 题，未动 1 题");
+            screenshot("course-rehearsal");
+            click("study-save");
+            expect("study-note", "已加密保存");
+            closeStudy();
+        } finally {
+            first.close();
+            first.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
+        var second = start();
+        try {
+            second.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            openCourse();
+            expect("study-note", "已核对题面并恢复加密草稿");
+            until("same option B", () -> node("quiz-choice-B") instanceof RadioButton b && b.isSelected());
+            click("quiz-next");
+            until("same two choices", () -> node("quiz-choice-A") instanceof CheckBox a && a.isSelected()
+                    && node("quiz-choice-C") instanceof CheckBox c && c.isSelected());
+            click("quiz-next");
+            until("review untouched", () -> node("quiz-choice-A") instanceof RadioButton a && !a.isSelected()
+                    && node("quiz-choice-B") instanceof RadioButton b && !b.isSelected());
+            click("quiz-choice-A");
+            currentHost.setPaused(PracticeCourses.COURSE, true).toCompletableFuture().get(8, TimeUnit.SECONDS);
+            until("revoked sheet hidden", () -> study() != null && !visible("study-questions"));
+            fx(() -> { requestClose(); return null; });
+            click("study-discard");
+            until("discard required for unsaved edits", () -> study() == null);
+            currentHost.setPaused(PracticeCourses.COURSE, false).toCompletableFuture().get(8, TimeUnit.SECONDS);
+        } finally {
+            second.close();
+            second.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
+        verifyDelayedPreview();
+        if (sends.get() != 2 || StudyBudget.used(directory) != 800) throw new AssertionError("Course used a model");
+        System.out.println("COURSE_WINDOW_OK totalChecks=" + checks + " filled=2 untouched=1 reopened=true sends=0");
+    }
+
+    private void openCourse() throws Exception {
+        selectCourse();
+        expect("quiz-count", "1 / 3");
+    }
+
+    private void selectCourse() throws Exception {
+        clickText("任务");
+        edit("workspace-search", "数学小测");
+        until("course selected", () -> {
+            if (!(node("entries") instanceof ListView<?> entries) || entries.getItems().size() != 1) return false;
+            entries.getSelectionModel().selectFirst();
+            return true;
+        });
+        click("study-course-quiz");
+    }
+
+    private void verifyDelayedPreview() throws Exception {
+        var original = PracticeCourses.examples(profileStart).preview(PracticeCourses.COURSE).orElseThrow();
+        var reader = (QuizDiscovery) original.input();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var returned = new CountDownLatch(1);
+        class Delayed implements PullInput, QuizDiscovery {
+            boolean missing = true;
+            public String id() { return reader.id(); }
+            public int apiMajor() { return API_MAJOR; }
+            public Origin origin() { return Origin.DEMO; }
+            public Page pull(SourceKey key, Optional<String> cursor) throws InputFailure, InterruptedException {
+                return original.input().pull(key, cursor);
+            }
+            public Optional<Target> locate(RawItem item) throws InputFailure, InterruptedException {
+                if (!missing) return reader.locate(item);
+                missing = false;
+                return Optional.empty();
+            }
+            public Sheet read(Target target) throws InputFailure, InterruptedException {
+                entered.countDown();
+                if (!release.await(8, TimeUnit.SECONDS)) throw new AssertionError("Preview blocked close");
+                var sheet = reader.read(target);
+                returned.countDown();
+                return sheet;
+            }
+        }
+        var handle = start(new CourseSources(new CourseSources.Provider(new Delayed(), original.labels(), Optional.empty())));
+        try {
+            handle.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            selectCourse();
+            expect("study-note", "没有安全的只读预览");
+            until("no stale answers", () -> field("study-questions").isBlank() && !visible("quiz-choice-B"));
+            closeStudy();
+            click("study-course-quiz");
+            if (!entered.await(5, TimeUnit.SECONDS)) throw new AssertionError("No passive read");
+            closeStudy();
+            release.countDown();
+            if (!returned.await(5, TimeUnit.SECONDS)) throw new AssertionError("Missing delayed result");
+            clickText("来源");
+            until("late result ignored", () -> study() == null && !visible("study-questions"));
+        } finally {
+            release.countDown();
+            handle.close();
+            handle.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
     }
 
     private static Stage study() {

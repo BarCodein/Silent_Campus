@@ -81,7 +81,16 @@ public final class QuizExchange {
 
     /** Converts a validated local response into the platform-independent plugin payload. */
     public QuizDraft draft(String json, QuizReview fresh) {
-        var values = decode(json, fresh).stream().<QuizDraft.Value>map(answer -> {
+        return mapped(decode(json, fresh));
+    }
+
+    /** Manual local choices use the same stable IDs as validated model replies. */
+    public QuizDraft draftSaved(String fingerprint, List<StudyQuiz.Question> questions, List<String> selections) {
+        return mapped(reviewed.reviewSaved(fingerprint, questions, selections));
+    }
+
+    private QuizDraft mapped(List<QuizReview.Answer> answers) {
+        var values = answers.stream().<QuizDraft.Value>map(answer -> {
             if (!answer.filled()) return new QuizDraft.Review(answer.questionId());
             if (answer.text().isPresent()) return new QuizDraft.Write(answer.questionId(), answer.text().get());
             return new QuizDraft.Select(answer.questionId(), answer.selectedIds());

@@ -163,14 +163,18 @@ final class ReadingPane {
         breadcrumb.setAlignment(Pos.CENTER_LEFT);
         var title = paragraph(entry.title(), "title");
         title.setId("detail-title");
-        var due = paragraph(TimeLabels.due(entry.due(), now),
+        var due = paragraph(entry.lessonLog() ? "采集于  " + TimeLabels.full(entry.observed().orElseThrow(), now.getZone())
+                : TimeLabels.due(entry.due(), now),
                 rank.style.equals("urgent") ? "urgent-text" : "accent-text");
         due.setGraphic(icon("M 8,1 A 7,7 0 1,0 8.01,1 Z M8,4 V8 L11,10", "line-icon"));
         var progress = paragraph((entry.localTask() ? "本地状态" : "来源进度") + "    " + entry.progress(), "muted");
-        var meta = new VBox(9, due, progress);
+        var meta = new VBox(9, due);
+        if (!entry.lessonLog()) meta.getChildren().add(progress);
         var caution = agenda.caution(entry);
-        var action = new VBox(6, paragraph("下一步", caution.isPresent() ? "warning-text" : "accent-text"),
-                paragraph(caution.orElse(entry.nextStep()), "body"), paragraph(entry.reason(now), "muted"));
+        var action = new VBox(6, paragraph(entry.lessonLog() ? "课堂日志" : "下一步",
+                caution.isPresent() ? "warning-text" : "accent-text"),
+                paragraph(caution.orElse(entry.lessonLog() ? "仅供回顾。无法据此确认本人是否进入课堂或签到。"
+                        : entry.nextStep()), "body"), paragraph(entry.reason(now), "muted"));
         action.getStyleClass().add("action");
         content.getChildren().addAll(breadcrumb, title, meta, action);
         entry.flags().ifPresent(flags -> {
@@ -188,7 +192,7 @@ final class ReadingPane {
                 meta.getChildren().add(paragraph(String.join("   ·   ", labels), "accent-text"));
             }
         });
-        if (actions == null && entry.evidence().stream()
+        if (!entry.lessonLog() && actions == null && entry.evidence().stream()
                 .anyMatch(key -> agenda.evidence(key).filter(item -> item.progress() == RawItem.Progress.UNKNOWN)
                         .isPresent())) {
             meta.getChildren().add(paragraph("进度未知表示来源未说明是否完成，请在原平台核实。", "warning-text"));
@@ -260,8 +264,10 @@ final class ReadingPane {
         } else {
             section.getChildren().add(paragraph("来源原文", "section-title"));
         }
-        section.getChildren().addAll(paragraph(item.body().isBlank() ? "未提供正文" : item.body(), "body"),
-                paragraph("采集于  " + TimeLabels.full(item.observedAt(), now.getZone()), "muted"));
+        section.getChildren().add(paragraph(item.body().isBlank() ? "未提供正文" : item.body(), "body"));
+        if (!owner.lessonLog()) {
+            section.getChildren().add(paragraph("采集于  " + TimeLabels.full(item.observedAt(), now.getZone()), "muted"));
+        }
         agenda.sources().stream().filter(source -> source.key().equals(item.key().source()) && !source.current())
                 .findFirst().ifPresent(source -> section.getChildren().add(paragraph(source.summary(), "warning-text")));
         return section;

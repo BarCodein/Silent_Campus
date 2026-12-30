@@ -55,6 +55,7 @@ final class StudyWindow {
     private final Label note = paragraph("", "muted");
     private final HBox confirm = new HBox(10);
     private final WorkspaceStudy study;
+    private final Optional<WorkspaceStudy.CourseQuiz> course;
     private final Optional<UUID> slot;
     private final String taskTitle;
     private final StudyPaperPane paper;
@@ -67,6 +68,7 @@ final class StudyWindow {
     private boolean dirty;
     private boolean busy;
     private boolean disposed;
+    private boolean invalidated;
     private Runnable confirmAction;
 
     static Path chooseFolder(Window owner) {
@@ -78,11 +80,18 @@ final class StudyWindow {
 
     StudyWindow(Scene parent, boolean dark, WorkspaceStudy study, Optional<Task> task, Clock clock,
                 Function<Window, Path> choose) {
+        this(parent, dark, study, task, clock, choose, Optional.empty());
+    }
+
+    StudyWindow(Scene parent, boolean dark, WorkspaceStudy study, Optional<Task> task, Clock clock,
+                Function<Window, Path> choose, Optional<WorkspaceStudy.CourseQuiz> course) {
         this.study = study;
+        this.course = course;
         this.slot = task.map(Task::id);
         this.taskTitle = task.map(Task::title).orElse("");
         paper = new StudyPaperPane(this, clock, choose);
-        quiz = new StudyQuizPane(this, this::append, study.sampleQuiz());
+        quiz = new StudyQuizPane(this, this::append, course.<WorkspaceStudy.PracticeQuiz>map(value -> value)
+                .or(study::sampleQuiz));
         assignment = new StudyAssignmentPane(this, this::transfer);
         window.initOwner(parent.getWindow());
         window.initModality(Modality.WINDOW_MODAL);
@@ -91,8 +100,16 @@ final class StudyWindow {
         root.pseudoClassStateChanged(PseudoClass.getPseudoClass("dark"), dark);
         var title = label("作业与小测", "heading");
         title.setGraphic(WorkspaceIcon.STUDY.graphic());
-        var scope = label(slot.isEmpty() ? "离线练习" : "任务草稿", "badge", "accent");
+        var scope = label(course.isPresent() ? "课程练习" : slot.isEmpty() ? "离线练习" : "任务草稿", "badge", "accent");
         var header = new HBox(12, title, scope, spacer(), status, save);
+        if (course.isPresent()) {
+            var name = label(taskTitle, "small");
+            name.setMinWidth(0);
+            name.setMaxWidth(360);
+            name.visibleProperty().bind(window.widthProperty().greaterThan(690));
+            name.managedProperty().bind(name.visibleProperty());
+            header.getChildren().add(2, name);
+        }
         header.setAlignment(Pos.CENTER_LEFT);
         header.getStyleClass().add("study-bar");
         paperTab.setId("study-paper-tab");
@@ -128,31 +145,42 @@ final class StudyWindow {
             requestClose();
         });
         window.setOnHidden(e -> dispose());
-        select(task.isPresent() && (taskTitle.contains("测验") || taskTitle.contains("小测")) ? Page.QUIZ : Page.PAPER);
+        select(course.isPresent() || task.isPresent() && (taskTitle.contains("测验") || taskTitle.contains("小测"))
+                ? Page.QUIZ : Page.PAPER);
     }
 
     void open() {
         window.show();
-        note("正在读取本地草稿…", false);
+        note(course.isPresent() ? "正在核对课程、题面和本地草稿…" : "正在读取本地草稿…", false);
         work(() -> {
             var saved = study.load(slot).toCompletableFuture().get();
             var draft = saved.draft().orElseGet(this::initialDraft);
             StudyQuizRun run = draft.answers().isEmpty() && draft.quizFingerprint().isEmpty() ? null
                     : StudyQuizRun.read(draft.questions(), draft.answers(), draft.quizFingerprint());
+            if (course.isPresent()) {
+                var fresh = course.get().read().toCompletableFuture().get();
+                if (run == null && draft.questions().isBlank()) run = StudyQuizRun.from(fresh);
+                else if (run != null && run.fingerprint().isPresent()) run.verify(fresh);
+                else throw new ConcurrentModificationException();
+            }
             return new Loaded(saved, draft, run, StudyAssignmentPane.recover(draft));
         }, loaded -> {
             version = loaded.snapshot.version();
             paper.load(loaded.draft);
-            quiz.load(loaded.draft.questions(), loaded.run);
+            quiz.load(course.isPresent() ? loaded.run.source() : loaded.draft.questions(), loaded.run);
             assignment.load(loaded.draft, loaded.plan);
             ready = true;
             status();
-            if (loaded.run != null) note("已恢复小测草稿。请核对题目和已选答案。", false);
+            if (course.isPresent()) note((version == 0 ? "已核对课程题面。" : "已核对题面并恢复加密草稿。")
+                    + (course.get().canRehearse() ? "可填写答案并在本机试填，未连接真实平台。"
+                    : "可保存个人草稿。此来源不支持本机试填。"), false);
+            else if (loaded.run != null) note("已恢复小测草稿。请核对题目和已选答案。", false);
             else if (version != 0) note("已恢复加密草稿。", false);
             else if (slot.isEmpty()) note("已载入示例。可直接修改或粘贴自己的练习。", false);
             else note("此草稿单独保存，不会更新任务状态。", false);
             if (!loaded.draft.body().isBlank()) paper.preview(false);
-        }, "无法读取草稿，原内容已保留。请关闭后重试。");
+        }, course.isPresent() ? "未能确认最新题面，未打开旧答案。请核对来源后重试。"
+                : "无法读取草稿，原内容已保留。请关闭后重试。");
     }
 
     private record Loaded(Snapshot snapshot, Draft draft, StudyQuizRun run, StudyAssignment.Plan plan) {}
@@ -171,7 +199,24 @@ final class StudyWindow {
         if (window.isShowing()) window.hide();
     }
 
+    /** Withdraw a stale sheet immediately without discarding edits to the local notebook. */
+    void invalidateCourse() {
+        if (!dirty) {
+            dispose();
+            return;
+        }
+        invalidated = true;
+        cancelConfirm();
+        paperTab.setDisable(true);
+        quizTab.setDisable(true);
+        planTab.setDisable(true);
+        root.setCenter(paragraph("课程状态已变化，已隐藏原题。可将修改保存在本机，"
+                + "下次打开会重新核对题面。", "warning-text"));
+        note("请保存草稿或关闭窗口。", true);
+    }
+
     private void select(Page page) {
+        if (invalidated) return;
         cancelConfirm();
         paperTab.pseudoClassStateChanged(ACTIVE, page == Page.PAPER);
         quizTab.pseudoClassStateChanged(ACTIVE, page == Page.QUIZ);
@@ -184,7 +229,13 @@ final class StudyWindow {
     }
 
     private void keys(KeyEvent e) {
+        if (e.getCode() == KeyCode.ESCAPE && !ready) {
+            e.consume();
+            dispose();
+            return;
+        }
         if (busy || !ready) return;
+        if (invalidated && e.getCode() != KeyCode.ESCAPE && e.getCode() != KeyCode.S) return;
         if (e.getCode() == KeyCode.ESCAPE) {
             if (confirm.isVisible()) cancelConfirm();
             else requestClose();
@@ -244,7 +295,7 @@ final class StudyWindow {
     }
 
     private void requestClose() {
-        if (busy) return;
+        if (busy && ready) return;
         if (!dirty) {
             dispose();
             return;
@@ -313,7 +364,7 @@ final class StudyWindow {
             version = saved.version();
             dirty = false;
             status();
-            if (close) dispose();
+            if (close || invalidated) dispose();
             else note("已加密保存到离线工作区。重开同一入口即可继续编辑。", false);
         }, "保存失败，编辑内容仍在当前窗口。");
     }
@@ -334,6 +385,7 @@ final class StudyWindow {
                 while ((cause instanceof CompletionException || cause instanceof ExecutionException)
                         && cause.getCause() != null) cause = cause.getCause();
                 String feedback = cause instanceof PaperFormula.LayoutError || cause instanceof StudyAssistant.Failure
+                        || cause instanceof WorkspaceStudy.NoPreview
                         ? cause.getMessage()
                         : cause instanceof ConcurrentModificationException ? "内容已发生变化。请保留当前修改，重新读取后再核对。"
                         : failure;
@@ -361,6 +413,7 @@ final class StudyWindow {
         return true;
     }
 
-    Optional<StudyAssistant> assistant() { return study.assistant(); }
+    Optional<WorkspaceStudy.CourseQuiz> course() { return course; }
+    Optional<StudyAssistant> assistant() { return course.isPresent() ? Optional.empty() : study.assistant(); }
     Stage stage() { return window; }
 }

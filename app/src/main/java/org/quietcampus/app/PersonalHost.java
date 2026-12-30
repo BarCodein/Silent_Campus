@@ -3,8 +3,13 @@ package org.quietcampus.app;
 import org.quietcampus.api.CampusPlugin;
 import org.quietcampus.api.InputFailure;
 import org.quietcampus.core.PluginCatalog;
+import org.quietcampus.core.QuizReview;
+import org.quietcampus.core.SourceRefresh;
+import org.quietcampus.core.SourceState;
+import org.quietcampus.core.SyncScheduler;
 import org.quietcampus.demo.PracticeQuizPlugin;
 import org.quietcampus.desktop.WorkspaceCommand;
+import org.quietcampus.desktop.WorkspaceStudy.NoPreview;
 import org.quietcampus.desktop.WorkspaceHost;
 import org.quietcampus.desktop.WorkspaceExtensions;
 import org.quietcampus.desktop.RulePreview;
@@ -33,6 +38,7 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -46,6 +52,7 @@ import java.util.function.Supplier;
 
 /** Owns a single workspace. I/O and presentation are ordered here, transport runs separately. */
 final class PersonalHost implements WorkspaceHost {
+    private static final String COURSE_OPT_IN = "practice.courses.v1";
     interface Screen extends PersonalReminders.Sink {
         void publish(WorkspaceSnapshot snapshot);
     }
@@ -61,6 +68,9 @@ final class PersonalHost implements WorkspaceHost {
     private final PersonalReminders reminders;
     private final PracticeExtensions extensions;
     private final Set<SourceKey> sources;
+    private volatile boolean coursesEnabled;
+    private final java.util.concurrent.ExecutorService previews = Executors.newFixedThreadPool(2,
+            Thread.ofPlatform().daemon().name("quietcampus-preview-", 0).factory());
     private final Set<SourceKey> paused = new HashSet<>();
     private final Set<SourceKey> busy = new HashSet<>();
     private final Set<SourceKey> dueAfterRead = new HashSet<>();
@@ -85,7 +95,7 @@ final class PersonalHost implements WorkspaceHost {
         this.sync = sync;
         extensions = sync.practice() ? new PracticeExtensions(
                 localState.toAbsolutePath().normalize().resolveSibling("extensions"), new WindowsProtection(), clock) : null;
-        sources = Set.copyOf(bindings.keySet());
+        sources = new HashSet<>(bindings.keySet());
         timeline = new PersonalTimeline(db, bindings, clock);
         reminders = new PersonalReminders(new SqliteReminderStore(localState, clock), clock, db.tasks());
         focus = new PersonalFocus(clock, db, new SqliteActivityStore(localState), monitor);
@@ -95,14 +105,34 @@ final class PersonalHost implements WorkspaceHost {
             if (disabled) paused.add(source);
             sync.setEnabled(source, !disabled);
         }
+        if (sync.practice() && db.metadata(COURSE_OPT_IN).filter("1"::equals).isPresent()) addCourses();
+    }
+
+    private void addCourses() {
+        var labels = sync.courses().labels();
+        if (coursesEnabled || labels.isEmpty()) return;
+        timeline.addCourses(labels);
+        for (var key : labels.keySet()) {
+            boolean disabled = paused(db, key);
+            if (disabled) paused.add(key);
+            sources.add(key);
+            sync.setEnabled(key, !disabled);
+        }
+        coursesEnabled = true;
     }
 
     private static String pauseKey(SourceKey source) {
-        return "paused." + source.pluginId() + "." + source.scope();
+        var identity = source.pluginId().length() + ":" + source.pluginId()
+                + source.account().length() + ":" + source.account() + source.scope();
+        return "paused.v2." + UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     static boolean paused(PrivateWorkspace db, SourceKey source) {
-        return db.metadata(pauseKey(source)).map(value -> switch (value) {
+        return db.metadata(pauseKey(source)).or(() -> {
+            // Legacy profiles supported a single DWS account only.
+            if (!source.pluginId().equals("dingtalk")) return Optional.empty();
+            return db.metadata("paused." + source.pluginId() + "." + source.scope());
+        }).map(value -> switch (value) {
             case "1" -> true;
             case "0" -> false;
             default -> throw new IllegalStateException("Invalid pause state");
@@ -145,7 +175,8 @@ final class PersonalHost implements WorkspaceHost {
     private Map<SourceKey, SourceActivity.Live> connections() {
         var connections = new HashMap<SourceKey, SourceActivity.Live>();
         for (var source : sources) {
-            connections.put(source, switch (sync.state(source)) {
+            connections.put(source, sync.courses().labels().containsKey(source) ? SourceActivity.Live.POLLING
+                    : switch (sync.state(source)) {
                 case STOPPED -> SourceActivity.Live.OFF;
                 case CONNECTING -> SourceActivity.Live.CONNECTING;
                 case LISTENING -> SourceActivity.Live.LISTENING;
@@ -196,6 +227,13 @@ final class PersonalHost implements WorkspaceHost {
         if (closing || paused.contains(source) || !busy.add(source)) return;
         sync.request(source).whenComplete((result, failure) -> submit(() -> {
             busy.remove(source);
+            if (sync.courses().labels().containsKey(source)
+                    && (failure != null || result.stop() == SyncScheduler.Stop.TIME_LIMIT)) {
+                // A timer can finish before the provider exits. Keep the last good cursor and data.
+                var old = db.inbox().state(source);
+                db.inbox().commit(source, new SourceState(old.generation() + 1, old.cursor(),
+                        SourceState.Status.UNAVAILABLE, old.lastSuccess()), List.of());
+            }
             if (dueAfterRead.remove(source)) request(source);
             if (failure != null) System.err.println("Workspace sync failed");
             return publish();
@@ -269,6 +307,35 @@ final class PersonalHost implements WorkspaceHost {
         if (!sync.practice()) return Optional.empty();
         var notebooks = new StudyDraftStore(db);
         return Optional.of(new WorkspaceStudy() {
+            @Override public boolean offersCourses() {
+                return !coursesEnabled && !sync.courses().labels().isEmpty();
+            }
+
+            @Override public CompletionStage<Boolean> enableCourses() {
+                return submit(() -> {
+                    if (offersCourses()) {
+                        db.putMetadata(COURSE_OPT_IN, "1");
+                        addCourses();
+                        for (var key : sync.courses().labels().keySet()) request(key);
+                        publish();
+                    }
+                    return coursesEnabled;
+                });
+            }
+
+            @Override public Optional<CourseQuiz> courseQuiz(Task task, RawItem evidence) {
+                if (!coursesEnabled || !task.evidence().contains(evidence.key())
+                        || evidence.kind() != RawItem.Kind.QUIZ && evidence.kind() != RawItem.Kind.ASSIGNMENT) {
+                    return Optional.empty();
+                }
+                var source = evidence.key().source();
+                return sync.courses().preview(source).map(provider -> {
+                    var selected = sync.selectedInterval(source);
+                    return new CoursePreview(provider, () -> readCourse(task, evidence, selected),
+                            () -> submit(() -> validatePreview(task, evidence, selected)));
+                });
+            }
+
             @Override public Optional<StudyAssistant> assistant() { return Optional.ofNullable(assistant); }
 
             @Override public Optional<PracticeQuiz> sampleQuiz() {
@@ -295,6 +362,43 @@ final class PersonalHost implements WorkspaceHost {
     }
 
     @Override public boolean supportsRulePreview() { return true; }
+
+    private SourceRefresh validatePreview(Task task, RawItem evidence, Optional<SourceRefresh> selected) {
+        var source = evidence.key().source();
+        if (closing || busy.contains(source) || paused.contains(source) || selected.isEmpty()
+                || selected.get() != sync.interval(source)) throw new NoPreview(NoPreview.Reason.INACTIVE);
+        timeline.requirePreview(task, evidence);
+        return selected.get();
+    }
+
+    private CompletionStage<QuizReview> readCourse(Task task, RawItem evidence, Optional<SourceRefresh> selected) {
+        // A slow adapter must not prevent pause, close, reminders or the other sources from progressing.
+        return submit(() -> validatePreview(task, evidence, selected)).thenCompose(interval -> {
+            var result = new CompletableFuture<QuizReview>();
+            var read = previews.submit(() -> {
+                try {
+                    result.complete(sync.preview(evidence, interval).orElseThrow(NoPreview::new));
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                    result.completeExceptionally(new NoPreview(NoPreview.Reason.INACTIVE));
+                } catch (InputFailure failure) {
+                    result.completeExceptionally(new NoPreview(switch (failure.reason()) {
+                        case LOGIN_REQUIRED -> NoPreview.Reason.LOGIN_REQUIRED;
+                        case INVALID_DATA -> NoPreview.Reason.INVALID_DATA;
+                        case UNAVAILABLE -> NoPreview.Reason.UNAVAILABLE;
+                    }));
+                } catch (RuntimeException failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+            return result.orTimeout(10, TimeUnit.SECONDS).whenComplete((ignored, failure) -> {
+                if (failure instanceof java.util.concurrent.TimeoutException) read.cancel(true);
+            }).thenCompose(review -> submit(() -> {
+                validatePreview(task, evidence, selected);
+                return review;
+            }));
+        });
+    }
 
     @Override public CompletionStage<RulePreview> previewRules(WorkspaceSettings draft) {
         return submit(() -> timeline.preview(draft));
@@ -385,6 +489,7 @@ final class PersonalHost implements WorkspaceHost {
         synchronized (this) {
             if (!closing) {
                 closing = true;
+                previews.shutdownNow();
                 cleanup = CompletableFuture.runAsync(() -> {
                     try (db; focus; sync; extensions) {
                         reminders.release();

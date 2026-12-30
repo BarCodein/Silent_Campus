@@ -72,7 +72,7 @@ final class AgendaCell extends ListCell<AgendaEntry> {
         origin.setText((local.isEmpty() ? "" : local + "   ·   ") + entry.kind() + "   ·   " + entry.source());
         observed.setText(entry.observed().map(value -> TimeLabels.collected(value, now)).orElse(""));
         observed.setManaged(entry.observed().isPresent());
-        due.setText(TimeLabels.due(entry.due(), now));
+        due.setText(entry.lessonLog() ? "仅供回顾" : TimeLabels.due(entry.due(), now));
         line.getChildren().setAll(tag, spacer(), due);
         setGraphic(row);
         setAccessibleText(String.join("，", title.getText() + (preview.isVisible() ? "，" + preview.getText() : ""),

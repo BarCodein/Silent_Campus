@@ -1,6 +1,5 @@
 package org.quietcampus.app;
 
-import org.quietcampus.api.CampusPlugin;
 import org.quietcampus.desktop.WorkspaceLauncher;
 import org.quietcampus.desktop.WorkspaceWindow;
 import org.quietcampus.dingtalk.DwsBinding;
@@ -76,6 +75,10 @@ final class WorkspaceApplication {
     }
 
     static PersonalSync practice(PrivateWorkspace db, Clock clock, Instant base) {
+        return practice(db, clock, base, PracticeCourses.examples(base));
+    }
+
+    static PersonalSync practice(PrivateWorkspace db, Clock clock, Instant base, CourseSources courses) {
         List<Message> records = List.of(
                 sample(CLASS, "lab", base, "实验课作业：请提交光学实验报告，明天 18:00 截止。"),
                 sample(CLASS, "notice", base.plusSeconds(8), "通知：下周答疑地点调整到教学楼二层。"),
@@ -88,7 +91,7 @@ final class WorkspaceApplication {
                     && row.createdAt().isBefore(query.untilExclusive())).toList();
             return new Batch(query.source(), page, Coverage.COMPLETE, Optional.empty());
         };
-        return PersonalSync.messages(reader, samples().keySet(), db, clock, CampusPlugin.Origin.DEMO, null, null);
+        return PersonalSync.practice(reader, samples().keySet(), db, clock, courses);
     }
 
     private static Message sample(SourceKey source, String id, Instant time, String text) {

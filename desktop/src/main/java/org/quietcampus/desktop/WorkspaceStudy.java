@@ -1,6 +1,9 @@
 package org.quietcampus.desktop;
 
 import org.quietcampus.core.QuizReview;
+import org.quietcampus.core.StudyQuiz;
+import org.quietcampus.domain.RawItem;
+import org.quietcampus.domain.Task;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -75,6 +78,44 @@ public interface WorkspaceStudy {
 
     /** Explicit sample selection only. The host, never the text editor, determines the authorized target. */
     default Optional<PracticeQuiz> sampleQuiz() { return Optional.empty(); }
+
+    /** Only available in offline workspaces with explicitly offered extra examples. */
+    default boolean offersCourses() { return false; }
+    default CompletionStage<Boolean> enableCourses() {
+        return java.util.concurrent.CompletableFuture.failedStage(new UnsupportedOperationException());
+    }
+
+    record Readback(int filled, int untouched, boolean example) {}
+
+    interface CourseQuiz extends PracticeQuiz {
+        boolean canRehearse();
+        boolean hasExample();
+        CompletionStage<Readback> rehearse(String fingerprint, List<StudyQuiz.Question> questions,
+                                          List<String> answers, boolean example);
+    }
+
+    /** The UI may ask for this capability without triggering discovery, disk access or a read. */
+    default Optional<CourseQuiz> courseQuiz(Task task, RawItem evidence) { return Optional.empty(); }
+
+    final class NoPreview extends IllegalStateException {
+        public enum Reason { NO_ENTRY, INACTIVE, LOGIN_REQUIRED, INVALID_DATA, UNAVAILABLE }
+        private final Reason reason;
+
+        public NoPreview() { this(Reason.NO_ENTRY); }
+
+        public NoPreview(Reason reason) {
+            super(switch (reason) {
+                case NO_ENTRY -> "此任务没有安全的只读预览。";
+                case INACTIVE -> "来源状态已改变，请返回任务页重新打开。";
+                case LOGIN_REQUIRED -> "课程登录已失效，请先核对来源状态。";
+                case INVALID_DATA -> "题面不完整或与当前任务不符。";
+                case UNAVAILABLE -> "暂时无法读取课程题面，请稍后重试。";
+            } + "原草稿已保留。");
+            this.reason = reason;
+        }
+
+        public Reason reason() { return reason; }
+    }
 
     /** No model is contacted until a specific prepared request is approved in the study window. */
     default Optional<StudyAssistant> assistant() { return Optional.empty(); }

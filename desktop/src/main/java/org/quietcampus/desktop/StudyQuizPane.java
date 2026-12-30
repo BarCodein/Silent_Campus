@@ -78,6 +78,24 @@ final class StudyQuizPane {
         var editor = new VBox(10, actions, source,
                 paragraph("支持 [单选]、[多选]、[判断]、[填空]、[简答]。每题单独起行，选择题使用 A. 和 B. 标注选项。", "small"),
                 new FlowPane(8, 6, parse, model, undo));
+        owner.course().ifPresent(course -> {
+            source.setEditable(false);
+            source.setAccessibleText("只读课程题面");
+            var exercises = new FlowPane(8, 6);
+            if (course.canRehearse()) {
+                var mine = button("试填我的答案", "用当前选择试填本机空白副本并回读", "change-status", () -> rehearse(false));
+                mine.setId("quiz-rehearse");
+                exercises.getChildren().add(mine);
+            }
+            if (course.hasExample()) {
+                var fixed = button("演练示例答案", "用固定回复测试回填，保留当前答案", "theme", () -> rehearse(true));
+                fixed.setId("quiz-rehearse-example");
+                exercises.getChildren().add(fixed);
+            }
+            editor.getChildren().setAll(label("课程题面 · 只读", "section-title"), source,
+                    paragraph(course.canRehearse() ? "在独立空白副本中核对选项。试填不改草稿，不提交，也不会完成任务。"
+                            : "题面只读。填写的答案只能保存为本机草稿。", "small"), exercises);
+        });
         editor.setMinHeight(0);
         previous.setId("quiz-prev");
         next.setId("quiz-next");
@@ -132,6 +150,23 @@ final class StudyQuizPane {
             owner.note("批次、题号与选项一致。已核对 " + count + " / " + mapped.size()
                     + " 题的答案归属。未判分，未提交。", false);
         }, "未能核对题号或选项。请检查样卷是否已变化，旧答案已保留。");
+    }
+
+    private void rehearse(boolean example) {
+        if (!current() || fingerprint().isEmpty()) return;
+        var service = owner.course().orElseThrow();
+        var fingerprint = run.fingerprint().orElseThrow();
+        var questions = run.items().stream().map(StudyQuizRun.Item::question).toList();
+        var values = run.answers();
+        if (!example && run.filled() == 0) {
+            owner.note("请先填写至少一道题，也可以使用示例答案演练。", true);
+            return;
+        }
+        owner.note("正在校验当前题面并回读本地副本…", false);
+        owner.work(() -> service.rehearse(fingerprint, questions, values, example).toCompletableFuture().get(),
+                read -> owner.note((read.example() ? "示例答案" : "我的答案") + " · 本地回读一致，已填 "
+                        + read.filled() + " 题，未动 " + read.untouched() + " 题。未提交。", false),
+                "题面或回读结果不符，已停止演练。没有提交。");
     }
 
     void load(String text, StudyQuizRun saved) {

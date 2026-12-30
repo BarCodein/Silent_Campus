@@ -28,6 +28,7 @@ import javafx.scene.layout.VBox;
 import javafx.stage.Screen;
 import javafx.util.Duration;
 import org.quietcampus.domain.ItemKey;
+import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
 
@@ -85,6 +86,8 @@ final class WorkspaceView {
     private final Clock clock;
     private final WorkspaceServices services;
     private StudyWindow studyWindow;
+    private RawItem openEvidence;
+    private Task openTask;
     private final Set<WorkspaceCommand.Kind> available;
     private final Consumer<WorkspaceCommand> submit;
     private final BiConsumer<SourceKey, Boolean> pause;
@@ -217,10 +220,49 @@ final class WorkspaceView {
     }
 
     private void openStudy(Task task) {
+        openStudy(task, null, Optional.empty());
+    }
+
+    private void openStudy(Task task, RawItem item, Optional<WorkspaceStudy.CourseQuiz> course) {
         services.study().ifPresent(study -> {
-            studyWindow = new StudyWindow(scene, dark, study, Optional.ofNullable(task), clock, services.studyFolder());
+            openEvidence = item;
+            openTask = task;
+            studyWindow = new StudyWindow(scene, dark, study, Optional.ofNullable(task), clock, services.studyFolder(), course);
             studyWindow.open();
         });
+    }
+
+    private static boolean available(WorkspaceSnapshot snapshot, RawItem evidence) {
+        var source = evidence.key().source();
+        var activity = snapshot.activity().get(source);
+        var state = snapshot.states().get(source);
+        return activity != null && !activity.paused() && state != null
+                && state.status() == org.quietcampus.core.SourceState.Status.CURRENT
+                && snapshot.items().contains(evidence);
+    }
+
+    private void studyAction(Task task, VBox actions, WorkspaceStudy study) {
+        if (task.evidence().size() == 1) {
+            var item = previous.items().stream().filter(i -> task.evidence().contains(i.key())).findFirst();
+            if (item.isPresent()) {
+                var evidence = item.get();
+                var course = study.courseQuiz(task, evidence);
+                if (course.isPresent()) {
+                    var source = previous.activity().get(evidence.key().source());
+                    var read = button("查看课程测验", "读取此任务的只读题面和本地答题草稿", "theme",
+                            () -> openStudy(task, evidence, course));
+                    read.setId("study-course-quiz");
+                    read.setDisable(!available(previous, evidence) || source.syncing());
+                    actions.getChildren().addAll(read, paragraph(read.isDisabled()
+                            ? "预览暂不可用，请在来源页恢复同步并等待本轮完成。"
+                            : "仅在本机练习，答案不会提交。", "small"));
+                    return;
+                }
+            }
+        }
+        var notebook = button("打开任务草稿", "在离线工作台编辑此任务的作业与小测", "theme", () -> openStudy(task));
+        notebook.setId("study-for-task");
+        actions.getChildren().add(notebook);
     }
     void trayStatus(String text) { policy.setText(text); }
     void onNotices(Runnable action) { alerts.setOnAction(event -> action.run()); }
@@ -236,6 +278,7 @@ final class WorkspaceView {
             title.getChildren().add(create);
         }
         title.setAlignment(Pos.CENTER_LEFT);
+        search.setId("workspace-search");
         search.setPromptText("搜索标题、原文或来源     Ctrl + F");
         search.setAccessibleText("搜索当前列表");
         var searchBox = new HBox(8, WorkspaceIcon.SEARCH.graphic(), search);
@@ -288,6 +331,15 @@ final class WorkspaceView {
     void render(WorkspaceSnapshot data, Agenda agenda) {
         var before = previous;
         previous = data;
+        if (openEvidence != null && studyWindow != null
+                && (!available(data, openEvidence) || !data.tasks().contains(openTask))) {
+            if (studyWindow.stage().isShowing()) {
+                studyWindow.invalidateCourse();
+                message("任务或课程来源已变化，预览已停止。请重新核对来源。", true);
+            }
+            openEvidence = null;
+            openTask = null;
+        }
         editors.update(data);
         boolean recheck = inbox.update(data, agenda);
         var priorTime = now;
@@ -320,6 +372,17 @@ final class WorkspaceView {
             source = Optional.of(selected.key());
             filter();
         }, null, null, this::pauseButton, this::configureButton);
+        services.study().filter(WorkspaceStudy::offersCourses).ifPresent(study -> {
+            var load = button("加载教学样本", "添加离线数学小测和物理课堂日志，重启后保留", "theme",
+                    () -> services.runner().query(study::enableCourses, result -> {
+                        boolean ok = Boolean.TRUE.equals(result);
+                        message(ok ? "已添加离线教学样本。打开任务中的数学小测即可练习。" : "无法加载教学样本，请重试。", !ok);
+                    }));
+            load.setId("load-course-samples");
+            load.disableProperty().bind(busy);
+            var row = new FlowPane(10, 6, load, paragraph("数学小测与物理课堂日志 · 仅本机，重启保留", "small"));
+            ((VBox) reading.health().getContent()).getChildren().add(2, row);
+        });
         if (available.contains(REFRESH) && agenda.sources().stream().anyMatch(source ->
                 !source.current() && source.state().isPresent() && !source.activity().paused()
                         && !source.activity().syncing())) {
@@ -591,11 +654,7 @@ final class WorkspaceView {
                 edit.disableProperty().bind(busy);
                 actions.getChildren().add(edit);
             }
-            if (services.study().isPresent() && task.status() != Task.Status.CANCELLED) {
-                var study = button("打开任务草稿", "在离线工作台编辑此任务的作业与小测", "theme", () -> openStudy(task));
-                study.setId("study-for-task");
-                actions.getChildren().add(study);
-            }
+            if (task.status() != Task.Status.CANCELLED) services.study().ifPresent(study -> studyAction(task, actions, study));
             if (!actions.getChildren().isEmpty()) {
                 content.getChildren().add(4, actions);
             }

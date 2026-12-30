@@ -1,6 +1,9 @@
 package org.quietcampus.app;
 
 import org.quietcampus.api.CampusPlugin;
+import org.quietcampus.api.InputFailure;
+import org.quietcampus.api.QuizDiscovery;
+import org.quietcampus.core.QuizReview;
 import org.quietcampus.core.InboxStore;
 import org.quietcampus.core.PluginCatalog;
 import org.quietcampus.core.SourceRefresh;
@@ -11,21 +14,21 @@ import org.quietcampus.dingtalk.DwsEvents;
 import org.quietcampus.dingtalk.DwsHistoryReader;
 import org.quietcampus.dingtalk.HistoryReader;
 import org.quietcampus.domain.SourceKey;
+import org.quietcampus.domain.RawItem;
 import org.quietcampus.storage.PrivateWorkspace;
 
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -39,8 +42,10 @@ final class PersonalSync implements AutoCloseable {
     private final SyncScheduler.Limits limits;
     private final Predicate<SourceKey> admission;
     private final Set<SourceKey> running = new HashSet<>();
-    private final Map<SourceKey, SourceRefresh> active = new HashMap<>();
+    private final Map<SourceKey, SourceRefresh> active = new ConcurrentHashMap<>();
     private final Set<SourceKey> sources;
+    private final CourseSources courses;
+    private final Set<SourceKey> reading = new HashSet<>();
     private final DwsEvents events;
     private final boolean practice;
     private final AtomicLong signals = new AtomicLong();
@@ -62,25 +67,83 @@ final class PersonalSync implements AutoCloseable {
     static PersonalSync messages(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db, Clock clock,
                                  CampusPlugin.Origin mode, Instant since, DwsEvents events,
                                  SyncScheduler.Limits limits, Predicate<SourceKey> admission) {
+        return messages(reader, sources, db, clock, mode, since, events, limits, admission, CourseSources.NONE);
+    }
+
+    static PersonalSync practice(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db, Clock clock,
+                                 CourseSources courses) {
+        return practice(reader, sources, db, clock, courses, LIMITS);
+    }
+
+    static PersonalSync practice(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db, Clock clock,
+                                 CourseSources courses, SyncScheduler.Limits limits) {
+        return messages(reader, sources, db, clock, CampusPlugin.Origin.DEMO, null, null, limits, null, courses);
+    }
+
+    private static PersonalSync messages(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db, Clock clock,
+                                         CampusPlugin.Origin mode, Instant since, DwsEvents events,
+                                         SyncScheduler.Limits limits, Predicate<SourceKey> admission, CourseSources courses) {
         var inbox = new DingTalkInbox(db);
         var input = new DingTalkInput(reader, sources, clock, mode, since, inbox);
-        return new PersonalSync(input, sources, inbox, clock, events, limits, admission);
+        return new PersonalSync(input, sources, inbox, clock, events, limits, admission, courses);
     }
 
     PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock) {
-        this(input, sources, inbox, clock, null, LIMITS, null);
+        this(input, sources, inbox, clock, null, LIMITS, null, CourseSources.NONE);
     }
 
     private PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
-                         DwsEvents events, SyncScheduler.Limits limits, Predicate<SourceKey> admission) {
+                         DwsEvents events, SyncScheduler.Limits limits, Predicate<SourceKey> admission, CourseSources courses) {
         this.limits = Objects.requireNonNull(limits);
         this.admission = admission;
         this.events = events;
         this.practice = input.origin() == CampusPlugin.Origin.DEMO;
-        this.sources = Set.copyOf(sources);
-        catalog = new PluginCatalog(List.of(input));
+        this.courses = courses;
+        if (!practice && !courses.labels().isEmpty()) throw new IllegalArgumentException("Offline courses only");
+        var all = new HashSet<>(sources);
+        all.addAll(courses.labels().keySet());
+        this.sources = Set.copyOf(all);
+        var providers = new java.util.ArrayList<CampusPlugin>();
+        providers.add(input);
+        providers.addAll(courses.inputs());
+        catalog = new PluginCatalog(providers);
         catalog.enable(input.id());
-        scheduler = new SyncScheduler(new SyncService(catalog, inbox, clock, input.origin()), 4);
+        scheduler = new SyncScheduler(new SyncService(catalog, inbox, clock, input.origin()),
+                practice ? Math.max(4, all.size()) : 4);
+    }
+
+    CourseSources courses() { return courses; }
+
+    /** Nonblocking identity snapshot for a UI capability. Never hold a monitor during rendering. */
+    Optional<SourceRefresh> selectedInterval(SourceKey key) {
+        return Optional.ofNullable(active.get(key));
+    }
+
+    /** Identity of the enabled interval. A pause followed by a resume invalidates the old reader. */
+    synchronized SourceRefresh interval(SourceKey key) {
+        var owner = active.get(key);
+        if (closed || owner == null || courses.preview(key).isEmpty()) {
+            throw new IllegalStateException("Inactive course");
+        }
+        return owner;
+    }
+
+    Optional<QuizReview> preview(RawItem selected, SourceRefresh expected) throws InterruptedException, InputFailure {
+        var source = selected.key().source();
+        var provider = courses.preview(source).orElseThrow();
+        synchronized (this) {
+            if (interval(source) != expected || !reading.add(source)) throw new IllegalStateException("Course busy");
+        }
+        try {
+            var target = QuizDiscovery.checked((QuizDiscovery) provider.input(), selected);
+            if (interval(source) != expected) throw new InterruptedException();
+            if (target.isEmpty()) return Optional.empty();
+            var review = catalog.readQuiz(target.get(), CampusPlugin.Origin.DEMO);
+            if (interval(source) != expected) throw new InterruptedException();
+            return Optional.of(review);
+        } finally {
+            synchronized (this) { reading.remove(source); }
+        }
     }
 
     synchronized void listen(Consumer<SourceKey> signal) {
@@ -109,6 +172,7 @@ final class PersonalSync implements AutoCloseable {
     synchronized void setEnabled(SourceKey source, boolean enabled) {
         if (closed || !sources.contains(source)) throw new IllegalStateException("Unknown or closed source");
         if (enabled) {
+            if (courses.labels().containsKey(source)) catalog.enable(source.pluginId());
             active.computeIfAbsent(source, key -> new SourceRefresh(scheduler, key, limits));
             if (events != null && listener != null) events.start(source, listener);
         } else {
@@ -121,6 +185,8 @@ final class PersonalSync implements AutoCloseable {
     synchronized CompletionStage<SyncScheduler.Result> request(SourceKey source) {
         var worker = active.get(source);
         if (worker == null) return CompletableFuture.failedStage(new IllegalStateException("Inactive source"));
+        if (reading.contains(source)) return CompletableFuture.completedStage(new SyncScheduler.Result(
+                SyncScheduler.Stop.CANCELLED, 0, 0, Optional.empty()));
         if (admission == null) return worker.request();
         // A pending SourceRefresh request would otherwise start immediately after CURRENT,
         // without rechecking whether the preceding read consumed the one-off allowance.

@@ -17,7 +17,7 @@ import java.util.function.Function;
 record AgendaEntry(String title, String kind, String progress, String nextStep, Optional<Instant> due,
                    Optional<Instant> observed, List<ItemKey> evidence, boolean closed, boolean confirm,
                    Task.Urgency urgency, String searchText, Optional<Task> task, Optional<MessageFlags> flags,
-                   String preview, String origin) {
+                   String preview, String origin, boolean lessonLog) {
 
     enum Rank {
         URGENT("紧急", "urgent"),
@@ -70,8 +70,10 @@ record AgendaEntry(String title, String kind, String progress, String nextStep, 
             case ATTENDANCE_SUMMARY -> "汇总可能已过期。请到原群确认是否需要签到，以及本人的签到结果。";
             case MEMBER_RECEIPT -> "这可能是其他成员的签到记录。请到原群核对本人的签到结果。";
         };
+        boolean log = item.kind() == RawItem.Kind.LESSON && item.progress() == RawItem.Progress.UNKNOWN
+                && item.dueAt().isEmpty();
         String progress = switch (item.progress()) {
-            case UNKNOWN -> "进度未知";
+            case UNKNOWN -> log ? "仅供回顾" : "进度未知";
             case OPEN -> "待处理";
             case DONE -> "已完成";
         };
@@ -86,7 +88,7 @@ record AgendaEntry(String title, String kind, String progress, String nextStep, 
         String summary = hint == MessageFlags.CardHint.NONE ? preview(item.title(), List.of(item)) : next;
         return new AgendaEntry(item.title(), kind, progress, next, item.dueAt(), Optional.of(item.observedAt()),
                 List.of(item.key()), item.progress() == RawItem.Progress.DONE, false,
-                urgency, search, Optional.empty(), flags, summary, sourceName);
+                urgency, search, Optional.empty(), flags, summary, sourceName, log);
     }
 
     /** 仅供主窗口列表使用。把泛称标题下的正文折成单行，不用预览替代原文检索。 */
@@ -168,7 +170,7 @@ record AgendaEntry(String title, String kind, String progress, String nextStep, 
                 task.status() == Task.Status.NEEDS_CONFIRMATION, task.urgency(),
                 search.toString().toLowerCase(Locale.ROOT), Optional.of(task), Optional.empty(),
                 preview(task.title(), records), task.evidence().isEmpty()
-                        ? "手动创建" : names.apply(task.evidence().getFirst().source()));
+                        ? "手动创建" : names.apply(task.evidence().getFirst().source()), false);
     }
 
     private static String openTaskStep(Task task, List<RawItem> records) {
