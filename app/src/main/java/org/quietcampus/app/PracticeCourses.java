@@ -8,7 +8,11 @@ import org.quietcampus.api.QuizInput;
 import org.quietcampus.domain.ItemKey;
 import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
+import org.quietcampus.mooc.MoocPlugin;
+import org.quietcampus.mooc.MoocPractice;
+import org.quietcampus.mooc.MoocRehearsal;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -25,6 +29,17 @@ final class PracticeCourses {
     static final SourceKey LESSON = new SourceKey("example.lesson", "sample", "class-b");
 
     private PracticeCourses() {}
+
+    static CourseSources installed(Instant base, Clock clock) {
+        var mooc = new MoocPlugin(new MoocPractice(base), List.of(MoocPractice.COURSE, MoocPractice.CLASS),
+                clock, ignored -> {});
+        var courses = new CourseSources.Provider(mooc, Map.of(
+                MoocPractice.COURSE.source(), "中国大学 MOOC · 公开课样本",
+                MoocPractice.CLASS.source(), "同步 SPOC · 班级样本"),
+                Optional.of(draft -> new MoocRehearsal(draft.requestId(), mooc.read(draft.source().target()))
+                        .replay(draft)), Optional.of(PracticeCourses::example));
+        return examples(base).withOption("中国大学 MOOC 与 SPOC", courses);
+    }
 
     static CourseSources examples(Instant base) {
         var quiz = new RawItem(new ItemKey(COURSE, "quiz-7"), 2, RawItem.Kind.QUIZ,

@@ -213,6 +213,6 @@ final class PersonalSync implements AutoCloseable {
         active.values().forEach(SourceRefresh::close);
         active.clear();
         scheduler.close();
-        catalog.close();
+        try (courses) { catalog.close(); }
     }
 }

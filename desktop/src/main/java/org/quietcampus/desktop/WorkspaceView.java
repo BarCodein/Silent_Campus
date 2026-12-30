@@ -249,7 +249,8 @@ final class WorkspaceView {
                 var course = study.courseQuiz(task, evidence);
                 if (course.isPresent()) {
                     var source = previous.activity().get(evidence.key().source());
-                    var read = button("查看课程测验", "读取此任务的只读题面和本地答题草稿", "theme",
+                    var read = button(evidence.kind() == RawItem.Kind.QUIZ ? "查看课程测验" : "查看作业题面",
+                            "读取此任务的只读题面和本地答题草稿", "theme",
                             () -> openStudy(task, evidence, course));
                     read.setId("study-course-quiz");
                     read.setDisable(!available(previous, evidence) || source.syncing());
@@ -372,6 +373,26 @@ final class WorkspaceView {
             source = Optional.of(selected.key());
             filter();
         }, null, null, this::pauseButton, this::configureButton);
+        services.study().ifPresent(study -> {
+            var choices = study.platformExamples();
+            if (choices.isEmpty()) return;
+            var buttons = new FlowPane(10, 8);
+            choices.forEach((id, title) -> {
+                var load = button("加载" + title, "用内置样本运行" + title + "插件", "theme",
+                        () -> services.runner().query(() -> study.enablePlatformExample(id), result -> {
+                            boolean ok = Boolean.TRUE.equals(result);
+                            message(ok ? "已启用" + title + "样本。同步后可在任务中打开测验。"
+                                    : "无法启用此样本，请稍后重试。", !ok);
+                        }));
+                load.setId("load-platform-" + id);
+                load.disableProperty().bind(busy);
+                buttons.getChildren().add(load);
+            });
+            var panel = new VBox(8, paragraph("平台插件 · 离线体验", "section-title"),
+                    paragraph("样本来自本机，不登录平台。启用后可单独暂停，重启保留。", "small"), buttons);
+            panel.getStyleClass().add("source-card");
+            ((VBox) reading.health().getContent()).getChildren().add(2, panel);
+        });
         services.study().filter(WorkspaceStudy::offersCourses).ifPresent(study -> {
             var load = button("加载教学样本", "添加离线数学小测和物理课堂日志，重启后保留", "theme",
                     () -> services.runner().query(study::enableCourses, result -> {

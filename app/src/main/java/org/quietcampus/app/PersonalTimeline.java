@@ -85,10 +85,13 @@ final class PersonalTimeline {
     }
 
     void addCourses(Map<SourceKey, String> labels) {
-        if (!courses.isEmpty() || !java.util.Collections.disjoint(bindings.keySet(), labels.keySet())) {
+        if (!java.util.Collections.disjoint(courses.keySet(), labels.keySet())
+                || !java.util.Collections.disjoint(bindings.keySet(), labels.keySet())) {
             throw new IllegalStateException("Duplicate workspace source");
         }
-        courses = Map.copyOf(labels);
+        var combined = new HashMap<>(courses);
+        combined.putAll(labels);
+        courses = Map.copyOf(combined);
     }
 
     void requirePreview(Task task, RawItem item) {

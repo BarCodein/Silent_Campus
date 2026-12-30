@@ -50,6 +50,11 @@
             <artifactId>dingtalk</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>org.quietcampus</groupId>
+            <artifactId>mooc</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>

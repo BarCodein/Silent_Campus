@@ -75,7 +75,7 @@ final class WorkspaceApplication {
     }
 
     static PersonalSync practice(PrivateWorkspace db, Clock clock, Instant base) {
-        return practice(db, clock, base, PracticeCourses.examples(base));
+        return practice(db, clock, base, PracticeCourses.installed(base, clock));
     }
 
     static PersonalSync practice(PrivateWorkspace db, Clock clock, Instant base, CourseSources courses) {

@@ -15,6 +15,7 @@
         <module>desktop</module>
         <module>plugins/demo</module>
         <module>plugins/dingtalk</module>
+        <module>plugins/mooc</module>
         <module>app</module>
     </modules>
     <profiles>
@@ -22,13 +23,6 @@
             <id>teaching</id>
             <modules>
                 <module>plugins/teaching</module>
-            </modules>
-        </profile>
-        <!-- Independent profiles keep unfinished platform modules out of the other builds. -->
-        <profile>
-            <id>mooc</id>
-            <modules>
-                <module>plugins/mooc</module>
             </modules>
         </profile>
         <profile>

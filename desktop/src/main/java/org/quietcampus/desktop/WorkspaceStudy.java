@@ -7,6 +7,7 @@ import org.quietcampus.domain.Task;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -81,6 +82,11 @@ public interface WorkspaceStudy {
 
     /** Only available in offline workspaces with explicitly offered extra examples. */
     default boolean offersCourses() { return false; }
+    /** Optional isolated platform examples, never a list of live accounts. */
+    default Map<String, String> platformExamples() { return Map.of(); }
+    default CompletionStage<Boolean> enablePlatformExample(String id) {
+        return java.util.concurrent.CompletableFuture.failedStage(new UnsupportedOperationException());
+    }
     default CompletionStage<Boolean> enableCourses() {
         return java.util.concurrent.CompletableFuture.failedStage(new UnsupportedOperationException());
     }

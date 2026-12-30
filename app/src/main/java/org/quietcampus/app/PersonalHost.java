@@ -68,7 +68,7 @@ final class PersonalHost implements WorkspaceHost {
     private final PersonalReminders reminders;
     private final PracticeExtensions extensions;
     private final Set<SourceKey> sources;
-    private volatile boolean coursesEnabled;
+    private volatile Set<SourceKey> enabledCourses = Set.of();
     private final java.util.concurrent.ExecutorService previews = Executors.newFixedThreadPool(2,
             Thread.ofPlatform().daemon().name("quietcampus-preview-", 0).factory());
     private final Set<SourceKey> paused = new HashSet<>();
@@ -105,12 +105,32 @@ final class PersonalHost implements WorkspaceHost {
             if (disabled) paused.add(source);
             sync.setEnabled(source, !disabled);
         }
-        if (sync.practice() && db.metadata(COURSE_OPT_IN).filter("1"::equals).isPresent()) addCourses();
+        if (sync.practice()) {
+            if (optedIn(COURSE_OPT_IN)) addCourses(sync.courses().basic());
+            sync.courses().options().forEach((id, option) -> {
+                if (optedIn(optionKey(id))) addCourses(option.labels());
+            });
+        }
     }
 
-    private void addCourses() {
-        var labels = sync.courses().labels();
-        if (coursesEnabled || labels.isEmpty()) return;
+    private static String optionKey(String id) { return "practice.platform.v1." + id; }
+
+    private boolean optedIn(String key) {
+        return db.metadata(key).filter("1"::equals).isPresent();
+    }
+
+    private boolean activate(String key, Map<SourceKey, String> labels) {
+        if (labels.isEmpty()) throw new IllegalArgumentException("Missing platform sample");
+        if (enabledCourses.containsAll(labels.keySet())) return true;
+        db.putMetadata(key, "1");
+        addCourses(labels);
+        labels.keySet().forEach(this::request);
+        publish();
+        return true;
+    }
+
+    private void addCourses(Map<SourceKey, String> labels) {
+        if (labels.isEmpty()) return;
         timeline.addCourses(labels);
         for (var key : labels.keySet()) {
             boolean disabled = paused(db, key);
@@ -118,7 +138,9 @@ final class PersonalHost implements WorkspaceHost {
             sources.add(key);
             sync.setEnabled(key, !disabled);
         }
-        coursesEnabled = true;
+        var enabled = new HashSet<>(enabledCourses);
+        enabled.addAll(labels.keySet());
+        enabledCourses = Set.copyOf(enabled);
     }
 
     private static String pauseKey(SourceKey source) {
@@ -308,23 +330,31 @@ final class PersonalHost implements WorkspaceHost {
         var notebooks = new StudyDraftStore(db);
         return Optional.of(new WorkspaceStudy() {
             @Override public boolean offersCourses() {
-                return !coursesEnabled && !sync.courses().labels().isEmpty();
+                return !enabledCourses.containsAll(sync.courses().basic().keySet());
             }
 
             @Override public CompletionStage<Boolean> enableCourses() {
+                return submit(() -> activate(COURSE_OPT_IN, sync.courses().basic()));
+            }
+
+            @Override public Map<String, String> platformExamples() {
+                var offered = new java.util.TreeMap<String, String>();
+                sync.courses().options().forEach((id, option) -> {
+                    if (!enabledCourses.containsAll(option.labels().keySet())) offered.put(id, option.title());
+                });
+                return java.util.Collections.unmodifiableMap(offered);
+            }
+
+            @Override public CompletionStage<Boolean> enablePlatformExample(String id) {
                 return submit(() -> {
-                    if (offersCourses()) {
-                        db.putMetadata(COURSE_OPT_IN, "1");
-                        addCourses();
-                        for (var key : sync.courses().labels().keySet()) request(key);
-                        publish();
-                    }
-                    return coursesEnabled;
+                    var option = sync.courses().options().get(id);
+                    if (option == null) throw new IllegalArgumentException("Unknown platform sample");
+                    return activate(optionKey(id), option.labels());
                 });
             }
 
             @Override public Optional<CourseQuiz> courseQuiz(Task task, RawItem evidence) {
-                if (!coursesEnabled || !task.evidence().contains(evidence.key())
+                if (!enabledCourses.contains(evidence.key().source()) || !task.evidence().contains(evidence.key())
                         || evidence.kind() != RawItem.Kind.QUIZ && evidence.kind() != RawItem.Kind.ASSIGNMENT) {
                     return Optional.empty();
                 }

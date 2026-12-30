@@ -20,6 +20,7 @@ import org.quietcampus.domain.ItemKey;
 import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
+import org.quietcampus.mooc.MoocPractice;
 import org.quietcampus.storage.PrivateWorkspace;
 
 import javax.crypto.spec.SecretKeySpec;
@@ -170,6 +171,87 @@ class CourseWorkspaceTest {
 
     private static WorkspaceStudy.CourseQuiz quiz(PersonalHost host, WorkspaceSnapshot snapshot, SourceKey source) {
         return host.study().orElseThrow().courseQuiz(task(snapshot, source), item(snapshot, source)).orElseThrow();
+    }
+
+    private static RawItem assessment(WorkspaceSnapshot data, SourceKey source) {
+        return data.items().stream().filter(row -> row.key().source().equals(source)
+                && row.kind() == RawItem.Kind.QUIZ).findFirst().orElseThrow();
+    }
+
+    private static Task linked(WorkspaceSnapshot data, RawItem row) {
+        return data.tasks().stream().filter(task -> task.evidence().equals(List.of(row.key())))
+                .findFirst().orElseThrow();
+    }
+
+    private static WorkspaceStudy.CourseQuiz openQuiz(PersonalHost host, WorkspaceSnapshot data, SourceKey source) {
+        var raw = assessment(data, source);
+        return host.study().orElseThrow().courseQuiz(linked(data, raw), raw).orElseThrow();
+    }
+
+    private static UUID saveAndCheck(PersonalHost host, WorkspaceSnapshot data, SourceKey source) throws Exception {
+        var study = host.study().orElseThrow();
+        var raw = assessment(data, source);
+        var task = linked(data, raw);
+        var preview = openQuiz(host, data, source);
+        var first = await(preview.read());
+        var answers = List.of("B", "AC", "");
+        assertEquals(new WorkspaceStudy.Readback(2, 1, true),
+                await(preview.rehearse(first.fingerprint(), first.questions(), List.of("", "", ""), true)));
+        assertEquals(new WorkspaceStudy.Readback(2, 1, false),
+                await(preview.rehearse(first.fingerprint(), first.questions(), answers, false)));
+        var draft = new WorkspaceStudy.Draft("本机练习", "", WorkspaceStudy.Paper.PLAIN, false,
+                org.quietcampus.core.StudyQuiz.format(first.questions()), answers, "", List.of(),
+                Optional.of(first.fingerprint()));
+        await(study.save(Optional.of(task.id()), 0, draft));
+        return task.id();
+    }
+
+    @Test void installedMoocHasIndependentStatesDraftsAndOptInAcrossRestarts() throws Exception {
+        var main = MoocPractice.COURSE.source();
+        var branch = MoocPractice.CLASS.source();
+        var record = new Recording();
+        UUID slot;
+        try (var host = start(record, null)) {
+            var original = record.settled();
+            var study = host.study().orElseThrow();
+            assertTrue(study.platformExamples().containsKey("mooc"));
+            assertThrows(ExecutionException.class, () -> await(study.enablePlatformExample("not-installed")));
+            assertEquals(2, original.states().size());
+            await(study.enablePlatformExample("mooc"));
+            var data = record.settled();
+            assertFalse(study.platformExamples().containsKey("mooc"));
+            assertTrue(study.offersCourses());
+            assertEquals(4, data.states().size());
+            assertEquals(11, data.items().size());
+            assertNotEquals(data.states().get(main).cursor(), data.states().get(branch).cursor());
+            for (var source : List.of(main, branch)) {
+                assertEquals(SourceState.Status.CURRENT, data.states().get(source).status());
+                var assignment = data.items().stream().filter(i -> i.key().source().equals(source)
+                        && i.key().localId().endsWith("report-2.SUBMISSION")).findFirst().orElseThrow();
+                assertEquals(source.equals(main) ? RawItem.Progress.DONE : RawItem.Progress.OPEN, assignment.progress());
+                assertEquals(RawItem.Progress.UNKNOWN, assessment(data, source).progress());
+            }
+            slot = saveAndCheck(host, data, main);
+            var id = linked(data, assessment(data, branch)).id();
+            assertNotEquals(slot, id);
+            assertTrue(await(study.load(Optional.of(id))).draft().isEmpty());
+            await(host.setPaused(branch, true));
+            assertTrue(record.settled().activity().get(branch).paused());
+        }
+        try (var host = start(record, null)) {
+            var data = record.settled();
+            assertEquals(11, data.items().size());
+            assertTrue(data.activity().get(branch).paused());
+            var draft = await(host.study().orElseThrow().load(Optional.of(slot))).draft().orElseThrow();
+            assertEquals(draft.quizFingerprint().orElseThrow(), await(openQuiz(host, data, main).read()).fingerprint());
+            assertThrows(ExecutionException.class, () -> await(openQuiz(host, data, branch).read()));
+            await(host.setPaused(branch, false));
+            var current = record.settled();
+            assertThrows(ExecutionException.class, () -> await(openQuiz(host, current, branch).rehearse(
+                    draft.quizFingerprint().orElseThrow(), await(openQuiz(host, current, main).read()).questions(),
+                    draft.answers(), false)));
+            assertEquals(11, current.items().size());
+        }
     }
 
     @Test void activationPreservesMessagesAndLessonIsNeverAnAssignment() throws Exception {

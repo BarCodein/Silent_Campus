@@ -13,7 +13,10 @@ import java.util.Objects;
 import java.util.Optional;
 
 /** Immutable injection point for offline teaching adapters. No transport, registration or consent on construction. */
-final class CourseSources {
+final class CourseSources implements AutoCloseable {
+    record Option(String title, Map<SourceKey, String> labels) {
+        Option { labels = Map.copyOf(labels); }
+    }
     record Provider(PullInput input, Map<SourceKey, String> labels, Optional<QuizRehearsal> rehearsal,
                     Optional<java.util.function.Function<java.util.UUID, String>> exampleReply) {
         Provider(PullInput input, Map<SourceKey, String> labels, Optional<QuizRehearsal> rehearsal) {
@@ -42,6 +45,8 @@ final class CourseSources {
     static final CourseSources NONE = new CourseSources();
     private final Map<String, Provider> providers;
     private final Map<SourceKey, String> labels;
+    private final Map<SourceKey, String> basic;
+    private final Map<String, Option> options;
 
     CourseSources(Provider... entries) {
         var byId = new HashMap<String, Provider>();
@@ -54,6 +59,46 @@ final class CourseSources {
         }
         providers = Map.copyOf(byId);
         labels = Map.copyOf(bySource);
+        basic = labels;
+        options = Map.of();
+    }
+
+    private CourseSources(CourseSources prior, String title, Provider provider) {
+        String id = provider.input().id();
+        if (prior.providers.containsKey(id) || title.isBlank()) throw new IllegalArgumentException("Invalid option");
+        var all = new HashMap<>(prior.providers);
+        all.put(id, provider);
+        providers = Map.copyOf(all);
+        var names = new HashMap<>(prior.labels);
+        names.putAll(provider.labels());
+        labels = Map.copyOf(names);
+        basic = prior.basic;
+        var packs = new HashMap<>(prior.options);
+        packs.put(id, new Option(title, provider.labels()));
+        options = Map.copyOf(packs);
+    }
+
+    CourseSources withOption(String title, Provider provider) {
+        return new CourseSources(this, title, provider);
+    }
+
+    Map<SourceKey, String> basic() { return basic; }
+
+    Map<String, Option> options() { return options; }
+
+    @Override public void close() {
+        boolean failed = false;
+        for (var provider : providers.values()) {
+            if (provider.input() instanceof AutoCloseable closeable) {
+                try {
+                    closeable.close();
+                } catch (Exception ex) {
+                    if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+                    failed = true;
+                }
+            }
+        }
+        if (failed) throw new IllegalStateException("Course adapter cleanup failed");
     }
 
     Map<SourceKey, String> labels() { return labels; }
