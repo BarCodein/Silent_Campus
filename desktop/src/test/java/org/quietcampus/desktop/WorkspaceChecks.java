@@ -616,6 +616,10 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     void trayCloseRestoreAndExplicitExit() throws Exception {
         open(data(1, new WorkspaceSettings(true, true, true, 15, List.of()), FocusStats.empty(), OPEN));
         await(() -> contains(scene, "关闭后留在托盘"));
+        run(() -> stage.setIconified(true));
+        await(() -> !stage.isShowing());
+        restore.run();
+        await(() -> stage.isShowing() && !stage.isIconified());
         run(() -> stage.fireEvent(new WindowEvent(stage, WindowEvent.WINDOW_CLOSE_REQUEST)));
         assertFalse(fx(() -> stage.isShowing()));
         assertEquals(0, closes.get());

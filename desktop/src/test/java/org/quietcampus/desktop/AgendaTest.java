@@ -28,6 +28,33 @@ class AgendaTest {
     private static final SourceKey ONE = new SourceKey("demo", "离线甲", "样本课");
     private static final SourceKey TWO = new SourceKey("demo", "离线乙", "样本课");
 
+    @Test void pollingAndRulesRemainDistinctForIdenticalConversationLabels() {
+        var alias = new SourcePreferences("相同别名", false, false);
+        var dm = new SourceHealth(new SourceKey("dingtalk", "school", "direct-1"), Optional.of(state(CURRENT)),
+                0, new SourceActivity(false, false, true, SourceActivity.Live.POLLING, alias, true, true));
+        var group = new SourceHealth(new SourceKey("dingtalk", "school", "group-1"), Optional.of(state(CURRENT)),
+                0, new SourceActivity(false, false, true, SourceActivity.Live.LISTENING, alias, true, false,
+                Optional.of(GroupMode.IMPORTANT)));
+        assertEquals(dm.name(), group.name());
+        assertTrue(dm.conversation().contains("私聊"));
+        assertTrue(group.conversation().contains("白名单"));
+        assertTrue(dm.connection().contains("补拉"));
+        assertFalse(dm.connection().contains("实时"));
+        assertTrue(group.connection().contains("实时监听"));
+    }
+
+    @Test void recoveryBoundaryDoesNotConfuseLoginOrTemporaryFailureWithMissingHistory() {
+        var chat = new SourceKey("dingtalk", "school", "group-1");
+        var login = new SourceHealth(chat, Optional.of(state(LOGIN_REQUIRED)), 1);
+        var down = new SourceHealth(chat, Optional.of(state(UNAVAILABLE)), 1);
+        assertTrue(login.guidance().contains("登录"));
+        assertTrue(down.guidance().contains("网络"));
+        assertFalse(login.beyondRecovery(NOW.plusHours(19).toInstant(), null));
+        assertTrue(down.beyondRecovery(NOW.plusHours(19).plusSeconds(1).toInstant(), null));
+        assertFalse(new SourceHealth(ONE, Optional.of(state(CURRENT)), 1)
+                .beyondRecovery(NOW.plusDays(2).toInstant(), null));
+    }
+
     private static RawItem record(String title, RawItem.Progress progress, ZonedDateTime due) {
         return new RawItem(new ItemKey(ONE, title), 1, RawItem.Kind.ASSIGNMENT, title,
                 "合成样本 Alpha", NOW.toInstant(), Optional.ofNullable(due).map(ZonedDateTime::toInstant), progress);

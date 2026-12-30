@@ -49,7 +49,7 @@ public final class CourseDirectoryCheck {
     }
 
     /** Never print arbitrary keys or data returned from a live page. */
-    private static final class Diagnostics {
+    static final class Diagnostics {
         private final java.util.Map<String, Long> counts = new java.util.TreeMap<>();
         private String stage = "NONE";
 
@@ -59,13 +59,19 @@ public final class CourseDirectoryCheck {
                 case "PROFILE", "LAUNCH", "HOME", "DIRECTORY", "IDENTITY", "CANDIDATE", "DETAIL", "RECORDS" ->
                         stage = key;
                 case "CLOSE", "BLOCK_DOCUMENT", "BLOCK_METHOD", "BLOCK_RESOURCE", "BLOCK_SOCKET",
+                        "BLOCK_SCRIPT", "BLOCK_STYLE", "BLOCK_DATA", "BLOCK_OTHER", "BLOCK_POST",
+                        "LOAD_FAILED", "LOGIN_VISIBLE", "SHELL_VISIBLE", "LIST_VISIBLE", "EMPTY_VISIBLE",
                         "MATCH_COUNT", "ROW_COUNT", "TIMEOUT" -> counts.merge(key, value.longValue(), Long::sum);
                 default -> { }
             }
         }
 
         synchronized void report(String platform) {
-            System.out.println("DIRECTORY_DIAGNOSTICS platform=" + platform + " last=" + stage + " " + counts);
+            System.out.println("DIRECTORY_DIAGNOSTICS platform=" + platform + " " + summary());
+        }
+
+        synchronized String summary() {
+            return "last=" + stage + " " + counts;
         }
     }
 

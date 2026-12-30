@@ -32,13 +32,26 @@ record SourceHealth(SourceKey key, Optional<SourceState> state, int count, Sourc
 
     String connection() {
         if (activity.paused()) {
-            return "实时更新已暂停";
+            return "已暂停监听和补拉";
         }
-        return "实时更新    ·    " + activity.live().text;
+        return "连接方式    ·    " + activity.live().text;
+    }
+
+    String conversation() {
+        if (!key.pluginId().equals("dingtalk")) return "";
+        if (activity.groupMode().isPresent()) return "群聊 · " + activity.groupMode().get();
+        return activity.canLabelContact() ? "私聊 · 即时提醒" : "";
     }
 
     Optional<Instant> lastSuccess() {
         return state.flatMap(SourceState::lastSuccess);
+    }
+
+    boolean beyondRecovery(Instant now, SourceState prior) {
+        if (!key.pluginId().equals("dingtalk")) return false;
+        var floor = now.minusSeconds(86400);
+        return lastSuccess().filter(last -> last.isBefore(floor)).isPresent()
+                || prior != null && prior.lastSuccess().filter(last -> last.isBefore(floor)).isPresent();
     }
 
     boolean current() {

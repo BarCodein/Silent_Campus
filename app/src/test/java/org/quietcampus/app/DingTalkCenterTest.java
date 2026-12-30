@@ -63,6 +63,89 @@ final class DingTalkCenterTest implements PersonalHost.Screen {
         return settled(host);
     }
 
+    @Test void immediateStartRejectionReleasesBusySourceForNextRefresh() throws Exception {
+        var db = f.database();
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var limits = new org.quietcampus.core.SyncScheduler.Limits(2, java.time.Duration.ofSeconds(5), 0,
+                java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(1));
+        var sync = PersonalSync.messages(f.reader, Set.of(DIRECT), db, f,
+                org.quietcampus.api.CampusPlugin.Origin.LIVE, f.profile.since(), null, limits, key -> {
+                    if (first.getAndSet(false)) throw new RejectedExecutionException();
+                    return true;
+                });
+        try (var host = new PersonalHost(db, root.resolve("state.db"), Map.of(DIRECT, PEER), f, sync,
+                receive -> { throw new AssertionError(); })) {
+            assertFalse(open(host).activity().get(DIRECT).syncing());
+            assertTrue(f.queries.isEmpty());
+            assertEquals(SourceState.Status.CURRENT, refresh(host).states().get(DIRECT).status());
+        }
+    }
+
+    @Test void eventQueuedDuringTimerKeepsBothCaptureBaselines() throws Exception {
+        var captured = new LinkedBlockingQueue<String>();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var hold = new java.util.concurrent.atomic.AtomicBoolean();
+        f.reader = query -> {
+            var batch = f.read(query);
+            if (query.source().equals(DIRECT) && hold.compareAndSet(true, false)) {
+                entered.countDown();
+                if (!release.await(8, TimeUnit.SECONDS)) throw new AssertionError("Missing event");
+            }
+            return batch;
+        };
+        try (var host = f.host(new ChatTrace(line -> {
+            if (line.startsWith("CHAT_CAPTURE")) captured.add(line);
+        }))) {
+            open(host);
+            f.add(DIRECT, "timer", "合成", false);
+            hold.set(true);
+            f.advance(121);
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                f.advance(5);
+                f.add(DIRECT, "event", "合成", false);
+                get(host.eventReady(DIRECT));
+                get(host.eventReady(DIRECT));
+            } finally {
+                release.countDown();
+            }
+            assertEquals("CHAT_CAPTURE trigger=TIMER kind=DIRECT sentToCaptureMs=129000",
+                    captured.poll(5, TimeUnit.SECONDS));
+            assertEquals("CHAT_CAPTURE trigger=EVENT kind=DIRECT sentToCaptureMs=3000",
+                    captured.poll(5, TimeUnit.SECONDS));
+            get(host.workspaceHealth());
+            refresh(host);
+            assertTrue(captured.isEmpty());
+            assertEquals(2, alerts.size());
+        }
+    }
+
+    @Test void eventBurstRacingRefreshOnlyDeliversOneRevision() throws Exception {
+        try (var host = f.host()) {
+            f.add(DIRECT, "one", "合成正文", false);
+            assertTrue(alerts.isEmpty());
+            var trace = new CopyOnWriteArrayList<String>();
+            var diagnostic = new ChatTrace(trace::add);
+            try (var empty = new org.quietcampus.storage.PrivateWorkspace(root.resolve("empty.qc"), f.profile.key())) {
+                diagnostic.start(DIRECT, ChatTrace.Trigger.STARTUP, empty.inbox());
+            }
+            diagnostic.finish(DIRECT, ChatTrace.Trigger.STARTUP, open(host));
+            assertEquals(List.of("CHAT_QUERY trigger=STARTUP",
+                    "CHAT_CAPTURE trigger=STARTUP kind=DIRECT sentToCaptureMs=3000"), trace);
+            f.advance(10);
+            f.add(DIRECT, "two", "合成正文", false);
+            for (int i = 0; i < 50; i++) host.signal(DIRECT);
+            var snapshot = refresh(host);
+            screens.clear();
+            assertNotNull(screens.poll(5, TimeUnit.SECONDS));
+            get(host.workspaceHealth());
+            assertEquals(2, alerts.size());
+            assertEquals(2, Set.copyOf(ids).size());
+            assertEquals(2, snapshot.items().size());
+        }
+    }
+
     @Test void directOrdinaryOwnWhiteAndMutedOverrideKeywordsFocusAndAutomaticTasks() throws Exception {
         f.add(DIRECT, "dm", "收到", null);
         f.add(DIRECT, "me", "非常紧急", true);
@@ -177,6 +260,65 @@ final class DingTalkCenterTest implements PersonalHost.Screen {
             assertTrue(f.queries.isEmpty());
         }
         try (var db = f.database()) { assertEquals(1, db.inbox().items(GROUP).size()); }
+    }
+
+    @Test void pendingAndSnoozedMessagesRecoverWithSameIdButAcknowledgedStaysQuiet() throws Exception {
+        f.add(DIRECT, "pending", "消息", false);
+        try (var host = f.host()) {
+            open(host);
+            assertEquals(1, ids.size());
+        }
+        f.advance(301);
+        try (var host = f.host()) {
+            open(host);
+            assertEquals(List.of(ids.getFirst(), ids.getFirst()), ids);
+            get(host.execute(new WorkspaceCommand.Reminder(ids.getFirst(), Optional.of(f.now.plusSeconds(300)))));
+        }
+        f.advance(299);
+        try (var host = f.host()) {
+            open(host);
+            assertEquals(2, ids.size());
+            f.advance(1);
+            refresh(host);
+            assertEquals(3, ids.size());
+            assertEquals(1, Set.copyOf(ids).size());
+            get(host.execute(new WorkspaceCommand.Reminder(ids.getFirst(), Optional.empty())));
+        }
+        f.advance(90000);
+        try (var host = f.host()) {
+            var snapshot = open(host);
+            assertEquals(1, snapshot.items().size());
+            assertEquals(3, ids.size());
+            assertFalse(f.queries.get(DIRECT).fromInclusive().isBefore(f.now.minusSeconds(86400)));
+        }
+    }
+
+    @Test void incompletePageAfterLongSleepCannotAdvanceBeforeSuccessfulRestart() throws Exception {
+        f.add(GROUP, "original", "消息", false);
+        SourceState good;
+        try (var host = f.host()) {
+            good = open(host).states().get(GROUP);
+            assertFalse(f.queries.get(GROUP).fromInclusive().isBefore(f.profile.since()));
+        }
+        f.advance(90000);
+        f.add(GROUP, "new", "新消息", false);
+        f.reader = query -> new org.quietcampus.dingtalk.HistoryReader.Batch(query.source(),
+                f.read(query).messages(), org.quietcampus.dingtalk.HistoryReader.Coverage.PARTIAL, Optional.empty());
+        try (var host = f.host()) {
+            var snapshot = open(host);
+            var failed = snapshot.states().get(GROUP);
+            assertNotEquals(SourceState.Status.CURRENT, failed.status());
+            assertEquals(good.cursor(), failed.cursor());
+            assertEquals(good.lastSuccess(), failed.lastSuccess());
+            assertEquals(1, snapshot.items().size());
+        }
+        f.reader = f::read;
+        try (var host = f.host()) {
+            var snapshot = open(host);
+            assertEquals(SourceState.Status.CURRENT, snapshot.states().get(GROUP).status());
+            assertEquals(2, snapshot.items().size());
+            assertFalse(f.queries.get(GROUP).fromInclusive().isBefore(f.now.minusSeconds(86400)));
+        }
     }
 
     @Test void networkFailureAndLoginPreserveCacheAndCheckpoints() throws Exception {

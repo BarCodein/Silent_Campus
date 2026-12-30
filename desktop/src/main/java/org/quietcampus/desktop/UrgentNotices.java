@@ -77,6 +77,8 @@ final class UrgentNotices {
     private Stage popup;
     private WorkspaceSnapshot data;
     private String current;
+    private final java.util.Set<String> presented = new java.util.HashSet<>();
+    private final boolean diagnostics = Boolean.getBoolean("quietcampus.chatDiagnostics");
 
     UrgentNotices(Clock clock, boolean writable, Consumer<WorkspaceCommand> submit,
                   Consumer<UUID> reveal, Consumer<ItemKey> revealMessage, Consumer<Integer> count,
@@ -128,6 +130,9 @@ final class UrgentNotices {
         pending.put(eventId, target);
         handled.remove(eventId);
         show();
+        if (diagnostics && target instanceof Message && !eventId.equals(current)) {
+            System.err.println("CHAT_PENDING count=" + pending.size());
+        }
     }
 
     void update(WorkspaceSnapshot snapshot) {
@@ -141,6 +146,7 @@ final class UrgentNotices {
     }
 
     private void sync() {
+        presented.retainAll(pending.keySet());
         count.accept(pending.size());
         if (pending.isEmpty()) {
             current = null;
@@ -169,7 +175,21 @@ final class UrgentNotices {
         snooze.setAccessibleText(snooze.getText());
         if (popup != null && popup.isShowing()) {
             popup.sizeToScene();
+            presented();
         }
+    }
+
+    private void presented() {
+        if (!diagnostics || !popup.isShowing() || !(pending.get(current) instanceof Message message)
+                || !presented.add(current)) return;
+        var flags = data.flags().get(message.key());
+        if (flags == null || !flags.conversationRule()) return;
+        var now = clock.instant();
+        var delay = data.items().stream().filter(item -> item.key().equals(message.key()))
+                .max(java.util.Comparator.comparingLong(RawItem::revision)).map(RawItem::observedAt)
+                .filter(at -> !at.isAfter(now)).map(at -> java.time.Duration.between(at, now).toMillis());
+        System.err.println("CHAT_PRESENTED kind=" + (flags.privateChat() ? "DIRECT" : "GROUP")
+                + delay.map(ms -> " captureToWindowMs=" + ms).orElse(""));
     }
 
     void show() {
@@ -204,6 +224,7 @@ final class UrgentNotices {
         if (!popup.isShowing()) {
             popup.sizeToScene();
             popup.show();
+            presented();
             details.requestFocus();
         }
     }

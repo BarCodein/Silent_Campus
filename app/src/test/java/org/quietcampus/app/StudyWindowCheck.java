@@ -22,6 +22,8 @@ import org.quietcampus.api.PullInput;
 import org.quietcampus.api.QuizDiscovery;
 import org.quietcampus.desktop.SampleSelection;
 import org.quietcampus.desktop.WorkspaceWindow;
+import org.quietcampus.desktop.WorkspaceCommand;
+import org.quietcampus.desktop.WorkspaceSettings;
 import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.storage.PrivateWorkspace;
@@ -731,6 +733,36 @@ public final class StudyWindowCheck {
             selectChoice("inbox-category", "白名单群");
             rowCount(1);
             screenshot("chat-inbox", "entries");
+            clickText("来源");
+            var main = fx(() -> Window.getWindows().stream().filter(w -> w instanceof Stage s
+                    && s.getTitle().equals("QuietCampus")).map(Stage.class::cast).findFirst().orElseThrow());
+            fx(() -> { main.setIconified(true); return null; });
+            until("minimized", main::isIconified);
+            fixture.advance(15);
+            fixture.add(ChatFixture.GROUP, "background", "后台窗口定位样本", false);
+            host.execute(new WorkspaceCommand.Refresh()).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            until("background popup", () -> main.isIconified() && Window.getWindows().stream()
+                    .anyMatch(w -> w instanceof Stage s && s.isShowing() && s.getTitle().equals("QuietCampus · 紧急提醒")));
+            clickText("查看原文");
+            until("restored to original", () -> main.isShowing() && !main.isIconified()
+                    && main.getScene().getRoot().lookupAll(".label").stream()
+                    .anyMatch(n -> n instanceof Label label && visible(n) && label.getText() != null
+                            && label.getText().contains("后台窗口定位样本")));
+            clickText("标为已读");
+            expect("feedback", "已标为已读");
+            host.execute(new WorkspaceCommand.Settings(new WorkspaceSettings(false, true, false, 10, List.of())))
+                    .toCompletableFuture().get(10, TimeUnit.SECONDS);
+            fixture.advance(10);
+            fixture.add(ChatFixture.DIRECT, "disabled", "关闭提醒样本", false);
+            host.execute(new WorkspaceCommand.Refresh()).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            selectChoice("inbox-category", "私聊");
+            rowCount(2);
+            if (fx(() -> Window.getWindows().stream().anyMatch(w -> w instanceof Stage s
+                    && s.getTitle().equals("QuietCampus · 紧急提醒") && s.isShowing()))) {
+                throw new AssertionError("Unexpected notice while disabled");
+            }
+            host.execute(new WorkspaceCommand.Settings(WorkspaceSettings.defaults()))
+                    .toCompletableFuture().get(10, TimeUnit.SECONDS);
         } finally {
             window.close();
             window.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
@@ -759,6 +791,7 @@ public final class StudyWindowCheck {
             reopened.close();
             reopened.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
         }
+        until("clean exit", () -> Window.getWindows().stream().noneMatch(Window::isShowing));
         System.out.println("CHAT_WINDOWS_OK checks=" + checks + " directoryReads=" + fixture.loads.get());
     }
 

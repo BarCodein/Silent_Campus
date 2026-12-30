@@ -34,6 +34,8 @@ import org.quietcampus.storage.PrivateWorkspace;
 import org.quietcampus.storage.SqliteActivityStore;
 import org.quietcampus.storage.SqliteReminderStore;
 
+import org.quietcampus.app.ChatTrace.Trigger;
+
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -66,6 +68,7 @@ final class PersonalHost implements WorkspaceHost {
     private final Clock clock;
     private final PersonalTimeline timeline;
     private final PersonalSync sync;
+    private final ChatPolls polls;
     private final StudyAssistant assistant;
     private final PersonalFocus focus;
     private final PersonalReminders reminders;
@@ -97,6 +100,7 @@ final class PersonalHost implements WorkspaceHost {
         this.db = db;
         this.clock = clock;
         this.sync = sync;
+        polls = sync.canListen() && sync.directory() != null ? new ChatPolls(clock) : null;
         extensions = sync.practice() ? new PracticeExtensions(
                 localState.toAbsolutePath().normalize().resolveSibling("extensions"), new WindowsProtection(), clock) : null;
         sources = ConcurrentHashMap.newKeySet();
@@ -134,7 +138,7 @@ final class PersonalHost implements WorkspaceHost {
         if (enabledCourses.containsAll(labels.keySet())) return true;
         db.putMetadata(key, "1");
         addCourses(labels);
-        labels.keySet().forEach(this::request);
+        labels.keySet().forEach(courseKey -> request(courseKey, Trigger.STARTUP));
         publish();
         return true;
     }
@@ -190,7 +194,7 @@ final class PersonalHost implements WorkspaceHost {
             screen = target;
             if (sync.canListen()) sync.listen(this::signal);
             worker.scheduleWithFixedDelay(this::pulse, 1, 1, TimeUnit.SECONDS);
-            refresh();
+            refresh(Trigger.STARTUP);
             return publish();
         });
     }
@@ -235,41 +239,87 @@ final class PersonalHost implements WorkspaceHost {
         return snapshot;
     }
 
-    private void refresh() {
+    private void refresh(Trigger trigger) {
         lastRefresh = clock.instant();
-        for (var source : sources) request(source);
+        for (var source : sources) {
+            if (trigger != Trigger.TIMER || polls == null || sync.isCourse(source)) request(source, trigger);
+        }
+        drainChats();
     }
 
     // DWS history has second precision and an exclusive upper bound. Coalesce bursts before polling.
-    private void signal(SourceKey source) {
+    void signal(SourceKey source) {
         if (closing || !sources.contains(source) || !signalled.add(source)) return;
         try {
             worker.schedule(() -> {
-                signalled.remove(source);
-                if (closing || !sources.contains(source) || paused.contains(source)) return;
-                if (busy.contains(source)) dueAfterRead.add(source);
-                else request(source);
+                eventReady(source);
             }, 2, TimeUnit.SECONDS);
         } catch (RejectedExecutionException closed) {
             signalled.remove(source);
         }
     }
 
-    private void request(SourceKey source) {
-        if (closing || !sources.contains(source) || paused.contains(source) || !busy.add(source)) return;
-        sync.request(source).whenComplete((result, failure) -> submit(() -> {
-            if (!sources.contains(source)) return null;
+    CompletionStage<Void> eventReady(SourceKey source) {
+        return submit(() -> {
+            signalled.remove(source);
+            if (closing || !sources.contains(source) || paused.contains(source)) return null;
+            if (polls == null && busy.contains(source)) dueAfterRead.add(source);
+            else request(source, Trigger.EVENT);
+            return null;
+        });
+    }
+
+    private void request(SourceKey source, Trigger trigger) {
+        if (closing || !sources.contains(source) || paused.contains(source)) return;
+        if (polls != null && !sync.isCourse(source)) {
+            polls.wake(source, trigger);
+            return;
+        }
+        start(source, trigger);
+    }
+
+    private boolean drainChats() {
+        if (polls == null || closing) return false;
+        var next = polls.next(timeline::priorityChat,
+                key -> sync.state(key) == org.quietcampus.dingtalk.DwsEvents.State.LISTENING);
+        next.ifPresent(read -> start(read.source(), read.trigger()));
+        return next.isPresent();
+    }
+
+    private void start(SourceKey source, Trigger trigger) {
+        if (!busy.add(source)) return;
+        CompletionStage<SyncScheduler.Result> pending;
+        try {
+            pending = sync.request(source, trigger);
+        } catch (RuntimeException failure) {
+            // A synchronous transport rejection must release the same slots as a failed stage.
+            pending = CompletableFuture.failedStage(failure);
+        }
+        pending.whenComplete((result, failure) -> submit(() -> {
+            if (!sources.contains(source)) {
+                sync.trace.discard(source);
+                return null;
+            }
             busy.remove(source);
-            if (sync.isCourse(source) && !closing && !paused.contains(source)
+            if (polls != null && !sync.isCourse(source)) {
+                polls.complete(source, failure == null ? result.stop() : SyncScheduler.Stop.RETRY_LIMIT);
+            }
+            if ((sync.isCourse(source) || sync.directory() != null) && !closing && !paused.contains(source)
                     && (failure != null || result.stop() == SyncScheduler.Stop.TIME_LIMIT)) {
                 // A timer can finish before the provider exits. Keep the last good cursor and data.
                 var old = db.inbox().state(source);
                 db.inbox().commit(source, new SourceState(old.generation() + 1, old.cursor(),
                         SourceState.Status.UNAVAILABLE, old.lastSuccess()), List.of());
             }
-            if (dueAfterRead.remove(source)) request(source);
-            if (failure != null) System.err.println("Workspace sync failed");
-            return publish();
+            try {
+                if (failure != null) System.err.println("Workspace sync failed");
+                var snapshot = publish();
+                sync.trace.finish(source, trigger, snapshot);
+                return snapshot;
+            } finally {
+                sync.trace.discard(source);
+                if (dueAfterRead.remove(source)) request(source, Trigger.EVENT);
+            }
         }).exceptionally(problem -> {
             if (!closing) System.err.println("Workspace update failed");
             return null;
@@ -282,9 +332,10 @@ final class PersonalHost implements WorkspaceHost {
             Instant now = clock.instant();
             boolean changed = focus.tick() || !lastConnections.equals(connections());
             if (lastRefresh == null || now.isBefore(lastRefresh) || !now.isBefore(lastRefresh.plusSeconds(120))) {
-                refresh();
+                refresh(Trigger.TIMER);
                 changed = true;
             }
+            changed |= drainChats();
             if (changed || lastPlan == null || now.isBefore(lastPlan) || !now.isBefore(lastPlan.plusSeconds(30))) {
                 publish();
             } else {
@@ -299,7 +350,7 @@ final class PersonalHost implements WorkspaceHost {
     @Override public CompletionStage<WorkspaceSnapshot> execute(WorkspaceCommand command) {
         return submit(() -> {
             switch (command) {
-                case WorkspaceCommand.Refresh ignored -> refresh();
+                case WorkspaceCommand.Refresh ignored -> refresh(Trigger.MANUAL);
                 case WorkspaceCommand.Status status -> timeline.apply(status);
                 case WorkspaceCommand.Deadline deadline -> timeline.apply(deadline);
                 case WorkspaceCommand.Reminder reminder -> reminders.reply(reminder);
@@ -324,11 +375,12 @@ final class PersonalHost implements WorkspaceHost {
                 sync.setEnabled(source, !pause);
                 if (pause) {
                     paused.add(source);
+                    if (polls != null) polls.remove(source);
                     if (courseActions != null) courseActions.cancelSource(source);
                 }
                 else {
                     paused.remove(source);
-                    request(source);
+                    request(source, Trigger.RECONNECT);
                 }
             }
             return publish();
@@ -371,6 +423,7 @@ final class PersonalHost implements WorkspaceHost {
                             var change = old.change(directory.owner, removed, added, verified, clock.instant());
                             sync.replaceChats(change.next(), () -> timeline.replaceChats(change));
                             sources.removeAll(removed);
+                            if (polls != null) removed.forEach(polls::remove);
                             paused.removeAll(removed);
                             busy.removeAll(removed);
                             signalled.removeAll(removed);
@@ -379,7 +432,7 @@ final class PersonalHost implements WorkspaceHost {
                                 sources.add(key);
                                 sync.setEnabled(key, true);
                                 // The upper bound is exclusive; a new consent starts at the next whole second.
-                                worker.schedule(() -> { request(key); publish(); }, 2, TimeUnit.SECONDS);
+                                worker.schedule(() -> { request(key, Trigger.STARTUP); publish(); }, 2, TimeUnit.SECONDS);
                             }
                             return publish();
                         }));
@@ -410,7 +463,7 @@ final class PersonalHost implements WorkspaceHost {
                     if (closing) return Result.failed(Problem.CANCELLED);
                     var labels = teaching.confirm(ticket, expectedAccount);
                     addCourses(labels);
-                    labels.keySet().forEach(PersonalHost.this::request);
+                    labels.keySet().forEach(courseKey -> request(courseKey, Trigger.STARTUP));
                     publish();
                     return Result.ok(true);
                 } catch (InputFailure failure) {

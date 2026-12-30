@@ -79,11 +79,15 @@ final class ChatFixture extends Clock implements WorkspaceEnrollment.Directory {
     }
 
     PersonalHost host() {
+        return host(new ChatTrace(Boolean.getBoolean("quietcampus.chatDiagnostics") ? System.err::println : null));
+    }
+
+    PersonalHost host(ChatTrace trace) {
         var db = database();
         var scope = ChatScope.read(db, profile);
         var inbox = new DingTalkInbox(db);
         var input = new ManagedChatInput(scope, ignored -> reader, this, inbox);
-        var sync = PersonalSync.managed(input, inbox, this, null, null, new ChatDirectory(this, PEER, () -> this));
+        var sync = PersonalSync.managed(input, inbox, this, null, null, new ChatDirectory(this, PEER, () -> this), trace);
         return new PersonalHost(db, root.resolve("state.db"), scope.bindings(), this, sync,
                 receive -> { throw new AssertionError("Unexpected monitor"); });
     }

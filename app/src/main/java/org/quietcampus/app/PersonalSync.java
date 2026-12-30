@@ -37,6 +37,12 @@ import java.util.function.Predicate;
 final class PersonalSync implements AutoCloseable {
     private static final SyncScheduler.Limits LIMITS = new SyncScheduler.Limits(
             6, Duration.ofSeconds(95), 1, Duration.ofSeconds(1), Duration.ofSeconds(4));
+    private final InboxStore inbox;
+    private static ChatTrace diagnostics() {
+        return new ChatTrace(Boolean.getBoolean("quietcampus.chatDiagnostics") ? System.err::println : null);
+    }
+
+    final ChatTrace trace;
     private final PluginCatalog catalog;
     private final SyncScheduler scheduler;
     private final SyncScheduler.Limits limits;
@@ -70,8 +76,13 @@ final class PersonalSync implements AutoCloseable {
 
     static PersonalSync managed(ManagedChatInput input, DingTalkInbox inbox, Clock clock, DwsEvents events,
                                 CourseConnectorHost teaching, ChatDirectory directory) {
+        return managed(input, inbox, clock, events, teaching, directory, diagnostics());
+    }
+
+    static PersonalSync managed(ManagedChatInput input, DingTalkInbox inbox, Clock clock, DwsEvents events,
+                                CourseConnectorHost teaching, ChatDirectory directory, ChatTrace trace) {
         var sync = new PersonalSync(input, input.scope().entries().keySet(), inbox, clock, events,
-                LIMITS, null, CourseSources.NONE, teaching);
+                LIMITS, null, CourseSources.NONE, teaching, trace);
         sync.directory = Objects.requireNonNull(directory);
         return sync;
     }
@@ -137,6 +148,14 @@ final class PersonalSync implements AutoCloseable {
     private PersonalSync(org.quietcampus.api.PullInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
                          DwsEvents events, SyncScheduler.Limits limits, Predicate<SourceKey> admission, CourseSources courses,
                          CourseConnectorHost teaching) {
+        this(input, sources, inbox, clock, events, limits, admission, courses, teaching, diagnostics());
+    }
+
+    private PersonalSync(org.quietcampus.api.PullInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
+                         DwsEvents events, SyncScheduler.Limits limits, Predicate<SourceKey> admission, CourseSources courses,
+                         CourseConnectorHost teaching, ChatTrace trace) {
+        this.trace = trace;
+        this.inbox = inbox;
         this.limits = Objects.requireNonNull(limits);
         this.admission = admission;
         this.events = events;
@@ -242,6 +261,11 @@ final class PersonalSync implements AutoCloseable {
             var prior = active.remove(source);
             if (prior != null) prior.close();
         }
+    }
+
+    synchronized CompletionStage<SyncScheduler.Result> request(SourceKey source, ChatTrace.Trigger trigger) {
+        if (!isCourse(source)) trace.start(source, trigger, inbox);
+        return request(source);
     }
 
     synchronized CompletionStage<SyncScheduler.Result> request(SourceKey source) {

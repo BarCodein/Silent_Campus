@@ -136,6 +136,7 @@ final class WorkspaceView {
     private ReadingPane reading;
     private Agenda agenda;
     private WorkspaceSnapshot previous;
+    private final Set<SourceKey> recoveryGaps = new java.util.HashSet<>();
     private Page page = Page.TODAY;
     private Optional<SourceKey> source = Optional.empty();
     private boolean compact;
@@ -378,7 +379,15 @@ final class WorkspaceView {
         var priorTime = now;
         now = ZonedDateTime.now(clock);
         tools.update(data, now);
-        if (before != null && !recheck && before.inbox().equals(data.inbox())
+        // Keep the warning after a successful catch-up replaces the previous success time.
+        recoveryGaps.retainAll(data.states().keySet());
+        boolean newGap = false;
+        for (var entry : agenda.sources()) {
+            if (entry.beyondRecovery(now.toInstant(), before == null ? null : before.states().get(entry.key()))) {
+                newGap |= recoveryGaps.add(entry.key());
+            }
+        }
+        if (!newGap && before != null && !recheck && before.inbox().equals(data.inbox())
                 && before.items().equals(data.items()) && before.tasks().equals(data.tasks())
                 && before.states().equals(data.states()) && before.flags().equals(data.flags())
                 && before.activity().equals(data.activity())
@@ -404,7 +413,7 @@ final class WorkspaceView {
             navigate(Page.INBOX);
             source = Optional.of(selected.key());
             filter();
-        }, null, null, this::pauseButton, this::configureButton);
+        }, null, null, this::pauseButton, this::configureButton, recoveryGaps);
         services.courses().ifPresent(courses -> {
             var manage = button("管理教学来源", "核对课程，启用只读同步", "theme", () -> {
                 courseWindow = new CourseWindow(scene, dark, courses);

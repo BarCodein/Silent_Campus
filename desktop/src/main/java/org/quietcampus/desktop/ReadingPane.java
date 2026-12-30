@@ -32,6 +32,12 @@ final class ReadingPane {
 
     ReadingPane(Agenda agenda, ZoneId zone, Consumer<SourceHealth> showRecords, TaskActions actions, Runnable saving,
                 Function<SourceHealth, Button> pause, Function<SourceHealth, Button> configure) {
+        this(agenda, zone, showRecords, actions, saving, pause, configure, java.util.Set.of());
+    }
+
+    ReadingPane(Agenda agenda, ZoneId zone, Consumer<SourceHealth> showRecords, TaskActions actions, Runnable saving,
+                Function<SourceHealth, Button> pause, Function<SourceHealth, Button> configure,
+                java.util.Set<org.quietcampus.domain.SourceKey> recoveryGaps) {
         this.actions = actions;
         this.saving = saving;
         this.agenda = agenda;
@@ -54,6 +60,10 @@ final class ReadingPane {
             var card = new VBox(10, paragraph(source.name(), "section-title"), status,
                     paragraph("本地记录 " + source.count() + " 条    ·    上次成功  " + last, "muted"),
                     paragraph(source.guidance(), "body"));
+            if (recoveryGaps.contains(source.key())) {
+                card.getChildren().add(paragraph("同步曾中断超过 24 小时。只能补拉最近 24 小时内获授权的消息，请到钉钉核对更早记录。",
+                        "warning-text"));
+            }
             if (actions == null && source.state().filter(state -> state.status() == SourceState.Status.UNAVAILABLE)
                     .isPresent() && !source.activity().syncing() && !source.activity().paused()) {
                 card.getChildren().add(paragraph("请确认来源客户端可连接，恢复后再刷新。", "muted"));
@@ -67,8 +77,13 @@ final class ReadingPane {
                     card.getChildren().add(paragraph("实时连接需要登录。请在来源客户端重新登录后核对同步进度。", "warning-text"));
                 }
                 var tags = source.activity().preferences();
-                source.activity().groupMode().ifPresent(mode ->
-                        card.getChildren().add(paragraph(mode.toString(), "accent-text")));
+                if (!source.conversation().isEmpty()) {
+                    var duplicate = agenda.sources().stream().filter(other -> !other.key().equals(source.key()))
+                            .anyMatch(other -> other.name().equals(source.name()));
+                    String scope = source.key().scope();
+                    String suffix = duplicate ? "    ·    " + scope.substring(Math.max(0, scope.length() - 6)) : "";
+                    card.getChildren().add(1, paragraph(source.conversation() + suffix, "accent-text"));
+                }
                 if (source.activity().canLabelContact() && (tags.importantContact() || tags.teacher())) {
                     card.getChildren().add(paragraph((tags.importantContact() ? "重要联系人    " : "")
                             + (tags.teacher() ? "教师来源" : ""), "accent-text"));

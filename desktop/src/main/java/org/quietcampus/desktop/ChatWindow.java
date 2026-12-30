@@ -128,9 +128,19 @@ final class ChatWindow {
             var save = button("保存规则", "只调整此群后续消息的提醒方式", "theme", () -> {
                 var expected = current.get(key).groupMode().orElseThrow();
                 var desired = mode.getValue();
-                run(() -> api.setGroupMode(key, expected, desired), true, result -> {
-                    current.put(key, result.activity().get(key));
-                    note.setText("已保存。已有消息不会重新提醒。");
+                run(() -> api.setGroupMode(key, expected, desired).whenComplete((ignored, error) -> {
+                    if (error != null) Platform.runLater(() -> mode.setValue(expected));
+                }), true, result -> {
+                    var saved = result.activity().get(key);
+                    if (saved == null || saved.groupMode().isEmpty()) {
+                        mode.setValue(expected);
+                        note.setText("会话已变化，请关闭窗口后重新核对。");
+                        return;
+                    }
+                    current.put(key, saved);
+                    mode.setValue(saved.groupMode().orElseThrow());
+                    note.setText(mode.getValue() == desired ? "已保存。已有消息不会重新提醒。"
+                            : "保存结果与选择不一致，已显示实际规则，请重新核对。");
                 });
             });
             save.setId("save-mode-" + stop.size());
@@ -216,7 +226,7 @@ final class ChatWindow {
                 add.clear();
                 directory.getChildren().clear();
                 edit();
-                note.setText("未能确认变更。请核对登录、重名或过期的目录，重新选择会话。");
+                note.setText("变更未确认。请检查登录与同名会话。目录超过 3 分钟请重新读取并选择。");
             }
         }));
     }

@@ -50,6 +50,25 @@ class CourseConnectorHostTest {
     private final List<CourseConnector> factories = List.of(mooc, lesson);
     private final Screen screen = new Screen();
 
+    @Test void directoryCountersCannotReplaceStageOrEchoPageData() {
+        var trace = new CourseDirectoryCheck.Diagnostics();
+        trace.record("HOME", 1);
+        trace.record("IDENTITY", 1);
+        for (String key : List.of("BLOCK_SCRIPT", "BLOCK_STYLE", "BLOCK_DATA", "BLOCK_OTHER", "BLOCK_POST",
+                "LOAD_FAILED", "LOGIN_VISIBLE", "SHELL_VISIBLE", "LIST_VISIBLE", "EMPTY_VISIBLE")) {
+            trace.record(key, 1);
+            trace.record(key, 2);
+            trace.record(key, -1);
+            assertTrue(trace.summary().contains(key + "=3"));
+        }
+        trace.record("unknown", 5);
+        trace.record("CLOSE", 1);
+        trace.record(null, 3);
+        trace.record("DETAIL", null);
+        assertTrue(trace.summary().startsWith("last=IDENTITY "));
+        assertFalse(trace.summary().contains("unknown"));
+    }
+
     @Test void authorizedDirectoryAndProductionHostSkipPausedSectionEvenWithSavedBinding() throws Exception {
         var requests = new java.util.ArrayList<String>();
         var fake = new SyntheticCourses("mooc") {

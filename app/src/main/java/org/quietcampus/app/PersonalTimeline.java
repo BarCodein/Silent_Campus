@@ -156,6 +156,11 @@ final class PersonalTimeline {
         };
     }
 
+    boolean priorityChat(SourceKey key) {
+        var binding = bindings.get(key);
+        return binding != null && (binding.kind() == DwsBinding.Kind.DIRECT || modes.get(key) == GroupMode.IMPORTANT);
+    }
+
     WorkspaceSettings settings() {
         return settings;
     }

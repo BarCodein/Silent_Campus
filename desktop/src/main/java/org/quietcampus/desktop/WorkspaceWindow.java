@@ -144,15 +144,15 @@ public final class WorkspaceWindow {
                 window.setScene(view.scene());
                 window.setMinWidth(390);
                 window.setMinHeight(470);
+                window.iconifiedProperty().addListener((property, old, minimized) -> {
+                    if (minimized && installed) onFx(() -> {
+                        if (window.isIconified() && installed) hideInTray();
+                    });
+                });
                 window.setOnCloseRequest(event -> {
                     event.consume();
-                    if (installed) {
-                        hiddenInTray = true;
-                        keepAlive();
-                        window.hide();
-                    } else {
-                        dispose();
-                    }
+                    if (installed) hideInTray();
+                    else dispose();
                 });
                 window.setOnHidden(event -> {
                     if (!hiddenInTray) {
@@ -199,7 +199,7 @@ public final class WorkspaceWindow {
                 tray.install(this::restore, this::close).whenComplete((ok, error) -> onFx(() -> {
                     if (generation == trayGeneration) {
                         installed = error == null && Boolean.TRUE.equals(ok);
-                        view.trayStatus(installed ? "关闭后留在托盘" : "托盘不可用，关闭窗口将退出");
+                        view.trayStatus(installed ? "最小化或关闭后留在托盘，右键可退出" : "托盘不可用，关闭窗口将退出");
                     }
                 }));
             } catch (RuntimeException | LinkageError | java.awt.AWTError unavailable) {
@@ -343,6 +343,13 @@ public final class WorkspaceWindow {
             notices.busy(false);
             receipt.accept(success);
             notices.reconcile();
+        }
+
+        private void hideInTray() {
+            if (hiddenInTray || ending.get()) return;
+            hiddenInTray = true;
+            keepAlive();
+            window.hide();
         }
 
         public void restore() { onFx(this::show); }
