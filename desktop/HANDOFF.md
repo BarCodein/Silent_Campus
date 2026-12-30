@@ -149,3 +149,7 @@ try {
 ## 12 月 30 日离线扩展示例界面
 
 WorkspaceHost.extensions() 默认关闭。WorkspaceExtensions 的检查、显式加载、同步、准备、单次确认和只读核验由界面从后台调用。设置页用宿主能力决定是否展示。WorkspaceChecks 在 125% 缩放通过 33 项，含合成选择器和权限检查。此时尚未接到应用层的真实示例包。规则预览已有数据契约，宿主接线另行记录。
+
+## 单线接入规则预览
+
+WorkspaceTools 预览与保存共用校验，后台比较当前规则和草稿。编辑、放弃和加载新值都会使旧回调失效。125% 正式窗口 WorkspaceChecks 34 项通过。宿主和独立示例 JAR 接入详见 app/HANDOFF.md。

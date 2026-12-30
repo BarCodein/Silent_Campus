@@ -2,6 +2,9 @@ package org.quietcampus.app;
 
 import org.quietcampus.desktop.WorkspaceCommand;
 import org.quietcampus.desktop.WorkspaceHost;
+import org.quietcampus.desktop.WorkspaceExtensions;
+import org.quietcampus.desktop.RulePreview;
+import org.quietcampus.desktop.WorkspaceSettings;
 import org.quietcampus.desktop.WorkspaceHealth;
 import org.quietcampus.desktop.WorkspaceSnapshot;
 import org.quietcampus.desktop.WorkspaceWindow;
@@ -49,6 +52,7 @@ final class PersonalHost implements WorkspaceHost {
     private final PersonalSync sync;
     private final PersonalFocus focus;
     private final PersonalReminders reminders;
+    private final PracticeExtensions extensions;
     private final Set<SourceKey> sources;
     private final Set<SourceKey> paused = new HashSet<>();
     private final Set<SourceKey> busy = new HashSet<>();
@@ -66,6 +70,8 @@ final class PersonalHost implements WorkspaceHost {
         this.db = db;
         this.clock = clock;
         this.sync = sync;
+        extensions = sync.practice() ? new PracticeExtensions(
+                localState.toAbsolutePath().normalize().resolveSibling("extensions"), new WindowsProtection(), clock) : null;
         sources = Set.copyOf(bindings.keySet());
         timeline = new PersonalTimeline(db, bindings, clock);
         reminders = new PersonalReminders(new SqliteReminderStore(localState, clock), clock, db.tasks());
@@ -91,7 +97,10 @@ final class PersonalHost implements WorkspaceHost {
     }
 
     WorkspaceWindow.Handle open() {
-        var handle = WorkspaceWindow.open(current(), clock, this);
+        return connect(WorkspaceWindow.open(current(), clock, this));
+    }
+
+    WorkspaceWindow.Handle connect(WorkspaceWindow.Handle handle) {
         handle.ready().thenRun(() -> attach(new Screen() {
             public void publish(WorkspaceSnapshot value) { handle.publish(value); }
             public void task(String id, UUID task) { handle.notifyUrgent(id, task); }
@@ -239,6 +248,16 @@ final class PersonalHost implements WorkspaceHost {
 
     @Override public boolean supportsManualTasks() { return true; }
 
+    @Override public Optional<WorkspaceExtensions> extensions() {
+        return Optional.ofNullable(extensions);
+    }
+
+    @Override public boolean supportsRulePreview() { return true; }
+
+    @Override public CompletionStage<RulePreview> previewRules(WorkspaceSettings draft) {
+        return submit(() -> timeline.preview(draft));
+    }
+
     @Override public boolean supportsWorkspaceHealth() { return true; }
 
     @Override public CompletionStage<WorkspaceHealth> workspaceHealth() {
@@ -325,7 +344,7 @@ final class PersonalHost implements WorkspaceHost {
             if (!closing) {
                 closing = true;
                 cleanup = CompletableFuture.runAsync(() -> {
-                    try (db; focus; sync) {
+                    try (db; focus; sync; extensions) {
                         reminders.release();
                     }
                 }, worker);

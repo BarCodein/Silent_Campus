@@ -7,11 +7,13 @@ import org.quietcampus.core.LocalGroups;
 import org.quietcampus.core.LocalTaskEditor;
 import org.quietcampus.core.TaskStore;
 import org.quietcampus.core.MessageContext;
+import org.quietcampus.core.MessageDecision.Delivery;
 import org.quietcampus.core.SourceState;
 import org.quietcampus.core.TaskProcessor;
 import org.quietcampus.desktop.FocusStats;
 import org.quietcampus.desktop.InboxMark;
 import org.quietcampus.desktop.MessageFlags;
+import org.quietcampus.desktop.RulePreview;
 import org.quietcampus.desktop.SourceActivity;
 import org.quietcampus.desktop.SourcePreferences;
 import org.quietcampus.desktop.WorkspaceCommand;
@@ -74,6 +76,28 @@ final class PersonalTimeline {
 
     WorkspaceSettings settings() {
         return settings;
+    }
+
+    RulePreview preview(WorkspaceSettings draft) {
+        // Evaluate both rules at the same instant, even when a large inbox crosses midnight.
+        var fixed = Clock.fixed(clock.instant(), clock.getZone());
+        var current = new CampusRules(fixed, WorkspacePreferences.rules(settings));
+        var proposed = new CampusRules(fixed, WorkspacePreferences.rules(draft));
+        int total = 0, urgentBefore = 0, urgentAfter = 0, silentBefore = 0, silentAfter = 0, changed = 0;
+        for (var source : pages.values()) {
+            for (var item : source) {
+                var facts = context(item);
+                var before = current.evaluate(item, facts).delivery();
+                var after = proposed.evaluate(item, facts).delivery();
+                total++;
+                if (before == Delivery.URGENT) urgentBefore++;
+                if (after == Delivery.URGENT) urgentAfter++;
+                if (before == Delivery.SILENT) silentBefore++;
+                if (after == Delivery.SILENT) silentAfter++;
+                if (before != after) changed++;
+            }
+        }
+        return new RulePreview(total, urgentBefore, urgentAfter, silentBefore, silentAfter, changed);
     }
 
     private void configure(WorkspaceSettings value) {

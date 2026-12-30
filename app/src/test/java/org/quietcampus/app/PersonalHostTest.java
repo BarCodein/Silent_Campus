@@ -251,6 +251,27 @@ class PersonalHostTest {
         }
     }
 
+    @Test void ruleTrialDoesNotChangeSettingsTasksOrNotifications() throws Exception {
+        var screen = new Recording();
+        try (var host = start(screen)) {
+            var before = screen.settled();
+            assertNotNull(screen.events.poll(3, TimeUnit.SECONDS));
+            assertTrue(host.supportsRulePreview());
+            var trial = new WorkspaceSettings(true, true, false, 10, List.of("答疑地点"));
+            var result = host.previewRules(trial).toCompletableFuture().join();
+            assertEquals(5, result.messages());
+            assertEquals(result.urgentBefore() + 1, result.urgentAfter());
+            assertEquals(1, result.changed());
+            assertEquals(0, host.previewRules(before.settings()).toCompletableFuture().join().changed());
+            assertTrue(screen.events.isEmpty());
+            assertTrue(host.extensions().isPresent());
+        }
+        try (var db = database()) {
+            assertEquals(WorkspaceSettings.defaults(), WorkspacePreferences.load(db));
+            assertEquals(2, new TaskUpdates(db.tasks()).snapshot().size());
+        }
+    }
+
     @Test void changedRulesReclassifyButDoNotInterruptForOldMessages() throws Exception {
         var screen = new Recording();
         try (var host = start(screen)) {

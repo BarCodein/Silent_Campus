@@ -33,7 +33,8 @@ $bundle = Join-Path $build 'campus-extension.jar'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src/main/java') -Recurse -File -Filter '*.java')
 $compiler = @('--release', '21', '-encoding', 'UTF-8', '-proc:none')
 Invoke-ExampleJavaTool 'javac' ($compiler + @('-cp', $compilePath, '-d', $classes) + $sources.FullName)
-Invoke-ExampleJavaTool 'jar' @('--create', '--file', $bundle, '-C', $classes, '.', '-C', $resources, '.')
+# Rebuilding the same classes should preserve the digest reviewed by the offline host.
+Invoke-ExampleJavaTool 'jar' @('--create', '--date=2000-01-01T00:00:00Z', '--file', $bundle, '-C', $classes, '.', '-C', $resources, '.')
 if ($Verify) {
     $core = Resolve-ExampleDependency $CoreJar 'core'
     $checkClasses = [IO.Directory]::CreateDirectory((Join-Path $build 'check-classes')).FullName

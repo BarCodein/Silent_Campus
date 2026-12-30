@@ -41,6 +41,8 @@ final class WorkspaceTools {
     private final TextArea keywords = new TextArea();
     private final TextArea muted = new TextArea();
     private final Label problem = paragraph("", "warning-text");
+    private final Label comparison = paragraph("", "body");
+    private long draftRevision;
     private final Label countdown = label("", "timer");
     private final Label total = paragraph("", "body");
     private final VBox applications = new VBox(10);
@@ -73,11 +75,11 @@ final class WorkspaceTools {
         collect.setId("collect-usage");
         collect.setWrapText(true);
         for (var check : new CheckBox[] {enabled, hide, tray, urgentPrivate, urgentMention, urgentImportant, collect}) {
-            check.selectedProperty().addListener((o, old, value) -> dirty = true);
+            check.selectedProperty().addListener((o, old, value) -> edited());
         }
-        keywords.textProperty().addListener((o, old, value) -> dirty = true);
-        muted.textProperty().addListener((o, old, value) -> dirty = true);
-        snooze.textProperty().addListener((o, old, value) -> dirty = true);
+        keywords.textProperty().addListener((o, old, value) -> edited());
+        muted.textProperty().addListener((o, old, value) -> edited());
+        snooze.textProperty().addListener((o, old, value) -> edited());
         var privacy = new VBox(8, collect, paragraph("默认关闭。勾选并保存后，仅在专注期间每秒读取一次前台应用的文件名，"
                 + "用于本地时长统计。不读取窗口标题、路径、命令行或键盘内容。取消勾选并保存可停止统计。", "muted"));
         privacy.getStyleClass().add("action");
@@ -103,7 +105,17 @@ final class WorkspaceTools {
             cancel.disableProperty().bind(busy);
             problem.managedProperty().bind(problem.textProperty().isNotEmpty());
             problem.visibleProperty().bind(problem.managedProperty());
-            var actions = new VBox(6, problem, new FlowPane(8, 6, save, cancel));
+            var buttons = new FlowPane(8, 6, save, cancel);
+            if (services.preview() != null) {
+                var preview = button("预览规则效果", "比较当前规则与草稿的消息分级", "text-button",
+                        () -> preview(services));
+                preview.disableProperty().bind(busy);
+                buttons.getChildren().add(preview);
+            }
+            comparison.setId("rule-comparison");
+            comparison.managedProperty().bind(comparison.textProperty().isNotEmpty());
+            comparison.visibleProperty().bind(comparison.managedProperty());
+            var actions = new VBox(6, problem, comparison, buttons);
             actions.getStyleClass().add("footer");
             preferences.setBottom(actions);
         } else {
@@ -151,6 +163,7 @@ final class WorkspaceTools {
     void update(WorkspaceSnapshot data, ZonedDateTime now) {
         boolean changed = !data.settings().equals(latest);
         latest = data.settings();
+        if (changed) clearPreview();
         if (!dirty && changed) {
             load();
         } else if (!latest.equals(base)) {
@@ -211,6 +224,7 @@ final class WorkspaceTools {
     }
 
     private void load() {
+        clearPreview();
         enabled.setSelected(latest.remindersEnabled());
         hide.setSelected(latest.hideTitles());
         tray.setSelected(latest.closeToTray());
@@ -233,22 +247,59 @@ final class WorkspaceTools {
                 urgentImportant.isSelected(), collect.isSelected());
     }
 
+    private void edited() {
+        dirty = true;
+        clearPreview();
+    }
+
+    private void clearPreview() {
+        draftRevision++;
+        comparison.setText("");
+    }
+
+    private void preview(WorkspaceServices services) {
+        var value = validatedDraft();
+        if (value == null) return;
+        clearPreview();
+        long expected = draftRevision;
+        services.runner().query(() -> services.preview().apply(value), result -> {
+            if (expected != draftRevision || !latest.equals(base)) return;
+            if (result == null) {
+                problem.setText("无法预览，请稍后重试。草稿已保留。");
+            } else if (result.messages() == 0) {
+                comparison.setText("暂时没有可供比较的本地消息。");
+            } else {
+                comparison.setText("预览时共 " + result.messages() + " 条本地消息，"
+                        + result.changed() + " 条分级变化。仅比较规则，不发送提醒。\n"
+                        + "紧急 " + result.urgentBefore() + " → " + result.urgentAfter()
+                        + "    简报 " + result.briefingBefore() + " → " + result.briefingAfter()
+                        + "    静默 " + result.silentBefore() + " → " + result.silentAfter());
+            }
+        });
+    }
+
     private void save() {
+        var value = validatedDraft();
+        if (value != null) submit.accept(new WorkspaceCommand.Settings(value));
+    }
+
+    private WorkspaceSettings validatedDraft() {
         if (!base.equals(latest)) {
             problem.setText("本地设置已变化，请先放弃修改并核对。");
-            return;
+            return null;
         }
         try {
             var settings = draft();
             if (invalidKeywords(settings.urgentKeywords()) || invalidKeywords(settings.mutedKeywords())) {
                 problem.setText("每类最多保存 200 条关键词，每条最多 128 个字符。");
-                return;
+                return null;
             }
             problem.setText("");
-            submit.accept(new WorkspaceCommand.Settings(settings));
+            return settings;
         } catch (IllegalArgumentException invalid) {
             problem.setText("请输入 1 至 1440 之间的整数分钟数。");
             snooze.requestFocus();
+            return null;
         }
     }
 

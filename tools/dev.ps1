@@ -41,7 +41,10 @@ try {
         $cp = (Resolve-Path "app/target-$Task/classes").Path + ';' + (($libs | Where-Object Name -NotLike 'javafx-*').FullName -join ';')
         if ($Task -eq 'workspace-smoke') {
             $cp += ';' + (Resolve-Path 'app/target-workspace-smoke/test-classes').Path
-            & "$Jdk/bin/java.exe" '--enable-native-access=ALL-UNNAMED,javafx.graphics' --module-path $fx --add-modules javafx.controls -cp $cp org.quietcampus.app.WorkspaceWorkflowCheck
+            $sample = & ./examples/campus-extension/build.ps1 -Jdk $Jdk `
+                -DomainJar (Get-ChildItem 'domain/target-workspace-smoke' -Filter 'domain-*.jar').FullName `
+                -ApiJar (Get-ChildItem 'plugin-api/target-workspace-smoke' -Filter 'plugin-api-*.jar').FullName
+            & "$Jdk/bin/java.exe" '--enable-native-access=ALL-UNNAMED,javafx.graphics' --module-path $fx --add-modules javafx.controls -cp $cp org.quietcampus.app.WorkspaceWorkflowCheck $sample
             if ($LASTEXITCODE) { throw "Workspace workflow failed ($LASTEXITCODE)." }
             return
         }

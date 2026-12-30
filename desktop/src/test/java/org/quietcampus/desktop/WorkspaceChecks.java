@@ -1346,6 +1346,38 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     }
 
     @Test
+    void rulePreviewFollowsDraftWithoutSavingOrDisplayingStaleReplies() throws Exception {
+        preview = true;
+        open(data(1));
+        click("设置");
+        run(() -> ((TextArea) scene.lookup("#urgent-keywords")).setText("期中"));
+        click("预览规则效果");
+        var original = drafts.poll(3, TimeUnit.SECONDS);
+        assertNotNull(original);
+        assertEquals(List.of("期中"), original.settings().urgentKeywords());
+        run(() -> ((TextArea) scene.lookup("#urgent-keywords")).setText("停课"));
+        original.result().complete(new RulePreview(12, 2, 5, 1, 0, 4));
+        await(() -> !scene.lookup("#urgent-keywords").isDisabled()
+                && scene.getRoot().lookupAll(".button").stream().anyMatch(node ->
+                node instanceof Button button && "预览规则效果".equals(button.getText()) && !button.isDisabled()));
+        assertFalse(fx(() -> contains(scene, "12 条本地消息")));
+        click("预览规则效果");
+        var next = drafts.poll(3, TimeUnit.SECONDS);
+        assertNotNull(next);
+        assertEquals(List.of("停课"), next.settings().urgentKeywords());
+        next.result().complete(new RulePreview(10, 3, 4, 2, 2, 1));
+        await(() -> contains(scene, "1 条分级变化") && contains(scene, "简报 5 → 4"));
+        click("放弃修改");
+        assertFalse(fx(() -> contains(scene, "条分级变化")));
+        click("预览规则效果");
+        var failed = drafts.poll(3, TimeUnit.SECONDS);
+        assertNotNull(failed);
+        failed.result().completeExceptionally(new IllegalStateException("private"));
+        await(() -> contains(scene, "无法预览"));
+        assertFalse(fx(() -> contains(scene, "private")));
+    }
+
+    @Test
     void trustedExampleNeedsTwoSeparateGrantsAndNeverResendsAfterDisconnect() throws Exception {
         var now = new AtomicReference<>(NOW);
         clock = ((InstantSource) now::get).withZone(CLOCK.getZone());

@@ -31,6 +31,7 @@ final class PersonalSync implements AutoCloseable {
     private final Map<SourceKey, SourceRefresh> active = new HashMap<>();
     private final Set<SourceKey> sources;
     private final DwsEvents events;
+    private final boolean practice;
     private Consumer<SourceKey> listener;
     private boolean closed;
 
@@ -49,6 +50,7 @@ final class PersonalSync implements AutoCloseable {
     private PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
                          DwsEvents events) {
         this.events = events;
+        this.practice = input.origin() == CampusPlugin.Origin.DEMO;
         this.sources = Set.copyOf(sources);
         catalog = new PluginCatalog(List.of(input));
         catalog.enable(input.id());
@@ -63,6 +65,10 @@ final class PersonalSync implements AutoCloseable {
 
     boolean canListen() {
         return events != null;
+    }
+
+    boolean practice() {
+        return practice;
     }
 
     DwsEvents.State state(SourceKey source) {

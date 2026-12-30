@@ -2,15 +2,20 @@ package org.quietcampus.app;
 
 import javafx.application.Platform;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.TextField;
 import javafx.stage.Window;
 import org.quietcampus.domain.Task;
+import org.quietcampus.desktop.SampleSelection;
+import org.quietcampus.core.ActionJournal;
 import org.quietcampus.storage.PrivateWorkspace;
 
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
@@ -29,7 +34,9 @@ public final class WorkspaceWorkflowCheck {
         var sync = WorkspaceApplication.practice(db, clock, clock.instant().minusSeconds(60));
         var host = new PersonalHost(db, directory.resolve("state.db"), WorkspaceApplication.samples(), clock, sync,
                 onApp -> { throw new AssertionError("Unexpected app monitoring"); });
-        var handle = host.open();
+        var sample = args.length == 1 ? Path.of(args[0]).toAbsolutePath() : null;
+        var handle = sample == null ? host.open() : host.connect(SampleSelection.open(host, clock, sample));
+        handle.markOffline();
         try {
             handle.ready().toCompletableFuture().get(20, TimeUnit.SECONDS);
             click("确认已读");
@@ -88,13 +95,58 @@ public final class WorkspaceWorkflowCheck {
             click("恢复同步");
             receipt("此来源已恢复同步");
             click("简报");
+            click("设置");
+            until("load draft", () -> {
+                for (var window : Window.getWindows()) {
+                    if (window.getScene().lookup("#urgent-keywords") instanceof TextArea keywords) {
+                        keywords.setText("答疑地点");
+                        return true;
+                    }
+                }
+                return false;
+            });
+            click("预览规则效果");
+            until("preview only", () -> Window.getWindows().stream()
+                    .map(w -> w.getScene().lookup("#rule-comparison"))
+                    .anyMatch(n -> n instanceof Label label && label.getText().contains("1 条分级变化")));
+            click("放弃修改");
+            if (sample != null) {
+                click("选择示例 JAR");
+                receipt("文件已检查，尚未加载。");
+                if (Files.exists(directory.resolve("extensions"))) throw new AssertionError("Loaded before consent");
+                consent("确认加载示例");
+                receipt("示例已加载");
+                click("同步示例");
+                receipt("示例同步完成");
+                click("准备模拟归档");
+                receipt("请核对本次模拟归档，尚未执行。");
+                consent("确认模拟归档");
+                receipt("已读取执行结果");
+                until("confirmed by plugin", () -> Window.getWindows().stream()
+                        .flatMap(w -> w.getScene().getRoot().lookupAll(".label").stream())
+                        .anyMatch(n -> n instanceof Label label && label.getText().equals("已确认模拟归档")));
+            }
             click("退出");
         } finally {
             handle.close();
             handle.closed().toCompletableFuture().get(20, TimeUnit.SECONDS);
             Platform.exit();
         }
+        if (sample != null) {
+            try (var extensions = new PracticeExtensions(directory.resolve("extensions"), new WindowsProtection(), clock)) {
+                var reviewed = extensions.inspect(sample).toCompletableFuture().join();
+                var restored = extensions.openConfirmed(reviewed).toCompletableFuture().join();
+                var completed = restored.providers().stream().filter(p ->
+                        p.status().orElse(null) == ActionJournal.Status.CONFIRMED).toList();
+                if (completed.size() != 1 || restored.providers().size() != 3) throw new AssertionError("Lost receipt");
+                if (!extensions.prepare(completed.getFirst().id()).toCompletableFuture().isCompletedExceptionally()) {
+                    throw new AssertionError("Repeated operation");
+                }
+            }
+            System.out.println("EXTENSION_WINDOW_OK providers=3 approvals=2 confirmed=1 restart=true duplicateBlocked=true");
+        }
         try (var reopened = new PrivateWorkspace(data, key)) {
+            if (!WorkspacePreferences.load(reopened).urgentKeywords().isEmpty()) throw new AssertionError("Draft saved");
             var tasks = new TaskUpdates(reopened.tasks()).snapshot();
             int items = WorkspaceApplication.samples().keySet().stream().mapToInt(s -> reopened.inbox().items(s).size()).sum();
             if (items != 5 || tasks.size() != 4 || tasks.stream().noneMatch(t -> t.title().equals("图书馆还书"))
@@ -102,8 +154,22 @@ public final class WorkspaceWorkflowCheck {
                     || tasks.stream().filter(t -> t.status() == Task.Status.COMPLETED).count() != 1) {
                 throw new AssertionError("Restart changed state");
             }
-            System.out.println("WORKSPACE_OK sources=2 items=5 tasks=4 manual=1 followUp=1 completed=1 read=true receipt=true focus=true labels=true pause=true restart=true");
+            System.out.println("WORKSPACE_OK sources=2 items=5 tasks=4 manual=1 followUp=1 completed=1 read=true receipt=true focus=true labels=true pause=true restart=true preview=true");
         }
+    }
+
+    private static void consent(String action) throws Exception {
+        until("confirm enabled only by consent", () -> {
+            for (var window : Window.getWindows()) {
+                if (window.getScene().lookup("#extension-consent") instanceof CheckBox consent && !consent.isDisabled()) {
+                    if (consent.isSelected()) throw new AssertionError("Consent was pre-selected");
+                    consent.fire();
+                    return true;
+                }
+            }
+            return false;
+        });
+        click(action);
     }
 
     private static void type(String selector, String value) throws Exception {

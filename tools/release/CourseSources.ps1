@@ -46,6 +46,7 @@ function Test-CoursePath([string]$Name) {
         return $Matches[1] -notmatch '(?:^P0|P0Probe|DevelopmentReview|DevelopmentKey)'
     }
     return $Name -cin @(
+        'app/src/test/java/org/quietcampus/desktop/SampleSelection.java',
         'pom.xml','mvnw','mvnw.cmd','.mvn/wrapper/maven-wrapper.properties',
         'tools/dev.ps1','tools/Measure-Java.ps1','docs/delivery/windows.md','docs/delivery/source.md',
         'desktop/src/main/resources/org/quietcampus/desktop/inbox.css',
