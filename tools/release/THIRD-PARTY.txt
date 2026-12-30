@@ -1,0 +1,22 @@
+QuietCampus Windows x64 — 本地验收构建
+
+运行时由构建机 JDK 的 jpackage/jlink 生成。请参见 Runtime-LICENSE.txt 和 runtime/legal 下逐模块声明。
+OpenJFX 21.0.8 Windows x64 包括 base、graphics 和 controls，采用 GPLv2 with Classpath Exception。
+https://openjdk.org/legal/gplv2+ce.html
+https://github.com/openjdk/jfx21u
+SQLite JDBC 3.49.1.0 请见 SQLite-LICENSE.txt、SQLite-LICENSE.zentus.txt 及原 JAR 内声明。
+https://github.com/xerial/sqlite-jdbc
+JSON.simple 3.0.2 采用 Apache License 2.0。
+https://github.com/cliftonlabs/json-simple
+https://www.apache.org/licenses/LICENSE-2.0
+Apache 2.0 许可正文见同目录 SQLite-LICENSE.txt。
+
+外部运行条件
+系统为 Windows x64。完整离线体验使用系统 Windows PowerShell 和当前用户的 Windows 数据保护功能。
+DWS 属于可选的外部工具，本包不提供、不下载、不替用户登录。离线体验不需要 DWS。
+仅在宿主已授权并配置个人来源后，使用启动进程的 QUIETCAMPUS_DWS 指定受信任 dws.exe 的完整绝对路径。
+例如可将启动器进程的此项设置为 D:\受信任工具\DWS\dws.exe，路径值自身不含双引号。
+带独立工具定位功能的版本未指定时从 %LOCALAPPDATA%\QuietCampus\Tools\dws.exe 查找。
+早期验收包可能依赖工作目录，请显式指定受信任路径，不要将项目探针或个人资料复制到安装目录。
+
+此清单供本地核验。对外分发前须核对实际运行时再分发条件、OpenJFX 对应源码与随附许可、第三方声明及签名。

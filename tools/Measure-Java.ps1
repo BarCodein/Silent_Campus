@@ -2,10 +2,16 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    $modules = ([xml](Get-Content -Raw pom.xml)).project.modules.module
+    $project = ([xml](Get-Content -Raw pom.xml)).project
+    $modules = @($project.modules.module)
+    $optional = @($project.profiles.profile | ForEach-Object { $_.modules.module } |
+            Where-Object { $_ -and $_ -notin $modules } | Sort-Object -Unique)
     $roots = [ordered]@{
         Main = @($modules | ForEach-Object { "$_/src/main/java" })
-        Test = @($modules | ForEach-Object { "$_/src/test/java" })
+        Optional = @($optional | ForEach-Object { "$_/src/main/java" })
+        Test = @(($modules + $optional) | ForEach-Object { "$_/src/test/java" })
+        Example = @('examples/campus-extension/src/main/java')
+        ExampleTest = @('examples/campus-extension/src/check/java')
         P0 = @('tools/p0')
     }
     # Preserve quoted literals and newlines while removing Java comments.
