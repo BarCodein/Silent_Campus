@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -72,5 +73,31 @@ class CourseConnectorTest {
         for (Set<Access> access : List.of(Set.<Access>of(), Set.of(Access.PREVIEW), Set.of(Access.LOGS, Access.PREVIEW))) {
             assertThrows(IllegalArgumentException.class, () -> new Binding(KEY, "sample", "A", "B", access));
         }
+    }
+
+    @Test void lookupPinsAccountAndGroupAndDoesNotLeakLabels() throws InputFailure {
+        var lookup = new CourseConnector.Selection(PROFILE, "sample", "Physics", Optional.of("A"),
+                Optional.of("Student"), Clock.systemUTC(), Duration.ofSeconds(10));
+        var valid = new CourseConnector.Match("Student", "Physics 1", "A");
+        assertEquals(valid, lookup.checked(valid));
+        assertEquals("Selection[redacted]", lookup.toString());
+        assertEquals("Match[redacted]", valid.toString());
+        for (var wrong : List.of(new CourseConnector.Match("Other", "Physics 1", "A"),
+                new CourseConnector.Match("Student", "Physics 1", "AB"),
+                new CourseConnector.Match("Student", "Math", "A"))) {
+            assertEquals(InputFailure.Reason.INVALID_DATA,
+                    assertThrows(InputFailure.class, () -> lookup.checked(wrong)).reason());
+        }
+    }
+
+    @Test void lookupRejectsEmptySearchAndNonDedicatedProfiles() {
+        var clock = Clock.systemUTC();
+        var timeout = Duration.ofSeconds(8);
+        assertThrows(IllegalArgumentException.class, () -> new CourseConnector.Selection(PROFILE, "sample", " ",
+                Optional.empty(), Optional.empty(), clock, timeout));
+        assertThrows(IllegalArgumentException.class, () -> new CourseConnector.Selection(PROFILE.resolve(".."), "sample",
+                "Physics", Optional.empty(), Optional.empty(), clock, timeout));
+        assertThrows(IllegalArgumentException.class, () -> new CourseConnector.Selection(PROFILE, "sample", "Physics",
+                Optional.of(""), Optional.empty(), clock, timeout));
     }
 }
