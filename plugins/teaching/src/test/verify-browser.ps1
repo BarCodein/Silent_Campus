@@ -11,11 +11,11 @@ try {
     $report = Join-Path $moduleRoot "target-plugins-teaching/surefire-reports/TEST-$suite.xml"
     [xml]$result = Get-Content -LiteralPath $report -Raw -Encoding UTF8
     $run = $result.testsuite
-    if ($run.name -ne $suite -or $run.tests -ne '4' -or $run.failures -ne '0' -or
+    if ($run.name -ne $suite -or $run.tests -ne '8' -or $run.failures -ne '0' -or
             $run.errors -ne '0' -or $run.skipped -ne '0') {
         throw 'Teaching browser checks did not pass.'
     }
-    Write-Output 'TEACHING_BROWSER_OK tests=4'
+    Write-Output 'TEACHING_BROWSER_OK tests=8'
 } finally {
     $env:MAVEN_ARGS = $previousArgs
 }

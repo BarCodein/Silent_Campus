@@ -1,4 +1,42 @@
-# 04 教学插件交接
+# 教学插件交接
+
+## 02 接续 Q、R、S
+
+按 01 的最新分工仅维护本模块。原有构造器、插件 ID、读取方法及游标格式不变。优先使用这里的新增说明，下方保留 04 原始交接作为基线。
+
+### 2026-12-30 11:04 离线验收
+
+- `& ./tools/dev.ps1 verify -Module plugins/teaching -Offline` 开工前 7 项，收尾 13 项全部通过。新增导航与资源边界、个人与跨平台目录拒绝、启动前中断、实时标签失效、256 行上限及重放。
+- `& ./plugins/teaching/src/test/verify-browser.ps1` 独立 8 项全部通过，输出 `TEACHING_BROWSER_OK tests=8`。使用临时、离线、拦截全部页面请求的合成 Chrome 配置。额外覆盖两个延迟或新窗口、同名异期和已结束卡片、SPOC 源课程任务、日志区域切换和日期换行、静态脚本白名单、阻止非 GET 与未核准资源、匿名诊断。两条命令使用相同构建目录，按顺序运行。
+- `git diff --check -- plugins/teaching` 通过。未访问真实网站、真实账号或用户浏览器配置，未执行 P0，未入课、开始作业、作答或签到。01 负责授权范围内的现场核对和宿主集成。当前不要求用户补充资料。
+
+### 01 的诊断入口
+
+```java
+var reader = new ChromeTeachingReader(dedicatedProfile,
+        ChromeTeachingReader.Section.MOOC, Set.of());
+var input = new MoocInput(binding, reader, clock);
+try {
+    var page = input.pull(binding.source(), committedCursor);
+    // 宿主先提交记录及游标，再发布同步结果
+} finally {
+    var stats = reader.diagnostics();
+    var matched = stats.count(TeachingDiagnostics.Counter.TARGET_CARDS);
+    // 界面只传递 stats.stage()、stats.outcome() 和必要计数
+}
+```
+
+- 读取器按实例串行。未开始时是 IDLE / NOT_RUN。失败仍可取最近结束的读取阶段与结果。若在进入读取器前就因来源或游标拒绝，或在读取后解析日期失败，宿主以 `InputFailure` 或同步状态为准。读取成功不等于仓储已提交。
+- `ACCOUNT_MATCHES`、`SECTION_MATCHES`、`COURSE_TITLES`、`GROUP_MATCHES`、`INACTIVE_CARDS`、`TARGET_CARDS` 分别帮助检查身份、分区、同名、班级或期次、过期和最终卡片。`MENU_MATCHES`、`ARTICLES`、`TASK_HEADINGS`、`DEADLINES` 用于任务页。`LOG_PANELS`、`LOG_HEADINGS`、`SCROLLS` 和 `END_MARKERS` 用于日志覆盖范围。另有弹窗、拦截方法、文档、资源和连接计数。只有枚举和数量，不输出网址、页面内容、错误原文、目录、账号、课程或游标。
+
+### 只读边界与模板
+
+- MOOC 原入口使用 `Section.MOOC`，SPOC 通过 `Section.SPOC` 明确选择。二者使用不同的 `SourceKey.scope` 和配套游标。SPOC 选择独立课程分区、菜单项、四级标题与最近的单任务截止容器。同屏出现“未发布”提示与源课程列表时，不能按空课处理。两种入口都不展开详情，不打开题目，不将互评截止混作提交截止。
+- 雨课堂用原始 `new ChromeTeachingReader(path)`。先核实“我听的课”选中，再核实同一课程卡中的精确课程和班级。只读取学习日志“课堂”筛选。允许可见的具名日志区域或唯一选项卡面板、合并日期时间行和同日日期继承。仍需要明确的列表结束证据。正在上课的文字仅在北京当天开始后 3 小时内保留为实时状态，未来、跨日或过期改为“实时状态已过期”，历史记录和 UNKNOWN 进度保留。该时长是保守的提醒窗口，不代表课程实际结束时间。
+- P0 只记录了站点入口、部分路径形态和可见页面结构，没有保留实际深层地址、外域清单或各校模板。扩展的站内路径是受限兼容候选。附加静态域默认为空，只能填写经宿主核准的完整站点域名，不接受通配符、端口或任意转向。只允许匹配平台的静态文件 GET，不授予这些域导航、接口或写入权限。未核准域、违规导航、非 GET、WebSocket、Service Worker 与下载一律阻止。若站点要求其他模板、POST、不同来源或无法核对身份，保持关闭并由 01 收集匿名阶段计数。
+- 宿主只传入独立的已授权 Chrome 目录。拒绝常见日常浏览器目录及其子目录、目录链接、已知另一平台的专用目录；不负责创建登录配置，不自动查找真实资料。专用目录是否属于目标用户仍需由宿主确认。
+
+## 04 原始交接
 
 ## 01 接入
 
