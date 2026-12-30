@@ -1,5 +1,27 @@
 # 02 核心框架交接
 
+## P 用户主动核对潜在重复任务
+
+10:51 `& ./tools/dev.ps1 verify -Module core -Offline` 215 项全部通过，无失败、错误或跳过。再次执行 `& ./examples/campus-extension/build.ps1 -Verify`，实际扩展 JAR 的三种能力、同步、回执、防重、关闭与重开均通过。
+
+01 在后台收到用户的核对请求后，从同一份已提交数据取得选中快照、任务列表与证据。每个证据使用 `new DuplicateReview.Evidence(item, context)`，按 `item.key()` 索引。示例为 `new DuplicateReview(rules).suggest(selected, snapshots, evidenceByKey, 20)`。返回已排序的不可变候选，展示 `candidate()`、`similarityPercent()` 及 `reasons()`。不会修改任何仓储、自动映射或任务，不能作为执行授权。
+
+仅核对活跃、有完整证据、同账号匿名别名及同可信课程标识的任务。宿主须保证不同账号不共用别名，课程别名不代替可信映射。不同可信任务号、不同章节序号、签到、个人回执、缺失或不可信证据均排除。只接受结构化作业、测验或可信老师的任务要求。标题按归一化后的相邻双字组合计算 Dice 相似度，默认阈值 75%，只返回指定上限的结果。建议中标明截止相同、冲突或缺失，原有自动合并仍须课程与任务双标识。
+
+合成测试 2,000 条同名任务（含 500 条其他账号），用户选一条，取前 20 项，预热 4 轮后 11 轮本机中位数 112.02 ms。未计数据库读取和 GUI，宿主在后台运行。JUnit 验证逆序输入排名不变且不跨账号。复现命令如下。
+
+```powershell
+& 'C:\Program Files\Java\jdk-25\bin\java.exe' -Xms128m -Xmx512m -cp 'core/target-core/test-classes;core/target-core/classes;plugin-api/target-core/classes;domain/target-core/classes' org.quietcampus.core.ReviewMeasurement
+```
+
+本轮未接入真实账号、外部模型或平台写操作，无需用户操作。01 负责最终宿主接入、私有存储与全工程验收。
+
+## N、O 手工任务与来源分组
+
+10:47 N 模块阶段 204 项通过。后台实例 `var editor = new LocalTaskEditor(store)`，新建 `var task = editor.create(intentId, title, dueAt)`，改为无截止 `var changed = editor.edit(task, newTitle, Optional.empty())`，取消 `editor.cancel(changed)`。用户每次新建意图生成一个 UUID，同一次原样重试沿用该 UUID。只处理无平台证据的 OPEN 或 COMPLETED 任务。重复确认仅接受紧邻版本且全字段与目标一致的结果。取消保留原字段。编辑竞争、写后回执丢失、伪造无证据快照、完成状态与提醒均已验证。
+
+10:49 O 模块阶段 209 项通过。按用户创建 `var groups = new LocalGroups()` 或 `new LocalGroups(decryptedState)`。设置 `groups.assign(source, verifiedSender, new LocalGroups.Labels(important, teacher, Optional.of(alias)))`，使用 `var match = groups.resolve(source, verifiedSender, baseContext)`。规则调用 `match.context()`，本机展示 `match.courseAlias()`。读取与移除分别用 `labels` 和 `remove`。匿名发送者必须来自可信上游，不能从正文、群昵称或转发信息推断。空发送者角色只作用于私聊，课程别名可在同来源继承，不能升级为可信课程映射。来源及发送者采用摘要，`groups.exportState()` 含课程别名，宿主必须按用户加密认证后才能持久化。
+
 ## M 重启投影及验收
 
 10:45 执行 `& ./tools/dev.ps1 verify -Module core -Offline` 199 项通过，失败、错误、跳过均为 0。建议 01 在 `PersonalTimeline.project` 只需要分类的循环内用 `MessageDecision decision = processor.project(item, context)`，处理完一批再保存一次状态。相同或旧修订在校验可信映射、同版摘要后只按当前规则重算显示判断。新证据和更高修订仍按正常流程处理。无修改时复用已编码的状态。

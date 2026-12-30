@@ -1,5 +1,13 @@
 # 04 数据存储交接
 
+## K · TaskProcessor 大状态
+
+- 01 将 PersonalTimeline 原来的 `db.metadata("rules.state.v1")` 和 `db.putMetadata("rules.state.v1", state)` 分别换成 `db.processorState()` 与 `db.putProcessorState(state)`。一个工作区只配一个串行写入的处理器，使用返回的 Optional<String> 初始化 TaskProcessor。处理器导出的字符串内容不由存储解析。恢复失败须停下核对，不可悄悄丢弃旧决议。
+- 使用独立加密工作区内的单行 BLOB，UTF-8 最多 24 MiB，覆盖当前核心 16 MiB 原始数据经 Base64 编码后的尺寸。普通元数据仍限制每值 1 MiB。加密整库快照上限仍为 128 MiB，表空间和其他数据也计入。未在整库极限下做压力测试。
+- 读取兼容旧密文及元数据中的旧值。首次写入同一事务删除旧键、更新元数据版本、保存新状态。已迁移库不再允许按普通元数据写回同名键，禁止用旧应用继续写入。状态替换为独立提交，与任务的各次保存不构成跨调用事务。状态超限或 UTF-8 非法时保留原值，持久化故障则会话失效，关闭并从磁盘重开核对。
+- PrivateProcessorTest 和 PrivateMetadataTest 共 6 项通过。用核心 TaskProcessor 的 34000 条合成提醒水位生成超过 1 MiB 的实际状态，重开与备份恢复后重新构造处理器，导出结果相同且首尾提醒仍被抑制。验证旧表缺失、迁移、失败恢复、越界、多字节和代理字符异常。
+- I–K 最终运行 `& ./tools/dev.ps1 verify -Module storage-sqlite -Offline`，core 209 项、storage-sqlite 105 项全部通过，无错误、失败或跳过。教学交接单列在 `plugins/teaching/HANDOFF.md`。仅使用临时合成库，应用端接线、真实数据和整机故障由 01 统一安排。
+
 ## J · 健康检查与另存恢复
 
 - `db.health()` 先核对打开会话的密文指纹，`PrivateWorkspace.inspect(path,key)` 可脱离会话读取指定文件。均在独立内存库验证认证、表结构、完整性与外键，返回 Health 的字节数和来源、收件、任务、证据、元数据、操作、防重待核对数量。失败抛出异常，检查不建文件、不写源库。原 verifyBackup 签名保留。
