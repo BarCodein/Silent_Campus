@@ -4,7 +4,7 @@
 
 ## 当前阶段 · 第三轮准备，等待用户批准
 
-第三轮仅在用户另行明确批准开工后按[分工与验收](docs/development/round3/README.md)执行。准备工作、旧排程和过往授权不自动启动。Astra A 负责主程序与钉钉，B 在独立 Astra 对话负责 MOOC/SPOC。用户在两个原生 DSH 中分别监督 DPSK C 雨课堂与 DPSK D QQ/微信研究。无专职协调者，本节和第三轮任务书优先于旧阶段分工。
+第三轮仅在用户另行明确批准开工后按[分工与验收](docs/development/round3/README.md)执行。准备工作、旧排程和过往授权不自动启动。Astra A 负责主程序与钉钉，B 在独立 Astra 对话只负责中国大学 MOOC 公开课。SPOC 暂停开发和实站验证，保留已有代码与数据。用户在两个原生 DSH 中分别监督 DPSK C 雨课堂与 DPSK D QQ/微信研究。无专职协调者，本节和第三轮任务书优先于旧阶段分工。
 
 - 仅写本线授权路径与交接，冻结公共契约、POM、工具与旧教学模块。隐私资料、浏览器和本机凭据不进入 DSH。C、D 仅接触筛选过的文件、公开资料和合成数据。A、B、C 在开始和交付时各运行一次 `& ./tools/Test-DevelopmentLane.ps1 -Lane main`（B 用 mooc，C 用 yuketang），交付加 `-Delivery`。D 独立运行 `& ./tools/Test-ImResearch.ps1 -Preflight` 和 `-Delivery`，不触发主工程。
 - 独立开发不改 Git 索引、不切分支、不提交、不例行跨线发消息、不另派任务。B 仅交付一次，C、D 由用户通知。A 在相同 HEAD 核验报告、审查外部操作，按第三轮授权矩阵单独执行受控实站检查，再按路径本地提交。无新增账号范围、计费、签到、入课、作答、平台写入、对外发布及推送授权。

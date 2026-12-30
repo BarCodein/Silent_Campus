@@ -5,7 +5,7 @@
 | 线 | 任务与优先成果 | 独立期允许写入 | 证据入口 |
 |---|---|---|---|
 | Astra A | [主程序与钉钉](main.md) · 会话管理、通知和可启动的试用版 | `app/src`、`desktop/src`、`core/src`、`plugins/dingtalk/src`、`app/HANDOFF.md` | main · `org.quietcampus.app.DingTalkCenterTest` |
-| Astra B | [中国大学 MOOC](mooc.md) · 双入口清单 | `plugins/mooc/src`、`plugins/mooc/HANDOFF.md` | mooc · `org.quietcampus.mooc.MoocDirectoryTest` |
+| Astra B | [中国大学 MOOC](mooc.md) · 近代物理公开课清单 | `plugins/mooc/src`、`plugins/mooc/HANDOFF.md` | mooc · `org.quietcampus.mooc.MoocDirectoryTest` |
 | DPSK C | [雨课堂](yuketang.md) · 日志、开课提示 | `plugins/yuketang/src`、`plugins/yuketang/HANDOFF.md` | yuketang · `org.quietcampus.yuketang.YuketangDirectoryTest` |
 | DPSK D | [QQ 与微信](personal-im.md) · 个人消息接口可行性 | `tools/p0/personal-im/`、`docs/research/personal-im.md` | `PersonalImCheck --synthetic` |
 
@@ -21,8 +21,10 @@
 
 ## 授权与交接
 
+- **SPOC 暂停。** 近代物理只核对 `section=mooc`，不访问 SPOC 页签，不补拉、不以 SPOC 数据替代公开课结果。现有 `CourseDirectoryCheck --authorized-directory-only` 会遍历全部入口，本轮禁止直接运行。A 须先限制入口并用离线替身确认对 `spoc` 的调用为零，或使用 B 的 MOOC 专用 `DirectorySmoke`。保留已有代码、绑定和历史数据，SPOC 不作为本轮交付条件。
+
 - 开发期间可读公开资料。DSH 只读任务所需的筛选材料、公共源码和合成样本，不读取整库、未提交研究、真实浏览器目录、聊天、应用库、密钥、个人笔记或其他会话。工具可使用现有构建缓存。不要把真实信息或私有材料带到模型、第三方代码和报告。B、C 可在隔离空目录对合成页面验证浏览器，禁用真实网络。
-- A 可按原授权在本机只读验证既有钉钉会话。仅在相应工厂交付且审查通过后，A 核对既有近代物理两个入口、大学物理指定班级。每个平台独占一个专用浏览器目录。绑定、清单与日志只在本人授权的加密库保存。本轮不取真实题面，不做任何入课、签到、计次、答题、平台写入或外发。登录失效、需新范围及新权限时停在相应步骤，把最小需求集中交用户。QQ、微信未获真实读取授权。
+- A 可按原授权在本机只读验证既有钉钉会话。仅在相应工厂交付且审查通过后，A 核对近代物理 MOOC 公开课、雨课堂大学物理指定班级。每个平台独占一个专用浏览器目录。绑定、清单与日志只在本人授权的加密库保存。本轮不取真实题面，不做任何入课、签到、计次、答题、平台写入或外发。登录失效、需新范围及新权限时停在相应步骤，把最小需求集中交用户。QQ、微信未获真实读取授权。
 - 各线先引用既有调研与选型证据，研发受阻就转到本线下一项。无例行消息或共享进度文件。B 完成后只向 A 汇报一次。C、D 由用户通知。交接写基线、授权路径、复现命令、结果、失败阶段、未验能力和后续最小动作，按任务编号标 PASS、PARTIAL、BLOCKED。合成、离线浏览器、实站目录、实站清单和重启分别计证。源码阅读不计为程序运行。
 
 ## 时间与验收
@@ -40,5 +42,5 @@
 **A 的集中验收预算约 5–10 分钟。** 已交付线的静态审查和权限核对可提前进行。只有本线报告过期才补测本线。不得因 D 研究受阻推迟钉钉试用。按以下顺序收尾。
 
 1. 在原 HEAD 执行 `& ./tools/Test-DevelopmentLane.ps1 -Lane main -CheckReport -Delivery`，同样核对 mooc 和 yuketang。D 用 `& ./tools/Test-ImResearch.ps1 -CheckReport`，仅读取报告和摘要。另人工检查新增源码、目录范围、插件请求与关闭、敏感数据及实际入口。新报告不接受旧轮次的测试类。
-2. 只对合并后的源码跑一次 `& ./tools/dev.ps1 workspace-smoke -CourseWeb -Offline`。复用这次编译产物做必要的无驱动和手工窗口检查。教学实站先定位失败阶段，双入口串行、两平台可并行。每次重试须已有明确修正，失败不循环刷新。需要本人或额外时间则先交付 A 并注明限制。
+2. 只对合并后的源码跑一次 `& ./tools/dev.ps1 workspace-smoke -CourseWeb -Offline`。复用这次编译产物做必要的无驱动和手工窗口检查。MOOC 公开课与雨课堂可并行核对，先定位失败阶段。每次重试须已有明确修正，失败不循环刷新。需要本人或额外时间则先交付 A 并注明限制。
 3. 分开报告实际收到的消息、清单、日志、空目录证据及失败，汇总每线耗时。只由 A 在各线基线核验后按路径本地提交，不推送。未完成线保留工作树。无关的安装器、归档、全平台重复回归和长时间运行留到交付阶段。
