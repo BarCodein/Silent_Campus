@@ -64,6 +64,10 @@ class DwsEventsTest {
         assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"openConversationId\":\"else\","), DIRECT));
         assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"authenticated\":false,"), GROUP));
         assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"conversation_id\":\"other\","), GROUP));
+        assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"singleChat\":false,"), DIRECT));
+        assertFalse(DwsEvents.matches(FRAME.replace("{", "{\"singleChat\":true,"), GROUP));
+        assertFalse(DwsEvents.matches(FRAME.replace("\"e\"", "\"bad\\u0000id\""), DIRECT));
+        assertFalse(DwsEvents.matches(FRAME.replace("\"m\"", "\"\\uD800\""), GROUP));
         assertFalse(DwsEvents.matches(FRAME.replace("content", "projection_error"), DIRECT));
         assertFalse(DwsEvents.matches(FRAME.replace("message_id", "x"), DIRECT));
         assertFalse(DwsEvents.matches("not json", DIRECT));

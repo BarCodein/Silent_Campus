@@ -4,7 +4,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.quietcampus.domain.SourceKey;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -36,8 +40,18 @@ class DwsEventsLifecycleTest {
         if (!args[0].equals("no-ready")) {
             System.err.println("[event] ready event_key=" + args[2] + " subscribe_id=temporary");
         }
-        System.out.println("{\"conversation_id\":\"" + args[1]
-                + "\",\"sender_open_dingtalk_id\":\"peer\",\"event_id\":\"e\",\"message_id\":\"m\"}");
+        var frame = "{\"conversation_id\":\"" + args[1]
+                + "\",\"sender_open_dingtalk_id\":\"peer\",\"event_id\":\"e\",\"message_id\":\"m\"}";
+        System.out.println(frame);
+        if (args[0].equals("replay")) {
+            for (int i = 0; i < 30; i++) System.out.println(frame);
+            System.out.println(frame.replace("\"e\"", "\"edit\""));
+            System.out.println(frame.replace("\"m\"", "\"M\""));
+        } else if (args[0].equals("overflow")) {
+            System.out.println(frame);
+            for (int i = 0; i < 256; i++) System.out.println(frame.replace("\"e\"", "\"e" + i + "\""));
+            System.out.println(frame);
+        }
         System.out.flush();
         if (args[0].equals("stay")) System.in.read();
     }
@@ -111,6 +125,50 @@ class DwsEventsLifecycleTest {
             assertEquals(A, signals.poll(8, TimeUnit.SECONDS));
             awaitState(events, A, DwsEvents.State.RETRYING);
             assertTrue(control.preview.await(5, TimeUnit.SECONDS));
+        }
+        control.verifyReleased();
+    }
+
+    @Test void exitedConsumerWithAnOpenOutputPipeDoesNotWaitForTheFullLease() throws Exception {
+        var control = new Control();
+        var closePipe = new CountDownLatch(1);
+        var reading = new CountDownLatch(1);
+        // Simulate a handle held open elsewhere even after our direct child has terminated.
+        var child = new Process() {
+            @Override public OutputStream getOutputStream() { return OutputStream.nullOutputStream(); }
+            @Override public InputStream getInputStream() {
+                return new InputStream() {
+                    @Override public int read() throws IOException {
+                        reading.countDown();
+                        try {
+                            closePipe.await();
+                            return -1;
+                        } catch (InterruptedException cancelled) {
+                            throw new IOException();
+                        }
+                    }
+                };
+            }
+            @Override public InputStream getErrorStream() {
+                return new ByteArrayInputStream(("[event] ready event_key=user_im_message_receive_group"
+                        + " subscribe_id=temporary\n").getBytes(StandardCharsets.UTF_8));
+            }
+            @Override public int waitFor() { return 0; }
+            @Override public int exitValue() { return 0; }
+            @Override public void destroy() { fail("Do not kill a shared bus"); }
+        };
+        try (var events = new DwsEvents(Map.of(A, GROUP), binding -> {
+            control.consumer = child;
+            control.active.set(true);
+            return child;
+        }, binding -> new DwsEventLease(binding, control))) {
+            events.start(A, ignored -> fail());
+            try {
+                assertTrue(reading.await(5, TimeUnit.SECONDS));
+                assertTrue(control.preview.await(4, TimeUnit.SECONDS));
+            } finally {
+                closePipe.countDown();
+            }
         }
         control.verifyReleased();
     }
@@ -228,6 +286,48 @@ class DwsEventsLifecycleTest {
             assertEquals(A, signals.poll(12, TimeUnit.SECONDS));
             assertEquals(2, attempts.get());
             assertEquals(DwsEvents.State.LISTENING, events.state(A));
+        }
+    }
+
+    @Test void duplicatesAreScopedToOneListenerAndAReconnectStillDeliversEdits() throws Exception {
+        var signals = new CopyOnWriteArrayList<SourceKey>();
+        var reopened = new CountDownLatch(2);
+        var attempts = new AtomicInteger();
+        var directAttempts = new AtomicInteger();
+        var queueUnavailable = new AtomicBoolean(true);
+        try (var events = new DwsEvents(Map.of(A, GROUP, C, DIRECT), binding -> {
+            var number = (binding.equals(GROUP) ? attempts : directAttempts).incrementAndGet();
+            if (number == 1) return child(binding, "exit");
+            if (number == 2) reopened.countDown();
+            return child(binding, "replay");
+        })) {
+            events.start(A, signals::add);
+            events.start(C, key -> {
+                if (queueUnavailable.getAndSet(false)) throw new IllegalStateException("Synthetic queue failure");
+                signals.add(key);
+            });
+            assertTrue(reopened.await(12, TimeUnit.SECONDS));
+            awaitState(events, A, DwsEvents.State.RETRYING);
+            awaitState(events, C, DwsEvents.State.RETRYING);
+            events.stop(A);
+            events.stop(C);
+            assertEquals(2, attempts.get());
+            assertEquals(2, directAttempts.get());
+            assertEquals(3, signals.stream().filter(A::equals).count());
+            assertEquals(3, signals.stream().filter(C::equals).count());
+            events.start(C, signals::add);
+            awaitState(events, C, DwsEvents.State.RETRYING);
+            assertEquals(6, signals.stream().filter(C::equals).count());
+        }
+    }
+
+    @Test void oldestWakeupCanBeReplayedAfterBoundedInMemoryDeduplication() throws Exception {
+        var signals = new AtomicInteger();
+        try (var events = new DwsEvents(Map.of(A, GROUP), binding -> child(binding, "overflow"))) {
+            events.start(A, source -> signals.incrementAndGet());
+            awaitState(events, A, DwsEvents.State.RETRYING);
+            // 1 initial, 1 immediate duplicate suppressed, 256 distinct edits, 1 evicted replay.
+            assertEquals(258, signals.get());
         }
     }
 }

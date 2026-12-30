@@ -5,6 +5,9 @@ import org.quietcampus.api.InputFailure;
 
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -15,6 +18,7 @@ class DwsEventLeaseTest {
             {"identity":{"corp_id":"org","user_id":"user"},"subscriptions":[]}""";
     private static final String ACTIVE = EMPTY.replace("[]", """
             [{"event_key":"user_im_message_receive_group","subscribe_id":"one","status":"active"}]""");
+    private static final String PREVIEW = "{\"subscribe_id\":\"one\"}";
 
     private static class Client implements DwsEventLease.Control {
         final ArrayDeque<String> replies;
@@ -126,5 +130,153 @@ class DwsEventLeaseTest {
         assertTrue(expired.ready(READY));
         assertTrue(expired.release());
         assertEquals(2, gone.requests.size());
+    }
+
+    @Test void delayedRemovalIsVerifiedWithoutSendingASecondStop() throws Exception {
+        var client = new Client(EMPTY, ACTIVE, PREVIEW, ACTIVE, "ok", ACTIVE, EMPTY);
+        var lease = new DwsEventLease(OWNER, client);
+        assertTrue(lease.ready(READY));
+        assertTrue(lease.release());
+        assertTrue(lease.release());
+        assertEquals(List.of("status", "status", "stop", "status", "stop", "status", "status"),
+                client.requests.stream().map(cmd -> cmd.get(1)).toList());
+        assertEquals(1, client.requests.stream().filter(cmd -> cmd.contains("--yes")).count());
+    }
+
+    @Test void stillActiveAfterBoundedChecksIsNeverReportedClean() throws Exception {
+        var client = new Client(EMPTY, ACTIVE, PREVIEW, ACTIVE, "ok", ACTIVE, ACTIVE, ACTIVE);
+        var lease = new DwsEventLease(OWNER, client);
+        assertTrue(lease.ready(READY));
+        assertFalse(lease.release());
+        assertFalse(lease.release());
+        assertEquals(8, client.requests.size());
+        assertEquals(DwsEventLease.Stage.CONFIRMATION, lease.stage());
+        assertEquals(1, client.requests.stream().filter(cmd -> cmd.contains("--yes")).count());
+    }
+
+    @Test void consumerCanExpireWhilePreviewOrStopIsInFlight() throws Exception {
+        for (String phase : List.of("--dry-run", "--yes")) {
+            var client = new Client(EMPTY, ACTIVE, PREVIEW, ACTIVE, "ok", EMPTY);
+            var lease = new DwsEventLease(OWNER, cmd -> {
+                if (cmd.contains(phase)) {
+                    client.requests.add(cmd);
+                    client.replies.clear();
+                    client.replies.add(EMPTY);
+                    return new DwsHistoryReader.Reply(2, "");
+                }
+                return client.run(cmd);
+            });
+            assertTrue(lease.ready(READY));
+            assertTrue(lease.release());
+            assertEquals("status", client.requests.getLast().get(1));
+            assertEquals(phase.equals("--yes") ? 1 : 0,
+                    client.requests.stream().filter(cmd -> cmd.contains("--yes")).count());
+        }
+    }
+
+    @Test void lostStopReplyAndTransientStatusErrorOnlyRetryTheRead() throws Exception {
+        var stops = new AtomicInteger();
+        var client = new Client(EMPTY, ACTIVE, PREVIEW, ACTIVE, EMPTY);
+        var unavailable = new AtomicInteger();
+        var lease = new DwsEventLease(OWNER, cmd -> {
+            if (cmd.contains("--yes")) {
+                stops.incrementAndGet();
+                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+            }
+            if (stops.get() > 0 && unavailable.getAndIncrement() == 0) {
+                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+            }
+            return client.run(cmd);
+        });
+        assertTrue(lease.ready(READY));
+        assertTrue(lease.release());
+        assertEquals(1, stops.get());
+        assertEquals(2, unavailable.get());
+    }
+
+    @Test void scopeChangeDuringVerificationIsNotRetriedOrTakenAsAbsence() throws Exception {
+        var client = new Client(EMPTY, ACTIVE, PREVIEW, ACTIVE, "ok", ACTIVE, EMPTY.replace("org", "other"), EMPTY);
+        var lease = new DwsEventLease(OWNER, client);
+        assertTrue(lease.ready(READY));
+        assertEquals(InputFailure.Reason.INVALID_DATA, assertThrows(InputFailure.class, lease::release).reason());
+        assertFalse(lease.release());
+        assertEquals(7, client.requests.size());
+    }
+
+    @Test void conflictingReadyDuringPreviewRevokesAuthorityToStop() throws Exception {
+        var current = new AtomicReference<DwsEventLease>();
+        var client = new Client(EMPTY, ACTIVE, PREVIEW, ACTIVE, "ok", EMPTY);
+        var lease = new DwsEventLease(OWNER, cmd -> {
+            if (cmd.contains("--dry-run")) {
+                var accepted = new AtomicBoolean();
+                var competing = Thread.startVirtualThread(() ->
+                        accepted.set(current.get().ready(READY.replace("one", "two"))));
+                assertTrue(competing.join(java.time.Duration.ofSeconds(2)));
+                assertFalse(accepted.get());
+            }
+            return client.run(cmd);
+        });
+        current.set(lease);
+        assertTrue(lease.ready(READY));
+        assertFalse(lease.release());
+        assertEquals(DwsEventLease.Stage.CONTESTED, lease.stage());
+        assertTrue(client.requests.stream().noneMatch(cmd -> cmd.contains("--yes")));
+    }
+
+    @Test void escapedAllOrBlankPreviewDescriptorsAndContradictoryIdentityCannotAuthorizeStop() throws Exception {
+        for (String preview : List.of(
+                "{\"subscribe_id\":\"one\",\"action\":\"stop \\u002d\\u002dall\"}",
+                "{\"subscribe_id\":\"one\",\"identity\":\" \"}",
+                "{\"subscribe_id\":\"one\",\"action\":\"stop\\nother\"}")) {
+            var client = new Client(EMPTY, ACTIVE, preview, ACTIVE, "ok", EMPTY);
+            var lease = new DwsEventLease(OWNER, client);
+            assertTrue(lease.ready(READY));
+            assertFalse(lease.release());
+            assertEquals(DwsEventLease.Stage.PREVIEW, lease.stage());
+            assertTrue(client.requests.stream().noneMatch(cmd -> cmd.contains("--yes")));
+        }
+        for (String field : List.of("\"user_id\":\"other\"", "\"paginationKnown\":false")) {
+            var client = new Client(EMPTY.replace("\"subscriptions\"", field + ",\"subscriptions\""));
+            assertThrows(InputFailure.class, () -> new DwsEventLease(OWNER, client));
+        }
+        for (String field : List.of("\"authenticated\":false", "\"accountUserId\":\"other\"")) {
+            var client = new Client(EMPTY.replace("\"corp_id\"", field + ",\"corp_id\""));
+            assertThrows(InputFailure.class, () -> new DwsEventLease(OWNER, client));
+        }
+        var client = new Client(EMPTY, ACTIVE.replace("\"status\"", "\"user_id\":\"other\",\"status\""),
+                PREVIEW, ACTIVE, "ok", EMPTY);
+        var lease = new DwsEventLease(OWNER, client);
+        assertTrue(lease.ready(READY));
+        assertThrows(InputFailure.class, lease::release);
+        assertTrue(client.requests.stream().noneMatch(cmd -> cmd.contains("stop")));
+    }
+
+    @Test void incompleteOrMalformedPreviewFieldsNeverAuthorizeStop() throws Exception {
+        for (String preview : List.of("{\"subscribe_id\":\"one\",}",
+                "{\"subscribe_id\":\"one\" \"action\":\"sample\"}",
+                "{\"subscribe_id\":\"one\",\"action\":\"\\uD800\"}",
+                "{\"subscribe_id\":\"one\",\"identity\":\"first\",\"identity\":\"second\"}")) {
+            var client = new Client(EMPTY, ACTIVE, preview, ACTIVE, "ok", EMPTY);
+            var lease = new DwsEventLease(OWNER, client);
+            assertTrue(lease.ready(READY));
+            assertFalse(lease.release());
+            assertEquals(DwsEventLease.Stage.PREVIEW, lease.stage());
+            assertTrue(client.requests.stream().noneMatch(cmd -> cmd.contains("--yes")));
+        }
+    }
+
+    @Test void anUnfamiliarStateNeverPermitsStopAndCannotProveRemoval() throws Exception {
+        String changing = ACTIVE.replace("active", "in transition");
+        var earlier = new Client(EMPTY, changing);
+        var unknown = new DwsEventLease(OWNER, earlier);
+        assertTrue(unknown.ready(READY));
+        assertThrows(InputFailure.class, unknown::release);
+        assertTrue(earlier.requests.stream().noneMatch(cmd -> cmd.contains("stop")));
+        var later = new Client(EMPTY, ACTIVE, PREVIEW, ACTIVE, "ok", changing, EMPTY);
+        var stopped = new DwsEventLease(OWNER, later);
+        assertTrue(stopped.ready(READY));
+        assertTrue(stopped.release());
+        assertEquals(7, later.requests.size());
+        assertEquals(1, later.requests.stream().filter(cmd -> cmd.contains("--yes")).count());
     }
 }

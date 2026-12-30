@@ -33,9 +33,12 @@ public record DwsBinding(String organizationId, String userId, Kind kind,
     }
 
     /** Local equality guard, not proof of identity. The fields cannot contain the NUL separator. */
-    String tag() {
+    String tag(boolean exactConversation) {
         try {
-            var value = String.join("\0", "dws-history-v1", organizationId, userId, kind.name(), targetId, conversationId);
+            // Keep regular dt2 cursors stable. A one-off conversation poll must never inherit
+            // a page token from a peer-ID query, even when they currently resolve to the same chat.
+            var namespace = exactConversation ? "dws-conversation-v1" : "dws-history-v1";
+            var value = String.join("\0", namespace, organizationId, userId, kind.name(), targetId, conversationId);
             var bytes = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(bytes);
         } catch (NoSuchAlgorithmException unavailable) {

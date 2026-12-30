@@ -178,4 +178,17 @@ class DingTalkInputTest {
         }, NOW);
         assertThrows(InterruptedException.class, () -> plugin.pull(A, START));
     }
+
+    @Test
+    void wrappedLiveReaderCannotStageOversizedPagesEvenWithDuplicateMessages() {
+        var row = message("one", NOW.minusSeconds(1), "duplicate");
+        var calls = new AtomicInteger();
+        var reader = (HistoryReader) query -> new Batch(A, java.util.Collections.nCopies(51, row),
+                Coverage.COMPLETE, Optional.empty());
+        var live = new DingTalkInput(reader, Set.of(A), Clock.fixed(NOW, ZoneOffset.UTC),
+                CampusPlugin.Origin.LIVE, NOW.minusSeconds(60), (key, revision, data) -> calls.incrementAndGet());
+        assertEquals(InputFailure.Reason.INVALID_DATA, assertThrows(InputFailure.class,
+                () -> live.pull(A, START)).reason());
+        assertEquals(0, calls.get());
+    }
 }

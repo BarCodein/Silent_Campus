@@ -35,7 +35,7 @@ public final class DwsHistoryReader implements HistoryReader {
     }
 
     public DwsHistoryReader(Path executable, Map<SourceKey, DwsBinding> bindings) {
-        this(executable, bindings, 50);
+        this(executable, bindings, DingTalkInput.MAX_LIVE_PAGE);
     }
 
     public DwsHistoryReader(Path executable, Map<SourceKey, DwsBinding> bindings, int pageSize) {
@@ -43,7 +43,7 @@ public final class DwsHistoryReader implements HistoryReader {
     }
 
     DwsHistoryReader(Map<SourceKey, DwsBinding> bindings, Runner runner) {
-        this(bindings, runner, 50);
+        this(bindings, runner, DingTalkInput.MAX_LIVE_PAGE);
     }
 
     private DwsHistoryReader(Map<SourceKey, DwsBinding> bindings, Runner runner, int pageSize) {
@@ -52,7 +52,9 @@ public final class DwsHistoryReader implements HistoryReader {
 
     private DwsHistoryReader(Map<SourceKey, DwsBinding> bindings, Runner runner, int pageSize, boolean exactConversation) {
         this.exactConversation = exactConversation;
-        if (pageSize < 1 || pageSize > 50) throw new IllegalArgumentException("Invalid page size");
+        if (pageSize < 1 || pageSize > DingTalkInput.MAX_LIVE_PAGE) {
+            throw new IllegalArgumentException("Invalid page size");
+        }
         this.pageSize = pageSize;
         this.bindings = Map.copyOf(bindings);
         this.runner = Objects.requireNonNull(runner);
@@ -65,7 +67,7 @@ public final class DwsHistoryReader implements HistoryReader {
 
     @Override
     public Optional<String> bindingTag(SourceKey source) throws InputFailure {
-        return Optional.of(resolve(source).tag());
+        return Optional.of(resolve(source).tag(exactConversation));
     }
 
     private DwsBinding resolve(SourceKey source) throws InputFailure {

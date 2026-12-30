@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -142,23 +143,37 @@ public final class DwsEvents implements AutoCloseable {
         }
     }
 
+    private record SignalKey(String event, String message) {
+        @Override public String toString() { return "SignalKey[redacted]"; }
+    }
+
     static boolean matches(String line, DwsBinding binding) {
+        return signalKey(line, binding) != null;
+    }
+
+    private static boolean validIdentifier(String id) {
+        return !id.isBlank() && id.chars().noneMatch(Character::isISOControl)
+                && StandardCharsets.UTF_8.newEncoder().canEncode(id);
+    }
+
+    private static SignalKey signalKey(String line, DwsBinding binding) {
         try {
             var fields = DwsHistoryDecoder.parse(line);
             DwsHistoryDecoder.checkErrors(fields, 0);
             DwsHistoryDecoder.checkScope(fields, binding);
             if (fields.containsKey("projection_error") || !binding.conversationId().equals(fields.get("conversation_id"))
-                    || !(fields.get("message_id") instanceof String id) || id.isBlank()
-                    || !(fields.get("event_id") instanceof String event) || event.isBlank()) return false;
+                    || !(fields.get("message_id") instanceof String id) || !validIdentifier(id)
+                    || !(fields.get("event_id") instanceof String event) || !validIdentifier(event)) return null;
             if (fields.containsKey("event_corp_id") && !binding.organizationId().equals(fields.get("event_corp_id"))
                     || fields.containsKey("event_user_id") && !binding.userId().equals(fields.get("event_user_id"))
                     || fields.containsKey("event_key") && !arguments(binding).get(2).equals(fields.get("event_key"))) {
-                return false;
+                return null;
             }
-            return binding.kind() == DwsBinding.Kind.GROUP
-                    || binding.targetId().equals(fields.get("sender_open_dingtalk_id"));
+            if (binding.kind() == DwsBinding.Kind.DIRECT
+                    && !binding.targetId().equals(fields.get("sender_open_dingtalk_id"))) return null;
+            return new SignalKey(event, id);
         } catch (JsonException | InputFailure | RuntimeException malformed) {
-            return false;
+            return null;
         }
     }
 
@@ -166,6 +181,7 @@ public final class DwsEvents implements AutoCloseable {
         private final SourceKey source;
         private final DwsBinding binding;
         private final Runnable signal;
+        private final LinkedHashSet<SignalKey> recent = new LinkedHashSet<>();
         private final Thread worker = Thread.ofVirtual().name("dws-event-watch").unstarted(this::run);
         private volatile State state = State.CONNECTING;
         private volatile Thread frames;
@@ -234,6 +250,7 @@ public final class DwsEvents implements AutoCloseable {
             private final Process process;
             private final DwsEventLease lease;
             private final CountDownLatch readiness = new CountDownLatch(1);
+            private final CountDownLatch ended = new CountDownLatch(1);
             private volatile boolean ready;
             private volatile boolean accepting = true;
 
@@ -247,8 +264,12 @@ public final class DwsEvents implements AutoCloseable {
                 frames = Thread.ofVirtual().name("dws-event-frames").start(() -> read(false));
                 try {
                     if (!stopped && readiness.await(20, TimeUnit.SECONDS) && ready) {
-                        // A broken stdout pipe ends this attempt even if the child is still alive.
-                        frames.join(Duration.ofSeconds(150));
+                        // Either side can go first. An inherited pipe might stay open after
+                        // our consumer exits. Give already-buffered complete frames time to drain.
+                        process.onExit().thenRun(ended::countDown);
+                        if (ended.await(150, TimeUnit.SECONDS) && !process.isAlive()) {
+                            frames.join(Duration.ofSeconds(1));
+                        }
                     }
                 } finally {
                     synchronized (Listener.this) {
@@ -278,10 +299,13 @@ public final class DwsEvents implements AutoCloseable {
                 if (lease != null) {
                     try {
                         if (!readiness.await(8, TimeUnit.SECONDS) || !ready || !lease.release()) {
-                            System.err.println("Temporary subscription cleanup not confirmed");
+                            System.err.println("Temporary subscription cleanup not confirmed stage=" + lease.stage());
                         }
-                    } catch (InputFailure | RuntimeException unavailable) {
-                        System.err.println("Temporary subscription cleanup unavailable");
+                    } catch (InputFailure failure) {
+                        System.err.println("Temporary subscription cleanup unavailable stage=" + lease.stage()
+                                + " reason=" + failure.reason());
+                    } catch (RuntimeException unavailable) {
+                        System.err.println("Temporary subscription cleanup unavailable stage=" + lease.stage());
                     }
                 }
                 // No global stop, no forced termination of a shared bus or unproven subscription.
@@ -309,6 +333,7 @@ public final class DwsEvents implements AutoCloseable {
                     Thread.currentThread().interrupt();
                 } finally {
                     if (status) readiness.countDown();
+                    else ended.countDown();
                 }
             }
 
@@ -323,13 +348,35 @@ public final class DwsEvents implements AutoCloseable {
                                 if (accepting && !stopped) state = State.LISTENING;
                             }
                             readiness.countDown();
+                        } else if (lease != null && lease.stage() == DwsEventLease.Stage.CONTESTED) {
+                            accepting = false;
+                            ended.countDown();
                         }
-                    } else if (accepting && !stopped && matches(line, binding)
-                            && readiness.await(20, TimeUnit.SECONDS) && ready && accepting && !stopped) {
-                        signal.run();
+                    } else if (accepting && !stopped) {
+                        var key = signalKey(line, binding);
+                        if (key != null && readiness.await(20, TimeUnit.SECONDS) && ready) dispatch(key);
                     }
                 } catch (java.nio.charset.CharacterCodingException invalid) {
                     // Reject the whole frame. Partial decoding could change the target.
+                }
+            }
+
+            private void dispatch(SignalKey key) {
+                // Keep only short, fully validated keys across reconnects of this listener.
+                // Another event for the same message may describe an edit and must wake history.
+                boolean remember = key.event().length() + key.message().length() <= 1024;
+                synchronized (Listener.this) {
+                    if (!accepting || stopped || remember && !recent.add(key)) return;
+                    if (recent.size() > 256) recent.removeFirst();
+                }
+                try {
+                    signal.run();
+                } catch (RuntimeException failure) {
+                    // The host failed to enqueue the read. Do not suppress a future replay.
+                    synchronized (Listener.this) {
+                        recent.remove(key);
+                    }
+                    throw failure;
                 }
             }
         }

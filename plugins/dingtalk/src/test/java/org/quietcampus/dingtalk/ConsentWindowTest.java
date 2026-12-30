@@ -60,4 +60,51 @@ class ConsentWindowTest {
         assertThrows(InputFailure.class, () -> plugin(now, now.plusSeconds(1), false).pull(source, Optional.empty()));
         assertTrue(reads.isEmpty());
     }
+
+    @Test void partialEnrollmentSecondNeedsAFullAuthorizedSecondBeforeReading() throws Exception {
+        var boundary = Instant.parse("2026-09-11T10:15:13Z");
+        var failure = assertThrows(InputFailure.class, () -> plugin(boundary.plusMillis(999), now, false)
+                .pull(source, Optional.empty()));
+        assertEquals(InputFailure.Reason.UNAVAILABLE, failure.reason());
+        assertTrue(reads.isEmpty());
+        plugin(boundary.plusSeconds(1), now, false).pull(source, Optional.empty());
+        assertEquals(boundary, reads.getFirst().fromInclusive());
+        assertEquals(boundary.plusSeconds(1), reads.getFirst().untilExclusive());
+    }
+
+    @Test void deliveryAtFrozenEndBelongsToNextScanEvenAfterInterruptionOnPageTwo() throws Exception {
+        var boundary = Instant.parse("2026-09-11T10:15:12Z");
+        var since = boundary.minusSeconds(60);
+        var late = new HistoryReader.Message(source, "late", boundary, Optional.empty(),
+                HistoryReader.Type.TEXT, "late arrival");
+        var reader = (HistoryReader) q -> {
+            reads.add(q);
+            return switch (reads.size()) {
+                case 1 -> new HistoryReader.Batch(source, List.of(), HistoryReader.Coverage.MORE, Optional.of("two"));
+                case 2 -> throw new InterruptedException();
+                case 4 -> new HistoryReader.Batch(source, List.of(), HistoryReader.Coverage.COMPLETE, Optional.empty());
+                default -> new HistoryReader.Batch(source, List.of(late), HistoryReader.Coverage.COMPLETE, Optional.empty());
+            };
+        };
+        var initial = new DingTalkInput(reader, Set.of(source), Clock.fixed(now, ZoneOffset.UTC),
+                CampusPlugin.Origin.DEMO, since).pull(source, Optional.empty());
+        assertTrue(initial.hasMore());
+        assertEquals(1, reads.size());
+        var resumed = new DingTalkInput(reader, Set.of(source), Clock.fixed(now.plusSeconds(10), ZoneOffset.UTC),
+                CampusPlugin.Origin.DEMO, since);
+        assertThrows(InterruptedException.class, () -> resumed.pull(source, initial.nextCursor()));
+        assertEquals(InputFailure.Reason.INVALID_DATA, assertThrows(InputFailure.class,
+                () -> resumed.pull(source, initial.nextCursor())).reason());
+        var done = resumed.pull(source, initial.nextCursor());
+        assertFalse(done.hasMore());
+        for (var query : reads.subList(1, 4)) {
+            assertEquals(boundary, query.untilExclusive());
+            assertEquals(Optional.of("two"), query.pageToken());
+        }
+        var next = resumed.pull(source, done.nextCursor());
+        assertEquals(1, next.items().size());
+        assertEquals("late", next.items().getFirst().key().localId());
+        assertEquals(Optional.empty(), reads.getLast().pageToken());
+        assertEquals(boundary.plusSeconds(10), reads.getLast().untilExclusive());
+    }
 }

@@ -31,6 +31,8 @@ public final class DingTalkInput implements PullInput {
     }
 
     public static final String ID = "dingtalk";
+    static final int MAX_LIVE_PAGE = 50;
+    static final String CARD_TITLE = "钉钉互动卡片";
     private final HistoryReader reader;
     private final Set<SourceKey> allowed;
     private final Clock clock;
@@ -77,8 +79,8 @@ public final class DingTalkInput implements PullInput {
     public Page pull(SourceKey source, Optional<String> cursor) throws InputFailure, InterruptedException {
         if (!allowed.contains(source)) throw invalid();
         if (Thread.interrupted()) throw new InterruptedException();
-        long now = clock.millis();
-        if (consentStart != null) now = clock.instant().truncatedTo(ChronoUnit.SECONDS).toEpochMilli();
+        var at = clock.instant();
+        long now = (consentStart == null ? at : at.truncatedTo(ChronoUnit.SECONDS)).toEpochMilli();
         var window = HistoryWindow.resume(source, reader.bindingTag(source), cursor, now);
         if (consentStart != null) {
             long start = consentStart.truncatedTo(ChronoUnit.SECONDS).toEpochMilli();
@@ -95,7 +97,8 @@ public final class DingTalkInput implements PullInput {
         var query = window.query(source);
         var batch = reader.read(query);
         if (Thread.interrupted()) throw new InterruptedException();
-        if (batch == null || !source.equals(batch.source())) throw invalid();
+        if (batch == null || !source.equals(batch.source())
+                || origin == Origin.LIVE && batch.messages().size() > MAX_LIVE_PAGE) throw invalid();
         var next = window.advance(batch);
         if (next.cursor().length() > 16384) throw invalid();
         record Revision(ItemKey key, long number) {}
@@ -141,7 +144,7 @@ public final class DingTalkInput implements PullInput {
             case TEXT -> "钉钉消息";
             case IMAGE -> "钉钉图片";
             case FILE -> "钉钉文件";
-            case INTERACTIVE_CARD -> "钉钉互动卡片";
+            case INTERACTIVE_CARD -> CARD_TITLE;
             case UNKNOWN -> "其他钉钉消息";
         };
         // Neither a check-in link nor another user's attendance record proves a personal task.

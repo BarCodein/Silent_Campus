@@ -8,7 +8,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -86,6 +89,31 @@ class DwsProcessTest {
         var failure = assertThrows(InputFailure.class,
                 () -> DwsProcess.capture(child("bad-encoding"), LIMIT, 100));
         assertEquals(InputFailure.Reason.INVALID_DATA, failure.reason());
+        assertReaped();
+    }
+
+    @Test
+    void unusableStopOutputRequiresAnIndependentStatusCheckAndNoResend() throws Exception {
+        var owner = new DwsBinding("org", "user", DwsBinding.Kind.GROUP, "scope", "scope");
+        var empty = "{\"identity\":{\"corp_id\":\"org\",\"user_id\":\"user\"},\"subscriptions\":[]}";
+        var active = empty.replace("[]",
+                "[{\"event_key\":\"user_im_message_receive_group\",\"subscribe_id\":\"one\"}]");
+        var states = new ArrayDeque<>(List.of(empty, active, active, empty));
+        var stops = new AtomicInteger();
+        var malformed = child("bad-encoding");
+        var lease = new DwsEventLease(owner, command -> {
+            if ("status".equals(command.get(1))) return new DwsHistoryReader.Reply(0, states.remove());
+            if (command.contains("--dry-run")) return new DwsHistoryReader.Reply(0, "{\"subscribe_id\":\"one\"}");
+            assertEquals(List.of("event", "stop", "one"), command.subList(0, 3));
+            assertTrue(command.contains("--yes"));
+            stops.incrementAndGet();
+            return DwsProcess.capture(malformed, LIMIT, 100);
+        });
+        assertTrue(lease.ready("[event] ready event_key=user_im_message_receive_group subscribe_id=one"));
+        assertTrue(lease.release());
+        assertTrue(lease.release());
+        assertEquals(1, stops.get());
+        assertTrue(states.isEmpty());
         assertReaped();
     }
 

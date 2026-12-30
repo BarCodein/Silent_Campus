@@ -87,6 +87,24 @@ class DwsHistoryReaderTest {
     }
 
     @Test
+    void manualConversationPollCannotInheritAPeerTokenOrRequestALargerPage() throws Exception {
+        var direct = new DwsBinding("org", "sample-user", DwsBinding.Kind.DIRECT, "peer", "cid-demo");
+        var path = Path.of("missing", "dws.exe").toAbsolutePath();
+        var manual = DwsHistoryReader.oneDirectByConversation(path, SOURCE, direct);
+        var normal = new DwsHistoryReader(path, Map.of(SOURCE, direct), 1);
+        var window = HistoryWindow.resume(SOURCE, normal.bindingTag(SOURCE), Optional.empty(), NOW.toEpochMilli());
+        var more = window.advance(new Batch(SOURCE, List.of(), Coverage.MORE, Optional.of("peer-next")));
+        assertThrows(InputFailure.class, () -> HistoryWindow.resume(SOURCE, manual.bindingTag(SOURCE),
+                Optional.of(more.cursor()), NOW.toEpochMilli()));
+        assertThrows(InputFailure.class, () -> new DwsHistoryCommand(direct, query(), 2, true));
+        var args = new DwsHistoryCommand(direct, query(), 1, true).arguments();
+        assertEquals("1", args.get(args.indexOf("--limit") + 1));
+        assertEquals("cid-demo", args.get(args.indexOf("--open-conversation-id") + 1));
+        assertFalse(args.contains("--open-dingtalk-id"));
+        assertFalse(args.contains("--group"));
+    }
+
+    @Test
     void productionExecutableCannotAccidentallyRunThroughTheDemoCatalog() {
         var real = new DwsHistoryReader(Path.of("missing", "dws.exe").toAbsolutePath(), Map.of(SOURCE, GROUP));
         assertTrue(real.requiresLiveAccount());

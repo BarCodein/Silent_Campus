@@ -13,6 +13,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,7 +51,7 @@ final class DwsHistoryDecoder {
 
     static Batch decode(DwsHistoryReader.Reply reply, DwsBinding binding, SourceKey source)
             throws InputFailure {
-        return decode(reply, binding, source, null, 50);
+        return decode(reply, binding, source, null, DingTalkInput.MAX_LIVE_PAGE);
     }
 
     /** Only called after the fixed-scope command and both profile checks succeed. */
@@ -96,7 +97,10 @@ final class DwsHistoryDecoder {
             if (complete == hasMore) throw invalid();
             Optional<String> token = optionalText(page, "nextPageToken").filter(s -> !s.isEmpty());
             if (hasMore != token.isPresent()) throw invalid();
-            if (token.isPresent()) HistoryWindow.validateToken(token.get());
+            if (token.isPresent()) {
+                HistoryWindow.validateToken(token.get());
+                if (verified != null && token.equals(verified.pageToken())) throw invalid();
+            }
             if (!(page.get("messages") instanceof List<?> rows) || rows.size() > limit) throw invalid();
             if ((verified != null || page.containsKey("count")) && (!(page.get("count") instanceof BigDecimal n)
                     || n.intValueExact() != rows.size())) throw invalid();
@@ -104,6 +108,7 @@ final class DwsHistoryDecoder {
                     || binding.conversationId().equals(root.get("conversationId"));
             if (rows.isEmpty() && !scoped && verified == null) throw invalid();
             var messages = new ArrayList<Message>(rows.size());
+            var creationTimes = new HashMap<String, Instant>();
             for (Object row : rows) {
                 var message = object(row);
                 checkErrors(message, 0);
@@ -113,6 +118,10 @@ final class DwsHistoryDecoder {
                 String id = requiredText(message, "messageId");
                 if (id.chars().anyMatch(Character::isISOControl)) throw invalid();
                 Instant created = timestamp(message.get("createTime"));
+                // A changed createTime is not an edit signal. Dynamic cards must retain their
+                // original send time across snapshots within the same verified response.
+                var previous = creationTimes.putIfAbsent(id, created);
+                if (previous != null && !previous.equals(created)) throw invalid();
                 if (verified != null && (created.isBefore(verified.fromInclusive())
                         || !created.isBefore(verified.untilExclusive()))) throw invalid();
                 Optional<Instant> updated = message.get("updateTime") == null
@@ -125,6 +134,7 @@ final class DwsHistoryDecoder {
                     case "interactiveCard" -> Type.INTERACTIVE_CARD;
                     default -> Type.UNKNOWN;
                 };
+                checkResourceFailures(message.get("resourceRefs"));
                 var body = optionalText(message, "text");
                 if (body.isEmpty() && type != Type.IMAGE && type != Type.FILE) throw invalid();
                 if (type == Type.TEXT && body.orElseThrow().isBlank()) throw invalid();
@@ -137,28 +147,49 @@ final class DwsHistoryDecoder {
         }
     }
 
+    // References are not content and never cause a download. Honor explicit failure signals
+    // when supplied without assuming a layout for file names, IDs or attachment URLs.
+    private static void checkResourceFailures(Object references) throws InputFailure {
+        if (references == null) return;
+        var rows = references instanceof List<?> list ? list : List.of(references);
+        for (var row : rows) {
+            if (!(row instanceof Map<?, ?> fields)) continue;
+            // Only the response can report a login failure. Attachment metadata has no authority.
+            if (fields.get("error") != null) throw invalid();
+            checkCompleteness(fields);
+        }
+    }
+
     // Jsoner materializes a Map and silently replaces duplicate keys. In a JSON document every
     // member contributes exactly one unquoted colon. Count before parsing and compare with the
     // materialized tree, including nested objects and equivalent escaped spellings of a key.
+    // Jsoner also accepts misplaced commas, which cannot authorize a scoped stop.
     private static int fieldCount(String json) throws InputFailure {
         int depth = 0;
         int fields = 0;
         boolean quoted = false;
+        char last = 0;
         for (int i = 0; i < json.length(); i++) {
             char c = json.charAt(i);
             if (quoted) {
                 if (c < 0x20) throw invalid();
                 if (c == '\\') i++;
                 else if (c == '"') quoted = false;
-            } else if (c == '"') {
-                quoted = true;
-            } else if (c == '{' || c == '[') {
-                if (++depth > 64) throw invalid();
+                continue;
+            }
+            if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
+            if (c == '"' || c == '{' || c == '[') {
+                if (last != 0 && last != '{' && last != '[' && last != ',' && last != ':') throw invalid();
+                if (c == '"') quoted = true;
+                else if (++depth > 64) throw invalid();
             } else if (c == '}' || c == ']') {
-                if (--depth < 0) throw invalid();
+                if (--depth < 0 || last == ',') throw invalid();
             } else if (c == ':') {
                 fields++;
+            } else if (c == ',' && (last == ',' || last == '[' || last == '{' || last == ':')) {
+                throw invalid();
             }
+            last = c;
         }
         if (quoted || depth != 0) throw invalid();
         return fields;
@@ -195,6 +226,10 @@ final class DwsHistoryDecoder {
                     || "local_state_unreadable".equals(code)) throw unavailable();
             throw invalid();
         }
+        checkCompleteness(value);
+    }
+
+    private static void checkCompleteness(Map<?, ?> value) throws InputFailure {
         for (String field : List.of("truncated", "partial", "decryptionFailed", "decryptFailed")) {
             if (value.containsKey(field) && flag(value, field)) throw invalid();
         }
@@ -215,15 +250,20 @@ final class DwsHistoryDecoder {
     }
 
     static void checkAccount(Map<?, ?> value, String organization, String user) throws InputFailure {
+        checkAccountFields(value, organization, user);
+        if (value.containsKey("identity")) {
+            var identity = object(value.get("identity"));
+            checkErrors(identity, 0);
+            checkAccountFields(identity, organization, user);
+            requireMatch(identity, "user_id", user);
+        }
+    }
+
+    private static void checkAccountFields(Map<?, ?> value, String organization, String user) throws InputFailure {
         requireMatch(value, "corpId", organization);
         requireMatch(value, "corp_id", organization);
         requireMatch(value, "accountUserId", user);
         requireMatch(value, "account_user_id", user);
-        if (value.containsKey("identity")) {
-            var identity = object(value.get("identity"));
-            requireMatch(identity, "corp_id", organization);
-            requireMatch(identity, "user_id", user);
-        }
     }
 
     private static void requireMatch(Map<?, ?> value, String field, String expected) throws InputFailure {
@@ -235,6 +275,9 @@ final class DwsHistoryDecoder {
         requireMatch(value, "conversationId", binding.conversationId());
         requireMatch(value, "openConversationId", binding.conversationId());
         requireMatch(value, "conversation_id", binding.conversationId());
+        if (value.containsKey("singleChat") && flag(value, "singleChat") != (binding.kind() == DwsBinding.Kind.DIRECT)) {
+            throw invalid();
+        }
     }
 
     private static Map<?, ?> object(Object value) throws InputFailure {

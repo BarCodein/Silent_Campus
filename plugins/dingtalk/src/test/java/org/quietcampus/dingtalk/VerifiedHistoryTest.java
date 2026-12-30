@@ -94,6 +94,36 @@ class VerifiedHistoryTest {
                 "\"updateTime\":\"2026-11-14T23:59:59Z\",\"messageId\"")));
     }
 
+    @Test void oneRowLimitIsCheckedBeforeCollapsingDuplicatesAndNeverImpliesCompletion() throws Exception {
+        var more = page().replace("\"complete\":true,\"hasMore\":false",
+                "\"complete\":false,\"hasMore\":true,\"nextPageToken\":\"continue\"");
+        var result = decode(more);
+        assertEquals(HistoryReader.Coverage.MORE, result.coverage());
+        assertEquals(Optional.of("continue"), result.nextToken());
+        var message = more.substring(more.indexOf("[{") + 1, more.indexOf("}]") + 1);
+        var duplicate = more.replace(message, message + "," + message).replace("\"count\":1", "\"count\":2");
+        assertThrows(InputFailure.class, () -> decode(duplicate));
+        var second = new HistoryReader.Query(source, query.fromInclusive(), query.untilExclusive(), result.nextToken());
+        assertThrows(InputFailure.class, () -> DwsHistoryDecoder.decodeVerified(
+                new DwsHistoryReader.Reply(0, more), group, second, 1));
+    }
+
+    @Test void explicitConversationTypeOrNestedIdentityContradictionRejectsTheWholePage() throws Exception {
+        var direct = new DwsBinding("org", "user", DwsBinding.Kind.DIRECT, "peer", "cid");
+        for (String field : List.of("\"messages\"", "\"messageId\"", "\"order\"")) {
+            var single = page().replace(field, "\"singleChat\":true," + field);
+            var multiple = page().replace(field, "\"singleChat\":false," + field);
+            assertEquals(1, decode(multiple).messages().size());
+            assertEquals(1, DwsHistoryDecoder.decodeVerified(
+                    new DwsHistoryReader.Reply(0, single), direct, query, 1).messages().size());
+            assertThrows(InputFailure.class, () -> decode(single));
+            assertThrows(InputFailure.class, () -> DwsHistoryDecoder.decodeVerified(
+                    new DwsHistoryReader.Reply(0, multiple), direct, query, 1));
+        }
+        assertThrows(InputFailure.class, () -> decode(page().replace("\"count\"",
+                "\"identity\":{\"corp_id\":\"org\",\"user_id\":\"user\",\"accountUserId\":\"other\"},\"count\"")));
+    }
+
     @Test
     void emptyRequiresBoundProfileAndWindowAndDeclaredCoverage() throws Exception {
         String empty = page().split("\"messages\"")[0].replace("\"count\":1", "\"count\":0") + "\"messages\":[]}";
