@@ -42,6 +42,9 @@ function Test-CoursePath([string]$Name) {
         }
         return $package -ceq $Matches[3] -and $Matches[4] -notmatch '(?:^P0|P0Probe|DevelopmentReview|DevelopmentKey)'
     }
+    if ($Name -cmatch '^app/src/(?:main|test)/java/org/quietcampus/app/extensions/([A-Za-z][A-Za-z0-9_]*)\.java$') {
+        return $Matches[1] -notmatch '(?:^P0|P0Probe|DevelopmentReview|DevelopmentKey)'
+    }
     return $Name -cin @(
         'pom.xml','mvnw','mvnw.cmd','.mvn/wrapper/maven-wrapper.properties',
         'tools/dev.ps1','tools/Measure-Java.ps1','docs/delivery/windows.md','docs/delivery/source.md',

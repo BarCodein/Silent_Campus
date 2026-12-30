@@ -26,13 +26,11 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.Screen;
-import javafx.stage.Window;
 import javafx.util.Duration;
 import org.quietcampus.domain.ItemKey;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
 
-import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -44,7 +42,6 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Predicate;
 
 import static org.quietcampus.desktop.Controls.*;
@@ -134,14 +131,14 @@ final class WorkspaceView {
 
     WorkspaceView(Clock clock, Set<WorkspaceCommand.Kind> available, Consumer<WorkspaceCommand> submit,
                   BiConsumer<SourceKey, Boolean> pause, Runnable exit, boolean manual, InboxActions.Access access,
-                  WorkspaceEditors.Runner runner, WorkspaceBackup.Operations backup, Function<Window, Path> chooser) {
+                  WorkspaceEditors.Runner runner, WorkspaceServices services) {
         this.clock = clock;
         this.available = available;
         this.submit = submit;
         this.pause = pause;
         now = ZonedDateTime.now(clock);
         tools = new WorkspaceTools(available, submit, busy, () -> navigate(Page.PREFERENCES),
-                backup == null ? null : new WorkspaceBackup(backup, chooser, busy, this::message));
+                services, clock, this::message);
         var bounds = Screen.getPrimary().getVisualBounds();
         scene = new Scene(root, Math.min(1120, bounds.getWidth() * .91), Math.min(760, bounds.getHeight() * .89));
         scene.getStylesheets().add(getClass().getResource("inbox.css").toExternalForm());

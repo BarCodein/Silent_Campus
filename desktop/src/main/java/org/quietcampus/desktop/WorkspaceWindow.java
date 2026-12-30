@@ -35,6 +35,11 @@ public final class WorkspaceWindow {
 
     static Handle open(WorkspaceSnapshot initial, Clock clock, WorkspaceHost host, WorkspaceTray tray,
                        Function<Window, Path> chooser) {
+        return open(initial, clock, host, tray, chooser, ExtensionPanel::chooseJar);
+    }
+
+    static Handle open(WorkspaceSnapshot initial, Clock clock, WorkspaceHost host, WorkspaceTray tray,
+                       Function<Window, Path> chooser, Function<Window, Path> jarChooser) {
         var handle = new Handle(Objects.requireNonNull(host));
         Objects.requireNonNull(initial);
         Objects.requireNonNull(clock);
@@ -42,11 +47,12 @@ public final class WorkspaceWindow {
             try {
                 var capabilities = Set.copyOf(host.capabilities());
                 boolean manual = host.supportsManualTasks();
-                boolean health = host.supportsWorkspaceHealth();
+                var services = new WorkspaceServices(host.supportsWorkspaceHealth() ? handle.backup() : null, chooser,
+                        host.extensions(), jarChooser, host.supportsRulePreview() ? host::previewRules : null, handle::query);
                 var inbox = new InboxActions.Access(host.supportsInboxActions(), host.supportsFollowUp(),
                         host.supportsFollowUpEditing());
                 var agenda = prepare(initial);
-                startFx(() -> handle.start(initial, agenda, clock, capabilities, manual, inbox, tray, health, chooser));
+                startFx(() -> handle.start(initial, agenda, clock, capabilities, manual, inbox, tray, services));
                 // 发布与提醒在同一队列按调用顺序交给 JavaFX，包括 open 返回后立即收到的消息。
                 handle.ready.join();
             } catch (RuntimeException | LinkageError failure) {
@@ -112,13 +118,12 @@ public final class WorkspaceWindow {
         }
 
         private void start(WorkspaceSnapshot data, Agenda agenda, Clock clock, Set<WorkspaceCommand.Kind> capabilities,
-                           boolean manual, InboxActions.Access inbox, WorkspaceTray tray, boolean health,
-                           Function<Window, Path> chooser) {
+                           boolean manual, InboxActions.Access inbox, WorkspaceTray tray, WorkspaceServices services) {
             try {
                 this.tray = tray;
                 window = new Stage();
                 view = new WorkspaceView(clock, capabilities, this::submit, this::pause, this::close, manual, inbox,
-                        (operation, receipt) -> run(() -> operation.apply(host), receipt), health ? backup() : null, chooser);
+                        (operation, receipt) -> run(() -> operation.apply(host), receipt), services);
                 notices = new UrgentNotices(clock, capabilities.contains(WorkspaceCommand.Kind.REMINDER),
                         this::submit, task -> {
                             restore();
@@ -293,7 +298,7 @@ public final class WorkspaceWindow {
                 try {
                     operation.get().whenComplete((value, error) ->
                             onFx(() -> finish(ok -> receipt.accept(ok ? value : null), error == null)));
-                } catch (RuntimeException failure) {
+                } catch (RuntimeException | LinkageError failure) {
                     onFx(() -> finish(ok -> receipt.accept(null), false));
                 }
             });

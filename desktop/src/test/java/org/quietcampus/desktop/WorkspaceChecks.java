@@ -78,6 +78,10 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     private final LinkedBlockingQueue<FollowRequest> follows = new LinkedBlockingQueue<>();
     private boolean inboxActions;
     private boolean health;
+    private SyntheticExtension extension;
+    private boolean preview;
+    private final LinkedBlockingQueue<Draft> drafts = new LinkedBlockingQueue<>();
+    private record Draft(WorkspaceSettings settings, CompletableFuture<RulePreview> result) {}
     private Path choice;
     private int choices;
     private final LinkedBlockingQueue<CompletableFuture<WorkspaceHealth>> inspections = new LinkedBlockingQueue<>();
@@ -144,6 +148,20 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
 
     @Override
     public boolean supportsWorkspaceHealth() { return health; }
+
+    @Override
+    public Optional<WorkspaceExtensions> extensions() { return Optional.ofNullable(extension); }
+
+    @Override
+    public boolean supportsRulePreview() { return preview; }
+
+    @Override
+    public CompletionStage<RulePreview> previewRules(WorkspaceSettings settings) {
+        assertFalse(Platform.isFxApplicationThread());
+        var reply = new CompletableFuture<RulePreview>();
+        drafts.add(new Draft(settings, reply));
+        return reply;
+    }
 
     @Override
     public CompletionStage<WorkspaceHealth> workspaceHealth() {
@@ -321,6 +339,10 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
             assertTrue(Platform.isFxApplicationThread());
             assertSame(stage, owner);
             choices++;
+            return choice;
+        }, owner -> {
+            assertTrue(Platform.isFxApplicationThread());
+            assertSame(stage, owner);
             return choice;
         });
         handle.ready().toCompletableFuture().get(15, TimeUnit.SECONDS);
@@ -1324,6 +1346,77 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     }
 
     @Test
+    void trustedExampleNeedsTwoSeparateGrantsAndNeverResendsAfterDisconnect() throws Exception {
+        var now = new AtomicReference<>(NOW);
+        clock = ((InstantSource) now::get).withZone(CLOCK.getZone());
+        extension = new SyntheticExtension(NOW.plusSeconds(60));
+        open(data(1));
+        handle.markOffline();
+        click("设置");
+        assertTrue(fx(() -> contains(scene, "加载将运行任意本机代码，仅选择已审阅的可信示例")));
+        click("选择示例 JAR");
+        choice = Path.of("other.txt").toAbsolutePath();
+        click("选择示例 JAR");
+        assertEquals(0, extension.inspections.get());
+        choice = Path.of("example.jar").toAbsolutePath();
+        click("选择示例 JAR");
+        await(() -> contains(scene, extension.review.sha256()) && contains(scene, "12345 字节"));
+        snapshot("extension-review");
+        click("确认加载示例");
+        assertEquals(0, extension.openings.get());
+        run(() -> ((CheckBox) scene.lookup("#extension-consent")).fire());
+        click("今日");
+        click("设置");
+        assertNull(fx(() -> scene.lookup("#extension-consent")));
+        click("选择示例 JAR");
+        await(() -> scene.lookup("#extension-consent") != null);
+        assertTrue(fx(() -> button(scene, "确认加载示例").isDisabled()));
+        run(() -> ((CheckBox) scene.lookup("#extension-consent")).fire());
+        click("确认加载示例");
+        await(() -> contains(scene, "仅输入") && contains(scene, "仅输出") && contains(scene, "输入与输出"));
+        assertEquals(1, extension.openings.get());
+        assertEquals(0, extension.syncs.get());
+        click("同步示例");
+        await(() -> contains(scene, "已同步 1 条"));
+        snapshot("extension-providers");
+        extension.action = "other.action";
+        click("准备模拟归档");
+        await(() -> feedback().contains("未能取得有效"));
+        extension.action = "offline.archive";
+        click("准备模拟归档");
+        await(() -> contains(scene, "material-1"));
+        click("确认模拟归档");
+        assertEquals(0, extension.attempts.get());
+        run(() -> ((CheckBox) scene.lookup("#extension-consent")).fire());
+        now.set(NOW.plusSeconds(60));
+        click("确认模拟归档");
+        await(() -> feedback().contains("已过期"));
+        assertEquals(0, extension.attempts.get());
+        extension.expires = NOW.plusSeconds(120);
+        click("准备模拟归档");
+        await(() -> contains(scene, "material-1"));
+        snapshot("extension-proposal");
+        run(() -> ((CheckBox) scene.lookup("#extension-consent")).fire());
+        click("确认模拟归档");
+        await(() -> feedback().contains("未能确认") && contains(scene, "结果未确认"));
+        assertFalse(fx(() -> contains(scene, "private-path")));
+        assertEquals(0, extension.reads.get());
+        click("读取扩展状态");
+        await(() -> feedback().contains("已读取扩展状态"));
+        assertTrue(fx(() -> contains(scene, "结果未确认")));
+        click("只读核验");
+        await(() -> feedback().contains("已读取核验结果"));
+        assertTrue(fx(() -> contains(scene, "结果未确认")));
+        click("只读核验");
+        await(() -> contains(scene, "已确认模拟归档"));
+        assertEquals(2, extension.reads.get());
+        assertEquals(1, extension.attempts.get());
+        assertEquals(1, extension.syncs.get());
+        assertEquals(1, extension.openings.get());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
     void healthAndBackupRequireExplicitChoiceAndReceiptAndDoNotExposeFailure() throws Exception {
         health = true;
         open(data(1));
@@ -1392,6 +1485,7 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
         assertTrue(marks.isEmpty() && follows.isEmpty());
         click("设置");
         assertNull(fx(() -> scene.lookup("#workspace-backup")));
+        assertNull(fx(() -> scene.lookup("#extensions")));
         click("退出");
         handle.closed().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }

@@ -30,6 +30,16 @@ public interface WorkspaceHost extends AutoCloseable {
 
     default boolean supportsManualTasks() { return false; }
 
+    /** 仅离线示例显式开放。关闭工作区时由宿主同时释放示例扩展。 */
+    default Optional<WorkspaceExtensions> extensions() { return Optional.empty(); }
+
+    default boolean supportsRulePreview() { return false; }
+
+    /** 只读比较，不保存草稿、不投递消息、不触发平台操作。 */
+    default CompletionStage<RulePreview> previewRules(WorkspaceSettings draft) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException());
+    }
+
     default boolean supportsWorkspaceHealth() { return false; }
 
     default CompletionStage<WorkspaceHealth> workspaceHealth() {

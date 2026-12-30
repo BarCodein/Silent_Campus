@@ -12,12 +12,14 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.VBox;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 import static org.quietcampus.desktop.Controls.*;
@@ -51,7 +53,7 @@ final class WorkspaceTools {
     private boolean dirty;
 
     WorkspaceTools(Set<WorkspaceCommand.Kind> available, Consumer<WorkspaceCommand> submit, BooleanProperty busy,
-                   Runnable showSettings, WorkspaceBackup backup) {
+                   Runnable showSettings, WorkspaceServices services, Clock clock, BiConsumer<String, Boolean> feedback) {
         this.submit = submit;
         var form = new VBox(15);
         form.getStyleClass().add("sources");
@@ -88,9 +90,11 @@ final class WorkspaceTools {
                 paragraph("每行一条，保存后由本地规则处理。清空可移除自定义关键词。", "muted"), keywords,
                 paragraph("静默关键词", "section-title"),
                 paragraph("降低普通消息的打扰。直接提及、重要联系人和行动要求等仍由本地规则判断。", "muted"), muted);
-        if (backup != null) {
-            form.getChildren().add(backup);
+        if (services.backup() != null) {
+            form.getChildren().add(new WorkspaceBackup(services.backup(), services.backupChooser(), busy, feedback));
         }
+        services.extensions().ifPresent(api -> form.getChildren().add(
+                new ExtensionPanel(api, services.jarChooser(), services.runner(), busy, clock, feedback)));
         form.getChildren().addAll(paragraph("规则与提醒", "title"), editor);
         if (available.contains(SETTINGS)) {
             var save = button("保存设置", "保存规则与提醒设置", "change-status", this::save);
