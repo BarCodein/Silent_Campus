@@ -1,7 +1,7 @@
 #requires -Version 7.0
 # Intentionally no free-form prompt, input path, external URL or executable model responses.
 [CmdletBinding()]
-param([ValidateSet('Status','SelfTest','Rules','Recovery','Interface')][string] $Topic = 'Status')
+param([ValidateSet('Status','SelfTest','Rules','Recovery','Interface','Quiz','Paper','Teaching','Signals')][string] $Topic = 'Status')
 $ErrorActionPreference = 'Stop'
 $VerbosePreference = 'SilentlyContinue'
 $DebugPreference = 'SilentlyContinue'
@@ -53,6 +53,10 @@ try {
         'Rules' { '虚构高校消息按本地规则分类，紧急弹窗或普通简报。给出6个最容易误判的简短中文例句和预期行为，覆盖否定、转述、截止更正、私聊、签到回执。' }
         'Recovery' { '一个离线校园收件箱按页入库，然后提取多来源任务，再做提醒和稍后处理。给5个有实际价值的断电或重放测试和应验证的不变量。' }
         'Interface' { '设计大学课程任务采集插件的验收。只有只读权限，身份、课程和页面结构均可能变化。写5个离线可复现的反例及期望处理。' }
+        'Quiz' { '给本地小测解析器设计六道有歧义的虚构题，涉及中文全角符号、四则、负号乘幂、选项重排、多选或手工简答。列出应给出的精确值或应拒绝猜测的理由。无真实题目。' }
+        'Paper' { '设计中文课程练习导出 PNG 的离线验收。正文中有行内美元符号限定的 LaTeX 子集，支持分式、根式、希腊字母和上下标。给六个能发现语义错排、字符缺失、分页裁切的简短虚构例子及检查方法。' }
+        'Teaching' { '虚构学校的教学网站仅能读取已授权课程的任务列表。页面有多个学期、动态滚动、登录遮罩、相同标题、作业和课堂提示。给五个最可能漏任务或错判完成状态的合成场景和期望结果。不要建议点击。' }
+        'Signals' { '虚构的本地消息助手用短期只读订阅唤醒单会话的分页同步。到达单次样本上限会停止，关闭时只清理自己创建的订阅。给五个合成的竞态、分页和状态误报反例及可测试的不变量。' }
     }
     $payload = @{ model='deepseek-flash'; max_tokens=$maxOutput; stream=$false
         thinking=@{type='disabled'}; messages=@(
