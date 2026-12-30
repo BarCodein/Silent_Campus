@@ -78,6 +78,24 @@ class QuizPreviewTest {
     }
 
     @Test
+    void absentEntryRevokesCachedPreviewWithoutInventingDeletion() throws Exception {
+        Fixture fixture = fixture(QuizTestData.sampleFrames());
+        var target = fixture.plugin.locate(fixture.quiz).orElseThrow();
+        fixture.plugin.read(target);
+        assertTrue(fixture.plugin.quizLayout(quizKey).isPresent());
+        fixture.transport.catalog = request -> TestWire.emptyQuizCatalog(binding);
+        var page = fixture.plugin.pull(source, Optional.empty());
+        assertTrue(page.items().stream().noneMatch(item -> item.key().equals(quizKey)));
+        assertTrue(fixture.plugin.locate(fixture.quiz).isEmpty());
+        assertTrue(fixture.plugin.quizLayout(quizKey).isEmpty());
+        assertThrows(InputFailure.class, () -> fixture.plugin.read(target));
+        assertEquals(1, fixture.transport.previewCalls);
+        fixture.transport.catalog = request -> QuizTestData.safeCatalog(binding);
+        fixture.plugin.pull(source, Optional.empty());
+        assertEquals(Optional.of(target), fixture.plugin.locate(fixture.quiz));
+    }
+
+    @Test
     void explicitUnpublishedClearsPreviouslyObservedPreview() throws Exception {
         Fixture fixture = fixture(QuizTestData.sampleFrames());
         QuizInput.Target target = new QuizInput.Target(fixture.quiz.key(), 2, "preview-a");

@@ -15,11 +15,13 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -37,6 +39,8 @@ public final class YuketangPlugin implements PullInput, QuizDiscovery, AutoClose
     private final EvidenceJournal evidence = new EvidenceJournal(20_000);
     private final LessonTracker lessons;
     private final Map<ItemKey, QuizRecord> quizRecords = new LinkedHashMap<>();
+    // Preserve revision history, but only the last complete catalog grants passive preview access.
+    private final Set<ItemKey> listed = new HashSet<>();
     private final Map<ItemKey, QuizLayout> quizLayouts = new LinkedHashMap<>();
     private final Map<QuizReadKey, QuizInput.Sheet> quizSheets = new LinkedHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -281,7 +285,7 @@ public final class YuketangPlugin implements PullInput, QuizDiscovery, AutoClose
                 return Optional.empty();
             }
             QuizRecord record = quizRecords.get(selected.key());
-            if (record == null || record.entry().revision() != selected.revision()) {
+            if (!listed.contains(selected.key()) || record == null || record.entry().revision() != selected.revision()) {
                 return Optional.empty();
             }
             if (!sameQuizBusiness(selected, record.item())) {
@@ -310,7 +314,7 @@ public final class YuketangPlugin implements PullInput, QuizDiscovery, AutoClose
                 throw new InputFailure(InputFailure.Reason.INVALID_DATA);
             }
             QuizRecord record = quizRecords.get(target.item());
-            if (record == null || record.entry().revision() != target.revision()
+            if (!listed.contains(target.item()) || record == null || record.entry().revision() != target.revision()
                     || !record.entry().previewBatchId().equals(target.attemptId())
                     || !record.entry().previewSafe()) {
                 Optional<LessonIdentity> lesson = record == null ? Optional.empty()
@@ -489,6 +493,9 @@ public final class YuketangPlugin implements PullInput, QuizDiscovery, AutoClose
     }
 
     private void applyQuizPlan(SourceBinding binding, QuizCatalogPlan plan) {
+        listed.removeIf(key -> key.source().equals(binding.source()));
+        listed.addAll(plan.upserts().keySet());
+        quizLayouts.keySet().removeIf(key -> key.source().equals(binding.source()) && !listed.contains(key));
         if (plan.clearAll()) {
             quizRecords.keySet().removeIf(key -> key.source().equals(binding.source()));
             quizLayouts.keySet().removeIf(key -> key.source().equals(binding.source()));

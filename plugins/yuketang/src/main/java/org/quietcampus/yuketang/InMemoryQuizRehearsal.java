@@ -41,7 +41,7 @@ public final class InMemoryQuizRehearsal implements QuizRehearsal {
     }
 
     @Override
-    public QuizDraft replay(QuizDraft proposed) throws InputFailure, InterruptedException {
+    public synchronized QuizDraft replay(QuizDraft proposed) throws InputFailure, InterruptedException {
         Objects.requireNonNull(proposed);
         if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedException();
@@ -121,16 +121,16 @@ public final class InMemoryQuizRehearsal implements QuizRehearsal {
         return observed;
     }
 
-    public Optional<QuizDraft> lastReadback() {
+    public synchronized Optional<QuizDraft> lastReadback() {
         return Optional.ofNullable(lastReadback);
     }
 
     /** True only while every control is still blank and no rehearsal has been applied. */
-    public boolean isClean() {
+    public synchronized boolean isClean() {
         return !touched && controlsBlank();
     }
 
-    public Map<String, List<String>> selectedChoices() {
+    public synchronized Map<String, List<String>> selectedChoices() {
         Map<String, List<String>> snapshot = new LinkedHashMap<>();
         for (Map.Entry<String, Map<String, Boolean>> entry : choiceControls.entrySet()) {
             List<String> selected = new ArrayList<>();
@@ -144,7 +144,7 @@ public final class InMemoryQuizRehearsal implements QuizRehearsal {
         return Collections.unmodifiableMap(snapshot);
     }
 
-    public Map<String, String> writtenTexts() {
+    public synchronized Map<String, String> writtenTexts() {
         return Collections.unmodifiableMap(new LinkedHashMap<>(textControls));
     }
 
