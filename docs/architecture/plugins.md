@@ -13,7 +13,18 @@
 | `PullInput` | 单个 SourceKey 和可选游标，返回不可变 Page | 已接入同步器 |
 | `PushInput` | 指定来源、记录回调和失败回调，返回可关闭的订阅 | 目录管理回调范围、禁用和关闭，尚无默认实时来源 |
 | [`QuizInput`](../../plugin-api/src/main/java/org/quietcampus/api/QuizInput.java) | 指定一份已可只读查看的试卷，返回带题号及选项标识的完整题面 | 独立离线样卷走通正式工作台，真实教学平台待验证 |
+| [`QuizDiscovery`](../../plugin-api/src/main/java/org/quietcampus/api/QuizDiscovery.java) | 可选的 QuizInput 子接口，按当前已入库测验或作业定位只读预览 | 公共契约与合成检查就绪，尚未装配宿主 |
 | `ActionOutput` | 声明操作名，接收幂等操作 UUID、目标、操作名与参数，返回确认、拒绝或未知 | 仅支持独立确认的模拟动作。读题插件无需提供此能力 |
+
+### 从列表进入小测助手
+
+按[三线开发约定](../development/README.md)装配。每个平台可提供一个同时实现 `PullInput` 和 `QuizDiscovery` 的实例，内部委托给列表及读题适配器。只有列表的来源仍可单独实现 `PullInput`。同账号下 MOOC、SPOC 的授权范围分别路由，严禁用重复插件 ID 注册多个实例。外部第三方插件不需要升级。
+
+1. 宿主在后台核对授权、模式、启用代次、来源占用、完整 `ItemKey` 和最新修订。只有用户选择具体条目后才调用 `QuizDiscovery.checked(provider, selected)`。插件自行确认当前账号、班级、试卷和可被动查看的批次。不得为发现编号打开新尝试。空值仅表示没有安全预览，失败抛 `InputFailure`。禁用、撤权、切换账号或更新修订后丢弃迟到结果。
+2. 有目标后仍经 `PluginCatalog.readQuiz`，用 `QuizExchange` 生成 Markdown 并按新鲜题面验证结构化回复。不得在摘要或 Markdown 中嵌入浏览器控件、真实标识或凭据。作业类型只允许有独立题号、能按题面契约无损读取的简答等题型。附件与长文稿继续走独立作业流程。
+3. [`QuizRehearsal`](../../plugin-api/src/main/java/org/quietcampus/api/QuizRehearsal.java) 是单独注入的断网演练接口，不进入插件目录。它仅可持有隔离空白控件。按题号和选项 ID 映射，回读全部控件独立重建 `QuizDraft`。空白对应 `Review`，须确认原控件未变。调用 `QuizRehearsal.checked(adapter, draft)` 只得到本机已填与未动的计数。比较器不能证明适配器真正读过控件，必须用可观测的替身或断网浏览器测出实际读写和零外联。真实保存、提交和回执均在此接口之外。
+
+新静态检查器不负责授权、浏览器隔离、线程排队或落库。插件版本仍为 1。这些扩展没有给现有插件增加必选方法。
 
 ## 小测输入
 

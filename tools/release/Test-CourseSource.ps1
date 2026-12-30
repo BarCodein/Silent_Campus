@@ -72,7 +72,13 @@ try {
     $env:MAVEN_OPTS = '-Duser.home="' + $run + '"'
     $argsList = @('-B','-ntp','-o','-s',$settings,'-gs',$settings,"-Dmaven.repo.local=$cache",
         '-Dqc.buildDir=target-course','-f',"$unpack/pom.xml")
-    if ($Teaching) { $argsList += '-Pteaching' }
+    if ($Teaching) {
+        # Old archives only carry the original teaching profile.
+        $platforms = @('teaching','mooc','yuketang' | Where-Object {
+            $expected.Entries.Contains("plugins/$_/pom.xml")
+        })
+        $argsList += '-P' + ($platforms -join ',')
+    }
     $argsList += 'verify'
     & $maven[0].FullName @argsList | ForEach-Object {
         if ($_ -match 'BUILD (SUCCESS|FAILURE)|^\[ERROR\]|Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+\s*$') {
@@ -81,7 +87,7 @@ try {
     }
     if ($LASTEXITCODE) { throw 'Independent offline build failed.' }
     $modules = @('app','core','domain','desktop','storage-sqlite','plugin-api','plugins/demo','plugins/dingtalk')
-    if ($Teaching) { $modules += 'plugins/teaching' }
+    if ($Teaching) { $modules += @($platforms | ForEach-Object { "plugins/$_" }) }
     $tests = 0
     $skipped = 0
     $jars = @{}

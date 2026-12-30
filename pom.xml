@@ -24,6 +24,19 @@
                 <module>plugins/teaching</module>
             </modules>
         </profile>
+        <!-- Independent profiles keep unfinished platform modules out of the other builds. -->
+        <profile>
+            <id>mooc</id>
+            <modules>
+                <module>plugins/mooc</module>
+            </modules>
+        </profile>
+        <profile>
+            <id>yuketang</id>
+            <modules>
+                <module>plugins/yuketang</module>
+            </modules>
+        </profile>
     </profiles>
 
     <properties>

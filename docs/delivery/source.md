@@ -7,7 +7,7 @@
 1. 将源码 ZIP 完整解压到一个新的本地目录。不要在压缩包中直接编辑。
 2. 选择「打开」，指定解压目录下的根 `pom.xml`，按 Maven 工程加载。选择完整 JDK，实测环境为 Windows x64 和 JDK 25。Project SDK 和 Maven Runner 建议使用同一套 JDK。
 3. 让 Maven 解析依赖。离线机器需要事先准备匹配版本的 Maven 3.9.11 与依赖缓存。源码包不含可直接运行的 JDK 或依赖。有缓存时在 Maven 设置中选择对应的本地仓库并启用离线模式。
-4. 默认构建包括 domain、plugin-api、core、storage-sqlite、desktop、plugins/demo、plugins/dingtalk 和 app。需要编译教学插件时单独选择 Maven 的 teaching 配置。该选项只增加编译和测试模块，不会在桌面中启用真实课程。
+4. 默认构建包括 domain、plugin-api、core、storage-sqlite、desktop、plugins/demo、plugins/dingtalk 和 app。原教学模块使用 `teaching`，两个独立插件使用 `mooc` 和 `yuketang`。可分别选择，也可用 `-Pteaching,mooc,yuketang` 一起构建。这些配置不会在桌面中启用真实课程。独立模块只有构建文件时只验证依赖和公共契约。
 
 ## 用命令行验收
 
@@ -16,12 +16,14 @@
 ```powershell
 & ./tools/dev.ps1 verify -Offline
 & ./tools/dev.ps1 verify -Module plugins/teaching -Offline
+& ./tools/dev.ps1 verify -Module plugins/mooc -Offline
+& ./tools/dev.ps1 verify -Module plugins/yuketang -Offline
 & ./tools/dev.ps1 smoke -Offline
 & ./tools/dev.ps1 ui-smoke -Offline
 & ./tools/dev.ps1 start -Offline
 ```
 
-前两项执行测试，随后两项使用模拟数据检查收件箱与桌面界面。最后一项显示工作区选择器。课堂演示请选择「离线体验」。此模式需要 Windows PowerShell 和当前用户的数据保护功能，详情见 [Windows 使用指南](windows.md)。不要为演示配置真实账号。
+前四项执行构建与测试，随后两项使用模拟数据检查收件箱与桌面界面。最后一项显示工作区选择器。课堂演示请选择「离线体验」。此模式需要 Windows PowerShell 和当前用户的数据保护功能，详情见 [Windows 使用指南](windows.md)。不要为演示配置真实账号。
 
 ## 阅读顺序
 

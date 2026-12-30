@@ -36,7 +36,7 @@ function Test-CoursePath([string]$Name) {
     # The desktop integration fixture lives in app's test tree. Resolve this exact exception
     # before rejecting all other module/package mismatches.
     if ($Name -ceq 'app/src/test/java/org/quietcampus/desktop/SampleSelection.java') { return $true }
-    $modules = '(?:app|core|domain|desktop|plugin-api|storage-sqlite|plugins/(?:demo|dingtalk|teaching))'
+    $modules = '(?:app|core|domain|desktop|plugin-api|storage-sqlite|plugins/(?:demo|dingtalk|teaching|mooc|yuketang))'
     if ($Name -cmatch ('^(' + $modules + ')/src/(main|test)/java/org/quietcampus/([a-z]+)/([a-zA-Z][a-zA-Z0-9_]*)\.java$')) {
         $package = switch ($Matches[1]) {
             'plugin-api' { 'api' }

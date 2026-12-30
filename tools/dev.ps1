@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('verify', 'test', 'demo', 'smoke', 'ui-smoke', 'task-smoke', 'start', 'practice', 'personal', 'workspace-smoke')][string]$Task = 'verify',
-    [ValidateSet('domain','plugin-api','core','storage-sqlite','desktop','plugins/demo','plugins/dingtalk','plugins/teaching','app')][string]$Module,
+    [ValidateSet('domain','plugin-api','core','storage-sqlite','desktop','plugins/demo','plugins/dingtalk','plugins/teaching','plugins/mooc','plugins/yuketang','app')][string]$Module,
     [switch]$Offline,
     [string]$Jdk = $env:JAVA_HOME
 )
@@ -23,7 +23,9 @@ try {
         $goals += '-o'
     }
     if ($Module) {
-        if ($Module -eq 'plugins/teaching') { $goals += '-Pteaching' }
+        if ($Module -in 'plugins/teaching','plugins/mooc','plugins/yuketang') {
+            $goals += '-P' + $Module.Split('/')[-1]
+        }
         if ($Task -notin 'test','verify') { throw 'Module selection only applies to test or verify.' }
         # Separate upstream compilation and test outputs for parallel module owners.
         $lane = $Module.Replace('/', '-')
