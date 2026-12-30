@@ -135,6 +135,8 @@ final class BackgroundTasks implements AutoCloseable {
             Runnable guard = () -> check(expected, item, permit);
             guard.run();
             var grant = commands.authorize(expected, request, permit.until());
+            if (!store.claimPreparation(item, permit)) return Decision.MANUAL;
+            guard.run();
             try (var staged = prepare.stage(item, operation, guard)) {
                 if (staged == null) return Decision.MANUAL;
                 guard.run();

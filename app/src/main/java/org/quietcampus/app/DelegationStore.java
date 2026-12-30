@@ -60,12 +60,32 @@ final class DelegationStore {
     }
 
     Optional<Permit> find(RawItem item) {
-        return db.metadata("delegate.allow." + key(item.key())).flatMap(value -> {
-            var fields = value.split("\\|", -1);
-            if (fields.length != 4 || !fields[0].equals(Long.toString(item.revision()))
-                    || !fields[1].equals(action(item.kind()))) return Optional.empty();
-            return Optional.of(new Permit(UUID.fromString(fields[2]), Instant.ofEpochMilli(Long.parseLong(fields[3]))));
-        });
+        return db.metadata("delegate.allow." + key(item.key())).flatMap(value -> decode(item, value));
+    }
+
+    private static Optional<Permit> decode(RawItem item, String value) {
+        var fields = value.split("\\|", -1);
+        if (fields.length != 4 || !fields[0].equals(Long.toString(item.revision()))
+                || !fields[1].equals(action(item.kind()))) return Optional.empty();
+        return Optional.of(new Permit(UUID.fromString(fields[2]), Instant.ofEpochMilli(Long.parseLong(fields[3]))));
+    }
+
+    // Spend the enrollment before reading any question or invoking a solver. A repeated sync,
+    // even after a crash or an invalid answer, cannot spend the same permission again.
+    boolean claimPreparation(RawItem item, Permit expected) {
+        String id = key(item.key());
+        String allowed = "delegate.allow." + id;
+        String prepared = "delegate.prepared." + id;
+        String attempted = "delegate.attempt." + id;
+        synchronized (db) {
+            var snapshot = db.metadataBatch(Set.of(allowed, prepared, attempted));
+            var values = snapshot.values();
+            if (values.containsKey(attempted) || !values.containsKey(allowed)
+                    || decode(item, values.get(allowed)).filter(expected::equals).isEmpty()
+                    || expected.token().toString().equals(values.get(prepared))) return false;
+            db.updateMetadata(snapshot.version(), Map.of(prepared, expected.token().toString()), Set.of());
+            return true;
+        }
     }
 
     Optional<Attempt> previous(ItemKey item) {

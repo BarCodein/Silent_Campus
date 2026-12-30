@@ -23,6 +23,65 @@ class ChatPollsTest {
         return new SourceKey("dingtalk", "school", "chat-" + i);
     }
 
+    @Test void firstRealEventOvertakesStartupAndManualReadsWithoutLosingItsReason() {
+        for (var initial : List.of(STARTUP, MANUAL, RECONNECT)) {
+            var clock = new ChatFixture(root);
+            var polls = new ChatPolls(clock);
+            for (int i = 0; i < 64; i++) polls.wake(key(i), initial);
+            clock.advance(1);
+            polls.wake(key(63), EVENT);
+            polls.wake(key(63), MANUAL);
+            var event = polls.next(k -> true, k -> k.equals(key(63))).orElseThrow();
+            assertEquals(new ChatPolls.Start(key(63), EVENT), event);
+        }
+    }
+
+    @Test void aLiveEventCanJumpTheBacklogButCannotStarveRecoveryOrOrdinaryReads() {
+        var clock = new ChatFixture(root);
+        var polls = new ChatPolls(clock);
+        var target = key(63);
+        var ordinary = key(62);
+        var background = new HashSet<SourceKey>();
+        int lastSignal = -1;
+        int events = 0;
+        int ordinaryStart = -1;
+        for (int i = 0; i < 64; i++) polls.wake(key(i), STARTUP);
+        for (int tick = 0; tick < 160; tick++, clock.advance(1)) {
+            if (tick > 0) polls.wake(target, EVENT);
+            var start = polls.next(k -> !k.equals(ordinary), target::equals).orElseThrow();
+            if (start.source().equals(ordinary) && ordinaryStart == -1) ordinaryStart = tick;
+            if (start.source().equals(target)) {
+                assertEquals(EVENT, start.trigger());
+                assertTrue(tick - lastSignal <= 4, "missed event until " + tick);
+                lastSignal = tick;
+                events++;
+            } else background.add(start.source());
+            polls.complete(start.source(), CURRENT);
+        }
+        assertTrue(ordinaryStart >= 0 && ordinaryStart <= 3);
+        assertEquals(63, background.size());
+        assertTrue(events >= 40 && lastSignal >= 155);
+    }
+
+    @Test void incompleteHistoryContinuesInsteadOfGoingQuietForTwoMinutes() {
+        var clock = new ChatFixture(root);
+        var polls = new ChatPolls(clock);
+        var source = key(0);
+        polls.wake(source, STARTUP);
+        assertEquals(STARTUP, polls.next(k -> false, k -> true).orElseThrow().trigger());
+        polls.complete(source, PAGE_LIMIT);
+        assertTrue(polls.next(k -> false, k -> true).isEmpty());
+        clock.advance(1);
+        assertEquals(TIMER, polls.next(k -> false, k -> true).orElseThrow().trigger());
+        polls.complete(source, PAGE_LIMIT);
+        polls.wake(source, EVENT);
+        clock.advance(1);
+        assertEquals(EVENT, polls.next(k -> true, k -> true).orElseThrow().trigger());
+        polls.complete(source, CURRENT);
+        clock.advance(1);
+        assertTrue(polls.next(k -> true, k -> true).isEmpty());
+    }
+
     @Test void twoDirectTwoGroupsAcrossRotation() throws Exception {
         var clock = new ChatFixture(root);
         var polls = new ChatPolls(clock);

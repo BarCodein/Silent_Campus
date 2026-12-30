@@ -116,6 +116,89 @@ class BackgroundTasksTest {
         }
     }
 
+    @Test void anInvalidAnswerFallsBackOnceEvenAfterReplayAndRestart() throws Exception {
+        allow();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        try (var worker = queue((instruction, prompt) -> {
+            calls.incrementAndGet();
+            return "{}";
+        }, campus::lookup)) {
+            var results = java.util.stream.IntStream.range(0, 8)
+                    .mapToObj(i -> worker.submit(task, quiz).toCompletableFuture()).toList();
+            for (var result : results) assertEquals(MANUAL, result.get(8, TimeUnit.SECONDS).result());
+        }
+        reopen();
+        try (var worker = queue((instruction, prompt) -> {
+            calls.incrementAndGet();
+            return AutomationPractice.answer(instruction, prompt);
+        }, campus::lookup)) {
+            assertEquals(MANUAL, run(worker).result());
+            assertEquals(1, calls.get());
+            assertTrue(store.previous(quiz.key()).isEmpty());
+            assertEquals(0, campus.confirmed());
+            allow();
+            assertEquals(COMPLETED, run(worker).result());
+            assertEquals(2, calls.get());
+            assertEquals(1, campus.confirmed());
+        }
+    }
+
+    @Test void crashAfterPreparationClaimCannotReadTheQuestionsAgain() throws Exception {
+        allow();
+        var original = store.find(quiz).orElseThrow();
+        assertTrue(store.claimPreparation(quiz, original));
+        reopen();
+        try (var worker = queue(AutomationPractice::answer, campus::lookup)) {
+            assertEquals(MANUAL, run(worker).result());
+            assertEquals(0, campus.reads());
+            assertEquals(0, campus.confirmed());
+        }
+        allow();
+        assertFalse(store.claimPreparation(quiz, original));
+        assertTrue(store.claimPreparation(quiz, store.find(quiz).orElseThrow()));
+    }
+
+    @Test void replacingPermissionWhileSolvingCannotSpendTheNewPermission() throws Exception {
+        allow();
+        try (var worker = queue((instruction, prompt) -> {
+            allow();
+            return AutomationPractice.answer(instruction, prompt);
+        }, campus::lookup)) {
+            assertEquals(MANUAL, run(worker).result());
+            assertTrue(store.previous(quiz.key()).isEmpty());
+        }
+        reopen();
+        try (var worker = queue(AutomationPractice::answer, campus::lookup)) {
+            assertEquals(COMPLETED, run(worker).result());
+            assertEquals(1, campus.confirmed());
+        }
+    }
+
+    @Test void simultaneousWorkersDoNotBothEnterPreparation() throws Exception {
+        allow();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        SubmissionPreparation.Solver solver = (instruction, prompt) -> {
+            if (calls.incrementAndGet() == 1) {
+                entered.countDown();
+                if (!release.await(10, TimeUnit.SECONDS)) fail("Missing release");
+            }
+            return "{}";
+        };
+        try (var first = queue(solver, campus::lookup); var second = queue(solver, campus::lookup)) {
+            var running = first.submit(task, quiz).toCompletableFuture();
+            try {
+                assertTrue(entered.await(6, TimeUnit.SECONDS));
+                assertEquals(MANUAL, run(second).result());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(MANUAL, running.get(6, TimeUnit.SECONDS).result());
+            assertEquals(1, calls.get());
+        }
+    }
+
     @Test void revokeDuringSolveAndIncompleteOrMisboundAnswersDoNotReachOutput() throws Exception {
         allow();
         try (var worker = queue((instruction, prompt) -> {
@@ -124,8 +207,8 @@ class BackgroundTasksTest {
         }, campus::lookup)) {
             assertEquals(MANUAL, run(worker).result());
         }
-        allow();
         for (String replacement : List.of("Q1", "Q3")) {
+            allow();
             try (var worker = queue((instruction, prompt) ->
                     AutomationPractice.answer(instruction, prompt).replace("Q2", replacement), campus::lookup)) {
                 assertEquals(MANUAL, run(worker).result());
@@ -136,8 +219,8 @@ class BackgroundTasksTest {
     }
 
     @Test void malformedFragmentOrMissingIllustrationStopsBeforeModel() throws Exception {
-        allow();
         for (String html : List.of("<p>broken", "<img src='missing'>", "<script>bad()</script>")) {
+            allow();
             var preparation = new SubmissionPreparation(plugins, campus,
                     (instruction, prompt) -> fail("Unusable material reached model"),
                     value -> HtmlMaterial.render(value.contains("6 m") ? html : value));
