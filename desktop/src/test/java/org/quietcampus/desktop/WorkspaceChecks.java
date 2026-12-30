@@ -704,6 +704,31 @@ class WorkspaceChecks implements WorkspaceHost, WorkspaceTray {
     }
 
     @Test
+    void attendanceListFilterUsesDisplayHintsAndDisappearsOnRevision() throws Exception {
+        var card = new RawItem(new ItemKey(A, "group-card"), 1, RawItem.Kind.MESSAGE, "互动卡片",
+                "群签到示例", NOW, Optional.empty(), RawItem.Progress.UNKNOWN);
+        var flags = new MessageFlags(false, false, false, MessageDecision.Delivery.BRIEFING,
+                MessageFlags.CardHint.ATTENDANCE_SUMMARY);
+        var items = List.of(card, NEWS);
+        open(new WorkspaceSnapshot(1, items, List.of(), data(0).states(), DEFAULT,
+                FocusStats.empty(), Map.of(), Map.of(card.key(), flags)));
+        click("收件箱");
+        run(() -> {
+            var categories = (ChoiceBox<?>) scene.lookup("#inbox-category");
+            int pos = categories.getItems().stream().map(Object::toString).toList().indexOf("签到卡片");
+            assertTrue(pos >= 0);
+            categories.getSelectionModel().select(pos);
+        });
+        await(() -> list().getItems().size() == 1 && card.title().equals(selected()));
+        assertTrue(fx(() -> contains(scene, "疑似群签到汇总") || contains(scene, "汇总可能已过期")));
+        var edited = new RawItem(card.key(), 2, RawItem.Kind.MESSAGE, "互动卡片", "普通示例",
+                NOW, Optional.empty(), RawItem.Progress.UNKNOWN);
+        handle.publish(new WorkspaceSnapshot(2, List.of(edited, NEWS), List.of(), data(0).states()));
+        await(() -> list().getItems().isEmpty());
+        assertTrue(fx(() -> find(POPUP).isEmpty()));
+    }
+
+    @Test
     void rawMessageIsPrivateAndDirectNavigationResetsOnlyLocalFilters() throws Exception {
         var now = new AtomicReference<>(NOW);
         clock = ((InstantSource) now::get).withZone(CLOCK.getZone());

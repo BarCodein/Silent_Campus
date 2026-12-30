@@ -13,6 +13,7 @@ import org.quietcampus.core.TaskProcessor;
 import org.quietcampus.desktop.FocusStats;
 import org.quietcampus.desktop.InboxMark;
 import org.quietcampus.desktop.MessageFlags;
+import org.quietcampus.dingtalk.AttendanceCard;
 import org.quietcampus.desktop.RulePreview;
 import org.quietcampus.desktop.SourceActivity;
 import org.quietcampus.desktop.SourcePreferences;
@@ -242,14 +243,19 @@ final class PersonalTimeline {
         var changes = new HashMap<ItemKey, MessageFlags>();
         for (var item : items) {
             var facts = history.facts().get(item.key());
+            var hint = switch (AttendanceCard.classify(item, bindings.get(source).kind())) {
+                case GROUP_SUMMARY_CANDIDATE -> MessageFlags.CardHint.ATTENDANCE_SUMMARY;
+                case MEMBER_RECEIPT_CANDIDATE -> MessageFlags.CardHint.MEMBER_RECEIPT;
+                case UNCLASSIFIED -> MessageFlags.CardHint.NONE;
+            };
             if (outgoing(facts)) {
-                changes.put(item.key(), new MessageFlags(false, false, false, Delivery.SILENT));
+                changes.put(item.key(), new MessageFlags(false, false, false, Delivery.SILENT, hint));
                 continue;
             }
             var context = context(item, facts);
             var result = processor.project(item, context);
             changes.put(item.key(), new MessageFlags(context.privateChat(), context.mentioned(),
-                    context.importantContact() || context.teacher(), result.delivery()));
+                    context.importantContact() || context.teacher(), result.delivery(), hint));
         }
         persist();
         seen.putAll(marks.observe(items));

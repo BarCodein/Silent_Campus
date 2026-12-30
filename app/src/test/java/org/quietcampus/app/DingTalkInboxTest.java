@@ -9,6 +9,7 @@ import org.quietcampus.core.PluginCatalog;
 import org.quietcampus.core.SourceState;
 import org.quietcampus.core.SyncService;
 import org.quietcampus.desktop.FocusStats;
+import org.quietcampus.desktop.MessageFlags.CardHint;
 import org.quietcampus.desktop.WorkspaceSettings;
 import org.quietcampus.desktop.WorkspaceSnapshot;
 import org.quietcampus.dingtalk.DingTalkInput;
@@ -63,6 +64,33 @@ class DingTalkInboxTest {
 
     private static Batch page(SourceKey source, Message... messages) {
         return new Batch(source, List.of(messages), Coverage.COMPLETE, Optional.empty());
+    }
+
+    @Test void cardHintsAreBoundToGroupsAndCurrentRevisionsAndNeverDeclareAttendance() throws Exception {
+        var file = dir.resolve("sample-card.qc");
+        var link = "https://example.invalid/attendance/";
+        var summary = "已签 2 未签 3 " + link + "chatCheckin " + link + "chatDistribution";
+        var receipt = "签到时间 10:15 签到地点 样例 " + link + "chatLike";
+        try (var db = new PrivateWorkspace(file, secret)) {
+            for (var source : List.of(GROUP, DIRECT)) {
+                assertEquals(SourceState.Status.CURRENT, pull(db, source, q -> page(source,
+                        new Message(source, "a", SENT, Optional.empty(), Type.INTERACTIVE_CARD, summary),
+                        new Message(source, "b", SENT, Optional.empty(), Type.INTERACTIVE_CARD, receipt))).status());
+            }
+        }
+        try (var db = PrivateWorkspace.openExisting(file, secret)) {
+            var timeline = new PersonalTimeline(db, SOURCES, CLOCK);
+            var data = display(timeline);
+            assertEquals(CardHint.ATTENDANCE_SUMMARY, data.flags().get(new ItemKey(GROUP, "a")).card());
+            assertEquals(CardHint.MEMBER_RECEIPT, data.flags().get(new ItemKey(GROUP, "b")).card());
+            assertEquals(CardHint.NONE, data.flags().get(new ItemKey(DIRECT, "a")).card());
+            assertEquals(CardHint.NONE, data.flags().get(new ItemKey(DIRECT, "b")).card());
+            assertTrue(data.tasks().isEmpty());
+            assertTrue(data.items().stream().allMatch(i -> i.progress() == RawItem.Progress.UNKNOWN));
+            assertEquals(SourceState.Status.CURRENT, pull(db, GROUP, q -> page(GROUP,
+                    new Message(GROUP, "a", SENT, Optional.of(EDIT), Type.INTERACTIVE_CARD, "普通卡片"))).status());
+            assertEquals(CardHint.NONE, display(timeline).flags().get(new ItemKey(GROUP, "a")).card());
+        }
     }
 
     @Test void midnightEditUsesOriginalDayEvenWhenFirstSeenAfterMidnightAndAfterRestart() throws Exception {

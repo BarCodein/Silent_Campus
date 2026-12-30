@@ -53,7 +53,9 @@ final class WorkspaceView {
         PRIVATE("私聊", row -> row.flags().filter(MessageFlags::privateChat).isPresent()),
         MENTION("提及我", row -> row.flags().filter(MessageFlags::mentioned).isPresent()),
         IMPORTANT("重要联系人", row -> row.flags().filter(MessageFlags::importantContact).isPresent()),
-        SILENT("已静默", AgendaEntry::silent);
+        SILENT("已静默", AgendaEntry::silent),
+        ATTENDANCE("签到卡片", row -> row.flags()
+                .filter(value -> value.card() != MessageFlags.CardHint.NONE).isPresent());
 
         final String caption;
         final Predicate<AgendaEntry> matches;
@@ -269,6 +271,7 @@ final class WorkspaceView {
         list.setMinHeight(0);
         VBox.setVgrow(list, Priority.ALWAYS);
         category.getItems().setAll(MessageFilter.values());
+        category.setId("inbox-category");
         category.setValue(MessageFilter.ALL);
         category.setAccessibleText("仅在当前收件箱按本地分类筛选");
         category.setOnAction(event -> filter());

@@ -59,7 +59,17 @@ record AgendaEntry(String title, String kind, String progress, String nextStep, 
     }
 
     static AgendaEntry from(RawItem item, Optional<MessageFlags> flags, String sourceName) {
-        String kind = kindOf(item);
+        var hint = flags.map(MessageFlags::card).orElse(MessageFlags.CardHint.NONE);
+        String kind = switch (hint) {
+            case NONE -> kindOf(item);
+            case ATTENDANCE_SUMMARY -> "疑似群签到汇总";
+            case MEMBER_RECEIPT -> "疑似成员签到回执";
+        };
+        String next = switch (hint) {
+            case NONE -> nextStep(item);
+            case ATTENDANCE_SUMMARY -> "汇总可能已过期。请到原群确认是否需要签到，以及本人的签到结果。";
+            case MEMBER_RECEIPT -> "这可能是其他成员的签到记录。请到原群核对本人的签到结果。";
+        };
         String progress = switch (item.progress()) {
             case UNKNOWN -> "进度未知";
             case OPEN -> "待处理";
@@ -73,9 +83,10 @@ record AgendaEntry(String title, String kind, String progress, String nextStep, 
             case SILENT -> Task.Urgency.UNASSESSED;
         }).orElse(item.progress() == RawItem.Progress.UNKNOWN && item.dueAt().isEmpty()
                 ? Task.Urgency.BRIEFING : Task.Urgency.UNASSESSED);
-        return new AgendaEntry(item.title(), kind, progress, nextStep(item), item.dueAt(), Optional.of(item.observedAt()),
+        String summary = hint == MessageFlags.CardHint.NONE ? preview(item.title(), List.of(item)) : next;
+        return new AgendaEntry(item.title(), kind, progress, next, item.dueAt(), Optional.of(item.observedAt()),
                 List.of(item.key()), item.progress() == RawItem.Progress.DONE, false,
-                urgency, search, Optional.empty(), flags, preview(item.title(), List.of(item)), sourceName);
+                urgency, search, Optional.empty(), flags, summary, sourceName);
     }
 
     /** 仅供主窗口列表使用。把泛称标题下的正文折成单行，不用预览替代原文检索。 */

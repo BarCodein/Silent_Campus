@@ -136,6 +136,23 @@ class WorkspaceTest {
     }
 
     @Test
+    void attendanceHintsAreSearchableWithoutPreviewingPrivateDetails() {
+        var item = new RawItem(new ItemKey(KEY, "c"), 1, RawItem.Kind.MESSAGE, "互动卡片",
+                "模拟地点", NOW, Optional.empty(), RawItem.Progress.UNKNOWN);
+        for (var hint : List.of(MessageFlags.CardHint.ATTENDANCE_SUMMARY, MessageFlags.CardHint.MEMBER_RECEIPT)) {
+            var flags = new MessageFlags(false, false, false, MessageDecision.Delivery.BRIEFING, hint);
+            var row = AgendaEntry.from(item, Optional.of(flags), "演示群");
+            assertTrue(row.kind().contains("疑似"));
+            assertTrue(row.nextStep().contains("本人"));
+            assertTrue(row.searchText().contains("签到"));
+            assertFalse(row.preview().contains("模拟地点"));
+            assertFalse(row.closed());
+            assertThrows(IllegalArgumentException.class,
+                    () -> new MessageFlags(true, false, false, MessageDecision.Delivery.BRIEFING, hint));
+        }
+    }
+
+    @Test
     void genericTitlesUseOneLineFromLatestEvidenceButSearchWholeText() {
         var first = new RawItem(new ItemKey(KEY, "1"), 1, RawItem.Kind.MESSAGE, "钉钉互动卡片",
                 "  甲组\n\t  答辩  ", NOW, Optional.empty(), RawItem.Progress.UNKNOWN);
