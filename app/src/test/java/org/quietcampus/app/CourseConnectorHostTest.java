@@ -142,6 +142,22 @@ class CourseConnectorHostTest {
         return frame.tasks().stream().filter(t -> t.evidence().equals(List.of(item.key()))).findFirst().orElseThrow();
     }
 
+    @Test void publicCourseConfirmsNicknameButKeepsOwnerFingerprintAfterRestart() throws Exception {
+        String label = "合成账号 · " + "af".repeat(16);
+        mooc.account = label;
+        try (var host = start(factories)) {
+            screen.settled();
+            bind(host, PUBLIC);
+            assertEquals(label, mooc.opened.accountLabel());
+        }
+        try (var host = start(factories)) {
+            screen.settled();
+            assertEquals(label, mooc.opened.accountLabel());
+            mooc.account = "合成账号 · " + "bc".repeat(16);
+            assertEquals(SourceState.Status.INVALID_DATA, refresh(host).states().get(PUBLIC.source).status());
+        }
+    }
+
     @Test void explicitAccountCheckUsesSingleUseTicketsAndOnlyApprovedFolders() throws Exception {
         try (var host = start(factories)) {
             assertEquals(WorkspaceApplication.samples().keySet(), screen.settled().states().keySet());

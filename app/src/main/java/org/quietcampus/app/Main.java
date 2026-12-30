@@ -23,6 +23,14 @@ public final class Main {
     private Main() {}
 
     public static void main(String[] args) throws Exception {
+        if (args.length >= 1 && args[0].equals("--automation-demo")) {
+            AutomationPractice.run(java.util.Set.copyOf(java.util.Arrays.asList(args).subList(1, args.length)));
+            return;
+        }
+        if (args.length == 1 && args[0].equals("--automation-smoke")) {
+            AutomationPractice.run();
+            return;
+        }
         String mode = args.length == 0 ? "--start" : args[0];
         if (args.length <= 1 && "--start".equals(mode)) {
             WorkspaceLauncher.open(WorkspaceApplication::start).toCompletableFuture().get();

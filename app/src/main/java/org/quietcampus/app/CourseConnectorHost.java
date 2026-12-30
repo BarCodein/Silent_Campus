@@ -203,11 +203,19 @@ final class CourseConnectorHost implements AutoCloseable {
 
     void cancel(UUID request) { pending.remove(request); }
 
+    // The public MOOC connector appends an owner fingerprint to the visible nickname.
+    // Strip it only for this manual comparison. Persist and reopen with the entire binding.
+    private static String displayName(Pending choice) {
+        String label = choice.match().accountLabel();
+        return choice.slot() == Slot.PUBLIC ? label.replaceFirst(" · [0-9a-f]{32}$", "") : label;
+    }
+
     /** Called on the workspace worker only after a second, explicit UI action. */
     Map<SourceKey, String> confirm(UUID ticket, String expectedAccount) throws InputFailure {
         var choice = pending.remove(ticket);
         if (closed || choice == null || !clock.instant().isBefore(choice.until())
-                || !choice.match().accountLabel().equals(expectedAccount)) throw new InputFailure(INVALID_DATA);
+                || expectedAccount == null || expectedAccount.isBlank()
+                || !displayName(choice).equals(expectedAccount)) throw new InputFailure(INVALID_DATA);
         var match = choice.match();
         var slot = choice.slot();
         var port = ports.get(slot.platform);

@@ -26,6 +26,9 @@ final class PersonalReminders {
     interface Sink {
         void task(String eventId, UUID task);
         void message(String eventId, ItemKey item);
+        default void verifyResult(String eventId, UUID task) {
+            throw new IllegalStateException("No handler for unresolved submissions");
+        }
     }
 
     private final SqliteReminderStore store;
@@ -45,6 +48,10 @@ final class PersonalReminders {
     }
 
     void reconcile(WorkspaceSnapshot snapshot, Predicate<RawItem> allowsImmediate) {
+        reconcile(snapshot, allowsImmediate, Set.of());
+    }
+
+    void reconcile(WorkspaceSnapshot snapshot, Predicate<RawItem> allowsImmediate, Set<UUID> awaitingReceipt) {
         relevant.clear();
         messages.clear();
         var kept = new HashSet<ItemKey>();
@@ -64,6 +71,11 @@ final class PersonalReminders {
                 if (!manual || !imminent.contains(task.id())) continue;
             }
             kept.addAll(task.evidence());
+            if (!chat && awaitingReceipt.contains(task.id())) {
+                enqueue("verify:" + task.id() + ":" + tasks.find(task.id()).orElseThrow().version(),
+                        SqliteReminderStore.Ref.task(task.id()), clock.instant());
+                continue;
+            }
             if (task.status() != Task.Status.OPEN && task.status() != Task.Status.NEEDS_CONFIRMATION) continue;
             if (task.dueAt().filter(due -> !due.isAfter(clock.instant())).isPresent()) continue;
             boolean urgent = task.evidence().stream().anyMatch(key -> urgent(snapshot, key));
@@ -132,7 +144,8 @@ final class PersonalReminders {
             }
             shown.put(key, lease);
             try {
-                if (lease.ref().taskId().isPresent()) sink.task(key, lease.ref().taskId().get());
+                if (key.startsWith("verify:")) sink.verifyResult(key, lease.ref().taskId().orElseThrow());
+                else if (lease.ref().taskId().isPresent()) sink.task(key, lease.ref().taskId().get());
                 else sink.message(key, messages.get(key));
             } catch (RuntimeException failure) {
                 shown.remove(key);
