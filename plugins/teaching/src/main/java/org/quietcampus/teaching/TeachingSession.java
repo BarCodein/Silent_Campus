@@ -126,12 +126,40 @@ final class TeachingSession {
     }
 
     private Locator section(Page page, Section target) {
-        return page.getByText(Pattern.compile("^" + target.name() + "课程(?:\\s*[（(]?\\d+[)）]?)?$"))
+        return page.getByText(sectionLabel(target))
                 .filter(new Locator.FilterOptions().setVisible(true));
+    }
+
+    private static Pattern sectionLabel(Section target) {
+        return Pattern.compile("^" + target.name() + "课程(?:\\s*[（(]?\\d+[)）]?)?$");
     }
 
     private Locator menu(Page page) {
         return role(page, section == Section.MOOC ? AriaRole.LINK : AriaRole.MENUITEM, "测验与作业");
+    }
+
+    private Locator courseList(Page center, Locator category) {
+        String controlled = category.getAttribute("aria-controls");
+        if (controlled != null) {
+            require(controlled.matches("[A-Za-z0-9_.:-]{1,100}"));
+            return only(center.locator("[id='" + controlled + "']"));
+        }
+        var panels = center.getByRole(AriaRole.TABPANEL);
+        if (panels.count() != 0) {
+            var panel = only(panels);
+            String label = panel.getAttribute("aria-label");
+            if (label != null) require(sectionLabel(section).matcher(label.strip()).matches());
+            String labelledBy = panel.getAttribute("aria-labelledby");
+            if (labelledBy != null) require(labelledBy.equals(category.getAttribute("id")));
+            return panel;
+        }
+        var container = category.locator("xpath=ancestor::section[1]");
+        if (container.count() > 0) return only(container);
+        // 旧版只有单一共享列表。两个分区都在场时必须能证明选择已完成。
+        if (section(center, section == Section.MOOC ? Section.SPOC : Section.MOOC).count() > 0) {
+            require("true".equals(category.getAttribute("aria-selected")));
+        }
+        return center.locator("body");
     }
 
     private Page moocList(Page home) throws InputFailure, InterruptedException {
@@ -149,12 +177,13 @@ final class TeachingSession {
         if ((section == Section.SPOC && !"true".equals(category.getAttribute("aria-selected")))
                 || "false".equals(category.getAttribute("aria-selected"))) {
             require(follow(center, category, () -> "true".equals(category.getAttribute("aria-selected"))
-                    || text(center.locator("body"), binding.course()).first().isVisible()) == center);
+                    || category.getAttribute("aria-selected") == null
+                    && text(center.locator("body"), binding.course()).first().isVisible()) == center);
         }
         require(!"false".equals(category.getAttribute("aria-selected")));
         trace.at(Stage.COURSE_CARD);
         ready(center, () -> text(center.locator("body"), binding.course()).first().isVisible());
-        var target = courseCard(center.locator("body"), binding, true, trace);
+        var target = courseCard(courseList(center, only(category)), binding, true, trace);
         var anchor = only(target.locator("xpath=ancestor-or-self::a[1]"));
         var page = follow(center, anchor, () -> menu(center).first().isVisible());
         trace.at(Stage.TASK_MENU);
@@ -162,15 +191,16 @@ final class TeachingSession {
         trace.set(Counter.MENU_MATCHES, menu(page).count());
         heading(page);
         trace.at(Stage.TASK_MENU);
-        var list = follow(page, only(menu(page)), () -> deadlineVisible(page));
+        var list = follow(page, only(menu(page)), () -> tasksVisible(page));
         trace.at(Stage.TASK_LIST);
-        ready(list, () -> deadlineVisible(list));
+        ready(list, () -> tasksVisible(list));
         return list;
     }
 
-    private boolean deadlineVisible(Page page) {
+    private boolean tasksVisible(Page page) {
+        // SPOC 的本班空提示与源课程任务可能同时存在，不能以该提示提前结束等待。
         return page.getByText(Pattern.compile("截止时间")).filter(new Locator.FilterOptions().setVisible(true))
-                .first().isVisible();
+                .first().isVisible() || section == Section.MOOC && emptyTasks(page);
     }
 
     private Page rainLog(Page home) throws InputFailure, InterruptedException {
@@ -200,7 +230,9 @@ final class TeachingSession {
             ready(log, () -> radio.isChecked() && panels.count() == 1 && !previous.equals(panels.first().innerText()));
         }
         trace.at(Stage.LOG_LIST);
-        ready(log, () -> log.getByRole(AriaRole.HEADING, new Page.GetByRoleOptions().setLevel(2)).first().isVisible());
+        ready(log, () -> visibleLogPanels(log).getByRole(AriaRole.HEADING,
+                new Locator.GetByRoleOptions().setLevel(2)).first().isVisible()
+                || emptyLog(visibleLogPanels(log)));
         return log;
     }
 
@@ -213,7 +245,7 @@ final class TeachingSession {
 
     private void landing(Page page, BooleanSupplier expected) throws InputFailure, InterruptedException {
         try {
-            page.waitForCondition(() -> expired(page) || (!login(page) && expected.getAsBoolean()),
+            page.waitForCondition(() -> expired(page) || unavailable(page) || (!login(page) && expected.getAsBoolean()),
                     new Page.WaitForConditionOptions().setTimeout(45000));
         } catch (TimeoutError timeout) {
             checkInterrupted();
@@ -225,33 +257,48 @@ final class TeachingSession {
     }
 
     private void ready(Page page, BooleanSupplier expected) throws InputFailure, InterruptedException {
-        page.waitForCondition(() -> login(page) || expected.getAsBoolean(),
+        page.waitForCondition(() -> login(page) || unavailable(page) || expected.getAsBoolean(),
                 new Page.WaitForConditionOptions().setTimeout(35000));
         check(page);
     }
 
     private void check(Page page) throws InputFailure, InterruptedException {
         checkInterrupted();
+        verifyLocation(page);
+        if (loading(page)) {
+            trace.add(Counter.LOADING_WAITS);
+            page.waitForCondition(() -> Thread.currentThread().isInterrupted() || login(page)
+                    || unavailable(page) || !loading(page), new Page.WaitForConditionOptions().setTimeout(10000));
+            checkInterrupted();
+            verifyLocation(page);
+        }
+        verify(page, binding, trace);
+    }
+
+    private void verifyLocation(Page page) {
         require(context.pages().size() == knownPages && trace.count(Counter.BLOCKED_DOCUMENT) == 0);
         require(ChromeTeachingReader.allowed(page.url(), mooc, true));
-        verify(page, binding, trace);
     }
 
     private Page follow(Page page, Locator target, BooleanSupplier samePageReady)
             throws InputFailure, InterruptedException {
         check(page);
         only(target);
+        checkNavigationLabel(target);
+        var button = target.locator("xpath=ancestor::*[self::button or @role='button'][1]");
+        if (button.count() > 0) checkNavigationLabel(only(button));
         var link = target.locator("xpath=ancestor-or-self::a[1]");
         if (link.count() != 0) {
+            checkNavigationLabel(link);
             String href = link.getAttribute("href");
             require(href != null && !href.isBlank() && ChromeTeachingReader.allowed(
                     URI.create(page.url()).resolve(href).toString(), mooc, true));
         }
-        require(target.locator("xpath=ancestor-or-self::form").count() == 0);
-        require(target.locator("xpath=ancestor-or-self::*[@download]").count() == 0);
+        require(target.locator("xpath=ancestor-or-self::*[self::form or @form or @formaction or @download]"
+                + " | descendant::*[self::form or @form or @formaction or @download]").count() == 0);
         List<Page> before = List.copyOf(context.pages());
         target.click(new Locator.ClickOptions().setTimeout(5000));
-        page.waitForCondition(() -> context.pages().size() != before.size() || login(page)
+        page.waitForCondition(() -> context.pages().size() != before.size() || login(page) || unavailable(page)
                 || trace.count(Counter.BLOCKED_DOCUMENT) != 0 || samePageReady.getAsBoolean(),
                 new Page.WaitForConditionOptions().setTimeout(12000));
         var opened = context.pages().stream().filter(candidate -> !before.contains(candidate)).toList();
@@ -260,5 +307,13 @@ final class TeachingSession {
         knownPages += opened.size();
         if (opened.isEmpty()) check(page);
         return opened.isEmpty() ? page : opened.getFirst();
+    }
+
+    private static void checkNavigationLabel(Locator locator) {
+        for (String attribute : List.of("aria-label", "title")) {
+            String label = locator.getAttribute(attribute);
+            require(label == null || !action(label));
+        }
+        require(!action(locator.innerText()));
     }
 }

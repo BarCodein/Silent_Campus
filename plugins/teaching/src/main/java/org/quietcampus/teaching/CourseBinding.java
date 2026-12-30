@@ -17,7 +17,10 @@ public record CourseBinding(SourceKey source, String accountLabel, String course
     }
 
     static String label(String value) {
-        if (value == null || value.isBlank() || value.length() > 256 || value.chars().anyMatch(Character::isISOControl)) {
+        if (value == null || value.isBlank() || value.length() > 256 || value.codePoints().anyMatch(c ->
+                Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
+                        || Character.getType(c) == Character.SURROGATE || Character.getType(c) == Character.LINE_SEPARATOR
+                        || Character.getType(c) == Character.PARAGRAPH_SEPARATOR)) {
             throw new IllegalArgumentException("Invalid label");
         }
         return value.strip();

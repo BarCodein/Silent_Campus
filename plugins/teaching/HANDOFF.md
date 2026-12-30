@@ -1,5 +1,61 @@
 # 教学插件交接
 
+## 2026-12-30 作业、小测与开课提醒的只读核对
+
+适用于本轮及后续接线。下方旧记录保留当时的测试基线。只改 `plugins/teaching/`，保留两个正式插件的构造器、来源标识、`TeachingReader` 和 `t1` 游标。没有注册或启动真实插件，没有修改应用、构建依赖及 P0。
+
+### 给 01 的只读入口
+
+`TeachingReview.read` 在后台按绑定拉取一次。返回结果只在内存中核对。正式同步仍可直接使用原来的 `MoocInput`、`YuketangInput` 和 `SyncService`。同一次操作只选择一种读取方式，避免重复访问。首次使用传 `Optional.empty()`，常规核对传该来源上次已成功保存的游标。以下变量中的 `reader` 是宿主已核准的专用读取器，或离线注入的合成读取器。
+
+```java
+var review = TeachingReview.read(binding, reader, clock, committedCursor);
+var totals = review.counts();
+var tasks = review.tasks();
+var current = review.currentLesson();
+var page = review.page();
+```
+
+- `tasks()` 只含作业和小测，按逾期、北京当天、以后、未给出完整时刻、已完成排列。每项有 `item()` 和 `timing()`。本人状态取 `item().progress()`。已截止、正在提交阶段、前往作答等都不能推断本人进度。只在已核实的同一任务块内识别明确个人标签，互评状态与提交截止分开。
+- `counts()` 给出类型、个人状态和时限计数，状态计数不含课堂日志。`second.compareWith(first)` 只接受相同绑定，给出新增、改变、未改变和未观察到的数量。缺项不代表删除。按来源、账号、课程、期次或班级隔离，不把相同标题、时间或页面元素编号当成跨入口的稳定任务号。MOOC 和 SPOC 必须使用不同的 `SourceKey.scope` 和配套游标。更名、改期保留新旧记录待核对。
+- `currentLesson()` 只有新鲜、唯一的“正在上课”记录才给出 `LessonHint(item, startedAt, validUntil)`。有效上限取观察后两分钟、开课后三小时、北京次日零点中最早者。两分钟是防止重放旧页面的保守选择，未据此推定课程时长。时钟早于采集时刻、有多个候选或线程中断均不提示。发送前应再次核对有效期、最近一次成功读取及授权，按完整记录键去重，失败后丢弃上一轮候选。建议只提醒用户从本人常用入口查看。这条线索不能证明入课、签到或交卷。
+- `review.page()` 是 `PullInput.Page`。在专属加密工作区同事务提交记录和游标后，才能把该页任务交给 `TaskProcessor`。身份或内容未核实、游标失效、登录过期、异常及中断均不能按空列表覆盖。记录和游标不可写日志。只输出 `review.counts()`、比较计数和 `ChromeTeachingReader.diagnostics()` 的枚举及计数。
+- 课程入口限定已选择的分区面板，复核当前账号和主标题。加载时等待已知遮罩消失，完整列表与空提示冲突时拒绝。SPOC 允许本班未发布和明确“源课程内容”同时存在。雨课堂要求唯一选中“课堂”，拒绝活动混杂、其他筛选面板及与条目分离的开课提示。没有新增访问路径、点击详情、开始答题、入课、上传、提交或签到能力。
+
+### 雨课堂课后任务与可见清单
+
+[雨课堂实测](../../docs/research/yuketang-p0.md)只确认了学习日志的开课线索，试卷与线上学习当时为空。没有可信课后作业模板。新增的 `VisibleTaskImport` 只接受本人明确选择并核对的四列文本，未作为在线读取器注册。插件不读取剪贴板、不打开文件或页面。字段行用于本地比对，无法证明来源账号的真实性。
+
+```java
+var source = new SourceKey(VisibleTaskImport.YUKETANG, "demo-account", "term-a-list");
+var expected = new CourseBinding(source, "示例用户", "合成力学", "甲班");
+var selected = "雨课堂\t示例用户\t合成力学\t甲班\n"
+        + "作业\t运动规律报告\t2027-01-02 09:15\t未提交\n"
+        + "小测\t第一章复习\t2027/01/03\t未知";
+var importer = new VisibleTaskImport(expected, clock);
+var review = importer.review(selected, Optional.empty());
+```
+
+- 制表符分列，首行依次为平台、账号显示名、课程、期次或班级。其后每行依次为类型、标题、北京时间截止、本人状态。显式类型支持作业、课后作业、测验、测试、小测、课后试卷。MOOC 和 SPOC 还可分别单列互评，状态用已互评、未互评、互评阶段或未知。
+- 清单专用来源标识分别为 `VisibleTaskImport.MOOC`、`VisibleTaskImport.SPOC`、`VisibleTaskImport.YUKETANG`，对应首列 MOOC、SPOC、雨课堂。禁止与浏览器来源复用标识或游标。只需要数据页时调用 `importer.parse(selected, committedCursor)`。宿主应标注“手工导入”，只代表用户本次选择的范围。
+- 日期接受带年份的斜线、横线或中文年月日，时刻可含秒。仅有日期保留原意，`dueAt()` 为空。缺失时间或状态可填写 `?`。明确已提交、已完成、未提交及小测的已交卷、未交卷才转换为相应个人状态。无法识别、夹杂课堂活动、列数错误、重名同截止状态冲突或超过 256 行则整批拒绝。重复导入原样数据沿用修订。
+
+### 离线复验
+
+以下三条命令共用 `target-plugins-teaching`，逐条执行。两套浏览器命令只使用临时配置、无头 Chrome 和拦截请求的合成页面。快速核对的 3 项已包含在完整 19 项中。
+
+| 从工程根目录执行 | 结果 |
+| --- | --- |
+| `& ./plugins/teaching/src/test/verify-browser.ps1 -Daily` | `TEACHING_DAILY_OK tests=3` |
+| `& ./plugins/teaching/src/test/verify-browser.ps1` | 开工前 8 项，收尾 `TEACHING_BROWSER_OK tests=19` |
+| `& ./tools/dev.ps1 verify -Module plugins/teaching -Offline` | 开工前 13 项，收尾 28 项，零失败、错误或跳过 |
+
+日常样本覆盖 6 项 MOOC 小测和 6 项作业，等待陈旧列表更新，浏览器重启后 12 项全相同。雨课堂从 20 条滚动到 30 条，只有一个有效开课提示，0 条作业混入。另从合成表格选择 3 条可见课后任务，区分未交卷、已交卷和未知进度，排除隐藏行及表外开课提示。
+
+四个缺陷先用合成回归复现再修复，涉及登录遮罩下残留内容、其他课程分区的同名卡片、分行互评截止误作提交截止、旁栏开课提示误归属。完整套件另测临时登录恢复、空列表、同名异期和同日不同任务、选中筛选与面板不一致、动作入口拦截等。
+
+尚未验证真实站点模板和路由、正式应用接线、加密库提交及提醒投递。这里读取的是列表元数据，不能把 `item.body()` 的状态摘要当成题干、作业要求或提交凭证。没有进入真实课程、获取题目、调用外部模型、选择文件、提交或签到。当前没有需要用户处理的事项。
+
 ## 02 接续 Q、R、S
 
 按 01 的最新分工仅维护本模块。原有构造器、插件 ID、读取方法及游标格式不变。优先使用这里的新增说明，下方保留 04 原始交接作为基线。

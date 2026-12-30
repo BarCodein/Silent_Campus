@@ -56,7 +56,9 @@ class TeachingBoundaryTest {
             assertFalse(TeachingRoutes.allowed(host + path, true, false, hosts), path);
         }
         for (String path : List.of("api/submit", "api/start", "api/%73ubmit", "api/updateProgress",
-                "api/room?answer=5", "api/enterClass", "api/join", "api/delete", "api/room?url=https://x.invalid")) {
+                "api/room?answer=5", "api/enterClass", "api/join", "api/delete", "api/room?url=https://x.invalid",
+                "api/classroom/42", "api/beginTest", "course/attempt", "api/openQuiz", "api/clock-in",
+                "api/quiz/question", "api/punchIn")) {
             assertFalse(ChromeTeachingReader.allowed(ChromeTeachingReader.MOOC + path, true, false));
         }
         for (String bad : List.of("*.icourse163.org", "x.icourse163.org.evil.invalid", "www.yuketang.cn:443", "localhost")) {

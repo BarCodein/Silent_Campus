@@ -10,6 +10,7 @@ final class TeachingRoutes {
     private static final Pattern ACTION = Pattern.compile(
             "lesson|(?:^|[/#?&=])enter|signin|check.?in|attendance|submit|chat|message|answer|exam|join|live"
                     + "|logout|register|delete|publish|upload|enroll|startquiz|starttest|handin|redirect|callback"
+                    + "|begin(?:quiz|test|homework)|open(?:quiz|test|room)|question|attempt|classroom|punch.?in|clock.?in"
                     + "|(?:^|[/#?&=])(?:save|update|write|create|remove|send|commit|mark|start|finish|post|attend|launch|play)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern STATIC_PATH = Pattern.compile(
