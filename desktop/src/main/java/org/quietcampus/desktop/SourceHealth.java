@@ -15,6 +15,10 @@ record SourceHealth(SourceKey key, Optional<SourceState> state, int count, Sourc
     }
 
     static String name(SourceKey key) {
+        if (key.pluginId().equals("dingtalk") && key.account().equals("school")) {
+            if (key.scope().matches("direct-[0-9]+")) return "钉钉私聊 " + key.scope().substring(7);
+            if (key.scope().matches("group-[0-9]+")) return "钉钉群聊 " + key.scope().substring(6);
+        }
         if (key.equals(Agenda.DEMO)) {
             return "演示课程";
         }

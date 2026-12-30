@@ -245,11 +245,19 @@ final class Agenda {
 
     /** 简报不受今日窗口限制。已纳入任务的依据仍可在收件箱单独核对。 */
     List<AgendaEntry> briefing(ZonedDateTime now, String query, boolean deadlinesOnly) {
+        var conversations = new HashSet<ItemKey>();
+        for (var row : entries) {
+            if (row.flags().filter(MessageFlags::conversationRule).isPresent()) conversations.addAll(row.evidence());
+        }
         var terms = query.toLowerCase(Locale.ROOT).strip().split("(?U)\\s+");
         return entries.stream()
                 .filter(entry -> !entry.silent())
-                .filter(entry -> entry.rank(now) == AgendaEntry.Rank.BRIEFING)
-                .filter(entry -> entry.localTask() || !linked.containsKey(entry.evidence().getFirst()))
+                .filter(entry -> {
+                    if (entry.flags().filter(MessageFlags::conversationRule).isPresent()) return true;
+                    if (entry.rank(now) != AgendaEntry.Rank.BRIEFING) return false;
+                    return entry.localTask() ? entry.evidence().stream().noneMatch(conversations::contains)
+                            : !linked.containsKey(entry.evidence().getFirst());
+                })
                 .filter(entry -> (!deadlinesOnly || entry.due().isPresent()) && entry.matches(terms, now))
                 .sorted(Comparator.comparing((AgendaEntry entry) -> entry.due().orElse(Instant.MAX))
                         .thenComparing(entry -> entry.observed().orElse(Instant.MIN), Comparator.reverseOrder())

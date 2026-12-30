@@ -50,6 +50,30 @@ class CourseConnectorHostTest {
     private final List<CourseConnector> factories = List.of(mooc, lesson);
     private final Screen screen = new Screen();
 
+    @Test void authorizedDirectoryAndProductionHostSkipPausedSectionEvenWithSavedBinding() throws Exception {
+        var requests = new java.util.ArrayList<String>();
+        var fake = new SyntheticCourses("mooc") {
+            @Override public Match match(Selection selection) {
+                requests.add(selection.section());
+                return new Match("test", selection.courseHint(), "term");
+            }
+        };
+        java.nio.file.Files.createDirectories(dir.resolve("MOOC-P0/Chrome"));
+        CourseDirectoryCheck.check(fake, dir, CLOCK);
+        assertEquals(List.of("mooc"), requests);
+        try (var db = new PrivateWorkspace(dir.resolve("private.qc"), KEY)) {
+            db.putMetadata(CLASS.metadata(), "preserve");
+            try (var host = new CourseConnectorHost(db, CLOCK, dir, List.of(fake), false)) {
+                assertFalse(host.scopes().contains(CLASS.source));
+                assertFalse(host.labels().containsKey(CLASS.source));
+                assertTrue(host.options().stream().noneMatch(option -> option.id().equals("spoc")));
+                assertThrows(org.quietcampus.api.InputFailure.class, () -> host.find("spoc", UUID.randomUUID()));
+                assertEquals(List.of("mooc"), requests);
+                assertEquals("preserve", db.metadata(CLASS.metadata()).orElseThrow());
+            }
+        }
+    }
+
     private static final class Screen implements PersonalHost.Screen {
         final LinkedBlockingQueue<WorkspaceSnapshot> frames = new LinkedBlockingQueue<>();
         final LinkedBlockingQueue<String> alerts = new LinkedBlockingQueue<>();

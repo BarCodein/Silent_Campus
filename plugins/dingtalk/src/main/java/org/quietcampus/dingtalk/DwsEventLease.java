@@ -24,6 +24,7 @@ final class DwsEventLease {
 
     private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_][a-zA-Z0-9_-]{0,255}");
     private static final Set<String> PREVIEW_FIELDS = Set.of("action", "identity", "subscribe_id");
+    private static final Set<String> EXPLICIT_PREVIEW = Set.of("action", "identity", "subscribe_id", "all", "dry_run");
     // The listener allows 65 s for shutdown. Leave 15 s for pipe draining, late readiness
     // and consumer exit, and reserve one full 10 s control request before each read-back.
     private static final long LAST_CHECK_START = TimeUnit.SECONDS.toNanos(40);
@@ -133,8 +134,14 @@ final class DwsEventLease {
         try {
             // In DWS 1.0.74 action and identity are descriptive strings, not a second target.
             var root = DwsHistoryDecoder.parse(preview.output());
-            return id.equals(root.get("subscribe_id")) && PREVIEW_FIELDS.containsAll(root.keySet())
-                    && root.values().stream().allMatch(value -> value instanceof String text
+            // Some clients explicitly include both flags. Require a single-target dry run,
+            // rejecting omitted partners, strings masquerading as booleans and extra targets.
+            if (!id.equals(root.get("subscribe_id"))) return false;
+            if (!PREVIEW_FIELDS.containsAll(root.keySet())
+                    && !(EXPLICIT_PREVIEW.equals(root.keySet()) && Boolean.FALSE.equals(root.get("all"))
+                    && Boolean.TRUE.equals(root.get("dry_run")))) return false;
+            return root.keySet().stream().filter(PREVIEW_FIELDS::contains).map(root::get)
+                    .allMatch(value -> value instanceof String text
                             && !text.isBlank() && !text.contains("--all")
                             && text.chars().noneMatch(Character::isISOControl)
                             && StandardCharsets.UTF_8.newEncoder().canEncode(text));

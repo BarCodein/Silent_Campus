@@ -11,6 +11,7 @@ import org.quietcampus.core.MessageDecision.Delivery;
 import org.quietcampus.core.SourceState;
 import org.quietcampus.core.TaskProcessor;
 import org.quietcampus.desktop.FocusStats;
+import org.quietcampus.desktop.GroupMode;
 import org.quietcampus.desktop.InboxMark;
 import org.quietcampus.desktop.MessageFlags;
 import org.quietcampus.dingtalk.AttendanceCard;
@@ -45,7 +46,9 @@ final class PersonalTimeline {
     private static final String GROUPS = "workspace.labels";
     private final PrivateWorkspace db;
     private final Clock clock;
-    private final Map<SourceKey, DwsBinding> bindings;
+    private Map<SourceKey, DwsBinding> bindings;
+    private final boolean chatRules;
+    private final Map<SourceKey, GroupMode> modes = new HashMap<>();
     private Map<SourceKey, String> courses = Map.of();
     private final Map<SourceKey, Long> projected = new HashMap<>();
     private final Map<SourceKey, List<RawItem>> pages = new HashMap<>();
@@ -65,6 +68,11 @@ final class PersonalTimeline {
     private long revision;
 
     PersonalTimeline(PrivateWorkspace db, Map<SourceKey, DwsBinding> bindings, Clock clock) {
+        this(db, bindings, clock, false);
+    }
+
+    PersonalTimeline(PrivateWorkspace db, Map<SourceKey, DwsBinding> bindings, Clock clock, boolean chatRules) {
+        this.chatRules = chatRules;
         this.db = db;
         this.messages = new PrivateMessageStore(db);
         this.bindings = Map.copyOf(bindings);
@@ -78,6 +86,74 @@ final class PersonalTimeline {
         }, (version, changes) -> db.updateMetadata(version, changes, Set.of()));
         groups = db.metadata(GROUPS).map(LocalGroups::new).orElseGet(LocalGroups::new);
         configure(WorkspacePreferences.load(db));
+        if (chatRules) {
+            bindings.forEach((key, chat) -> {
+                if (chat.kind() == DwsBinding.Kind.GROUP) {
+                    modes.put(key, db.metadata(modeKey(key)).map(GroupMode::valueOf).orElse(GroupMode.NORMAL));
+                }
+            });
+            // Upgrade old workspaces without ringing again for the historical inbox.
+            if (db.metadata("dingtalk.rules.v1").isEmpty()) {
+                bindings.keySet().forEach(key -> processor.suppressHistory(db.inbox().items(key)));
+                persist();
+                db.putMetadata("dingtalk.rules.v1", "1");
+            }
+        }
+    }
+
+    private static String modeKey(SourceKey source) {
+        return "chat.mode." + UUID.nameUUIDFromBytes(String.join("\0", source.pluginId(), source.account(),
+                source.scope()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    void setGroupMode(SourceKey source, GroupMode expected, GroupMode desired) {
+        if (expected == null || expected != modes.get(source)) throw new ConcurrentModificationException();
+        if (desired == expected) return;
+        processor.suppressHistory(db.inbox().items(source));
+        persist();
+        db.putMetadata(modeKey(source), desired.name());
+        modes.put(source, desired);
+        projected.remove(source);
+    }
+
+    void replaceChats(ChatScope.Change change) {
+        var next = change.next().bindings();
+        var labels = new LocalGroups(groups.exportState());
+        change.names().forEach((key, name) -> {
+            if (!name.isBlank() && name.length() <= 128) {
+                labels.assign(key, Optional.empty(), new LocalGroups.Labels(false, false, Optional.of(name)));
+            }
+        });
+        var version = db.metadataBatch(Set.of(GROUPS, ChatScope.KEY)).version();
+        db.updateMetadata(version, Map.of(GROUPS, labels.exportState(), ChatScope.KEY, change.next().encode()), Set.of());
+        groups = labels;
+        for (var source : bindings.keySet()) {
+            if (next.containsKey(source)) continue;
+            for (var item : pages.getOrDefault(source, List.of())) {
+                seen.remove(item.key());
+                flags.remove(item.key());
+                originals.remove(item.key());
+                metadata.remove(item.key());
+            }
+            projected.remove(source);
+            pages.remove(source);
+            modes.remove(source);
+        }
+        bindings = next;
+        next.forEach((key, b) -> {
+            if (b.kind() == DwsBinding.Kind.GROUP) modes.putIfAbsent(key, GroupMode.NORMAL);
+        });
+    }
+
+    private Delivery delivery(SourceKey key, PrivateMessageStore.Facts facts, Delivery fallback) {
+        if (outgoing(facts)) return Delivery.SILENT;
+        if (!chatRules || !bindings.containsKey(key)) return fallback;
+        if (bindings.get(key).kind() == DwsBinding.Kind.DIRECT) return Delivery.URGENT;
+        return switch (modes.get(key)) {
+            case IMPORTANT -> Delivery.URGENT;
+            case NORMAL -> Delivery.BRIEFING;
+            case MUTED -> Delivery.SILENT;
+        };
     }
 
     WorkspaceSettings settings() {
@@ -123,8 +199,8 @@ final class PersonalTimeline {
                 }
                 var facts = metadata.get(item.key());
                 var context = context(item, facts);
-                var before = outgoing(facts) ? Delivery.SILENT : current.evaluate(item, context).delivery();
-                var after = outgoing(facts) ? Delivery.SILENT : proposed.evaluate(item, context).delivery();
+                var before = delivery(item.key().source(), facts, current.evaluate(item, context).delivery());
+                var after = delivery(item.key().source(), facts, proposed.evaluate(item, context).delivery());
                 total++;
                 if (before == Delivery.URGENT) urgentBefore++;
                 if (after == Delivery.URGENT) urgentAfter++;
@@ -145,7 +221,8 @@ final class PersonalTimeline {
 
     void apply(WorkspaceCommand.Settings command) {
         var value = command.settings();
-        if (!WorkspacePreferences.rules(value).equals(WorkspacePreferences.rules(settings))) {
+        if (!WorkspacePreferences.rules(value).equals(WorkspacePreferences.rules(settings))
+                || chatRules && value.remindersEnabled() != settings.remindersEnabled()) {
             pages.values().forEach(processor::suppressHistory);
             persist();
         }
@@ -154,6 +231,7 @@ final class PersonalTimeline {
     }
 
     boolean allowsImmediate(RawItem item) {
+        if (chatRules && bindings.containsKey(item.key().source())) return !processor.historySuppressed(item);
         return processor.allowsImmediate(item);
     }
 
@@ -185,6 +263,7 @@ final class PersonalTimeline {
     }
 
     private TaskStore.Snapshot requireCurrent(Task task) {
+        requireVisible(task);
         var current = db.tasks().find(task.id()).orElseThrow(ConcurrentModificationException::new);
         if (!current.task().equals(task)) throw new ConcurrentModificationException();
         return current;
@@ -235,7 +314,14 @@ final class PersonalTimeline {
     }
 
     void apply(WorkspaceCommand.Status command) {
+        requireVisible(command.task());
         new LocalTaskActions(db.tasks()).setStatus(command.task(), command.target());
+    }
+
+    private void requireVisible(Task task) {
+        if (task.evidence().stream().anyMatch(k -> !bindings.containsKey(k.source()) && !courses.containsKey(k.source()))) {
+            throw new ConcurrentModificationException();
+        }
     }
 
     void apply(WorkspaceCommand.Deadline command) {
@@ -302,14 +388,18 @@ final class PersonalTimeline {
                 case MEMBER_RECEIPT_CANDIDATE -> MessageFlags.CardHint.MEMBER_RECEIPT;
                 case UNCLASSIFIED -> MessageFlags.CardHint.NONE;
             };
+            boolean managed = chatRules && bindings.containsKey(source);
+            var sentAt = facts == null ? Optional.<Instant>empty() : Optional.of(facts.sentAt());
             if (outgoing(facts)) {
-                changes.put(item.key(), new MessageFlags(false, false, false, Delivery.SILENT, hint));
+                boolean direct = managed && bindings.get(source).kind() == DwsBinding.Kind.DIRECT;
+                changes.put(item.key(), new MessageFlags(direct, false, false, Delivery.SILENT, hint, managed, sentAt));
                 continue;
             }
             var context = context(item, facts);
             var result = processor.project(item, context);
             changes.put(item.key(), new MessageFlags(context.privateChat(), context.mentioned(),
-                    context.importantContact() || context.teacher(), result.delivery(), hint));
+                    context.importantContact() || context.teacher(), delivery(source, facts, result.delivery()),
+                    hint, managed, sentAt));
         }
         persist();
         seen.putAll(marks.observe(items));
@@ -338,13 +428,16 @@ final class PersonalTimeline {
             var label = course ? new SourcePreferences(courses.get(source), false, false) : preferences(source);
             activity.put(source, new SourceActivity(paused.contains(source), busy.contains(source), true,
                     live.getOrDefault(source, SourceActivity.Live.OFF), label, !course,
-                    !course && bindings.get(source).kind() == DwsBinding.Kind.DIRECT));
+                    !course && bindings.get(source).kind() == DwsBinding.Kind.DIRECT, Optional.ofNullable(modes.get(source))));
             items.addAll(pages.get(source));
         }
         items.sort(Comparator.comparingLong(RawItem::revision).reversed()
                 .thenComparing(item -> item.key().source().scope()).thenComparing(item -> item.key().localId()));
         var tasks = updates.snapshot().stream()
-                .filter(task -> task.evidence().stream().allMatch(key -> included.contains(key.source()))).toList();
+                .filter(task -> task.evidence().stream().allMatch(key -> included.contains(key.source())))
+                .filter(task -> task.evidence().isEmpty() || processor.isFollowUp(task)
+                        || task.evidence().stream().anyMatch(key -> modes.get(key.source()) != GroupMode.MUTED))
+                .toList();
         var candidates = new HashMap<UUID, List<Instant>>();
         var editable = new HashMap<ItemKey, UUID>();
         for (var task : tasks) {

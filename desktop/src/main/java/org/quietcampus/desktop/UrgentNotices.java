@@ -48,7 +48,8 @@ final class UrgentNotices {
         Optional<String> summary(WorkspaceSnapshot data, InboxMark mark) {
             var flags = data.flags().get(key);
             if (mark.read() || mark.archived() || flags == null || flags.delivery() != MessageDecision.Delivery.URGENT
-                    || data.tasks().stream().anyMatch(task -> task.evidence().contains(key))) {
+                    || flags.conversationRule() && data.activity().get(key.source()).paused()
+                    || !flags.conversationRule() && data.tasks().stream().anyMatch(task -> task.evidence().contains(key))) {
                 return Optional.empty();
             }
             // 即使允许显示任务标题，私聊弹窗也不带正文、标题、来源和联系人。

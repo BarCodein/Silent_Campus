@@ -54,6 +54,15 @@ final class PersonalReminders {
         var items = new HashMap<ItemKey, RawItem>();
         for (var item : snapshot.items()) items.put(item.key(), item);
         for (var task : snapshot.tasks()) {
+            // Managed conversations always notify by message revision. Only a user-created
+            // follow-up has its own deadline, even if an automatic task would be imminent.
+            boolean chat = task.evidence().stream().anyMatch(k -> snapshot.flags().containsKey(k)
+                    && snapshot.flags().get(k).conversationRule());
+            if (chat) {
+                boolean manual = task.evidence().stream().anyMatch(k -> snapshot.inbox().containsKey(k)
+                        && snapshot.inbox().get(k).followUp().filter(task.id()::equals).isPresent());
+                if (!manual || !imminent.contains(task.id())) continue;
+            }
             kept.addAll(task.evidence());
             if (task.status() != Task.Status.OPEN && task.status() != Task.Status.NEEDS_CONFIRMATION) continue;
             if (task.dueAt().filter(due -> !due.isAfter(clock.instant())).isPresent()) continue;
@@ -72,6 +81,8 @@ final class PersonalReminders {
             var mark = snapshot.inbox().get(item.key());
             if (mark != null && (mark.read() || mark.archived())) continue;
             var source = item.key().source();
+            if (snapshot.flags().get(item.key()).conversationRule()
+                    && (!snapshot.settings().remindersEnabled() || snapshot.activity().get(source).paused())) continue;
             boolean notice = PersonalTimeline.classroomNotice(item);
             if (notice && (snapshot.activity().get(source).paused()
                     || item.dueAt().map(due -> !clock.instant().isBefore(due))

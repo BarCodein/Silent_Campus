@@ -92,6 +92,12 @@ final class WorkspaceTools {
                 paragraph("每行一条，保存后由本地规则处理。清空可移除自定义关键词。", "muted"), keywords,
                 paragraph("静默关键词", "section-title"),
                 paragraph("降低普通消息的打扰。直接提及、重要联系人和行动要求等仍由本地规则判断。", "muted"), muted);
+        if (services.chats().isPresent()) {
+            urgentPrivate.setDisable(true);
+            urgentMention.setDisable(true);
+            urgentImportant.setDisable(true);
+            editor.getChildren().add(7, paragraph("钉钉优先使用会话规则。开启通知后，私聊和白名单群即时提醒。请在“来源”中管理群名单。下方关键词不改变钉钉的投递方式。", "accent-text"));
+        }
         if (services.backup() != null) {
             form.getChildren().add(new WorkspaceBackup(services.backup(), services.backupChooser(), busy, feedback));
         }

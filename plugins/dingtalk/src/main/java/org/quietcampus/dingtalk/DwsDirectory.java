@@ -66,21 +66,35 @@ public final class DwsDirectory implements AutoCloseable {
 
     /** Calling this method is the first remote operation. Only call after explicit UI consent. */
     public synchronized List<Option> load() throws InputFailure, InterruptedException {
-        return load(null);
+        return load(null, false, java.util.Set.of());
     }
 
     /** Restrict the directory and the confirmation read to private chats in the enrolled account. */
     public synchronized List<Option> loadDirectFor(DwsBinding enrolled) throws InputFailure, InterruptedException {
-        return load(new Account(enrolled.organizationId(), enrolled.userId()));
+        return load(new Account(enrolled.organizationId(), enrolled.userId()), true, java.util.Set.of());
     }
 
-    private List<Option> load(Account expected) throws InputFailure, InterruptedException {
+    /** Re-check the account before reading either directory. Keep hidden rows for ambiguity checks. */
+    public synchronized List<Option> additionsFor(DwsBinding owner, Collection<DwsBinding> active)
+            throws InputFailure, InterruptedException {
+        var excluded = new HashSet<String>();
+        for (var row : active) {
+            if (!row.userId().equals(owner.userId()) || !row.organizationId().equals(owner.organizationId())) {
+                throw invalid();
+            }
+            excluded.add(row.conversationId());
+        }
+        return load(new Account(owner.organizationId(), owner.userId()), false, excluded);
+    }
+
+    private List<Option> load(Account expected, boolean directOnly, java.util.Set<String> excluded)
+            throws InputFailure, InterruptedException {
         if (closed) throw invalid();
         choices = Map.of();
         owner = null;
         var account = account();
-        directOnly = expected != null;
-        if (directOnly && !expected.equals(account)) throw invalid();
+        this.directOnly = directOnly;
+        if (expected != null && !expected.equals(account)) throw invalid();
         var entries = directory(account);
         ensureCurrent(account);
         var index = new LinkedHashMap<UUID, Entry>();
@@ -88,6 +102,7 @@ public final class DwsDirectory implements AutoCloseable {
         for (var entry : entries.values()) {
             var id = UUID.randomUUID();
             index.put(id, entry);
+            if (excluded.contains(entry.conversation())) continue;
             options.add(new Option(id, entry.name(), entry.kind()));
         }
         choices = Map.copyOf(index);

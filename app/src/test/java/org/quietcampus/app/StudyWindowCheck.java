@@ -65,7 +65,10 @@ public final class StudyWindowCheck {
         Path directory = Files.createDirectory(Path.of(args[0]).toAbsolutePath());
         try {
             var checks = new StudyWindowCheck(directory);
-            if (Boolean.getBoolean("qc.onlyCourseWindows")) {
+            if (Boolean.getBoolean("qc.onlyChatWindows")) {
+                Platform.startup(() -> Platform.setImplicitExit(false));
+                checks.verifyChatCenter();
+            } else if (Boolean.getBoolean("qc.onlyCourseWindows")) {
                 Platform.startup(() -> Platform.setImplicitExit(false));
                 checks.verifyLiveCourses();
             } else {
@@ -685,6 +688,96 @@ public final class StudyWindowCheck {
             handle.close();
             handle.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
         }
+    }
+
+    private void verifyChatCenter() throws Exception {
+        var fixture = new ChatFixture(directory);
+        fixture.add(ChatFixture.GROUP, "group", "今天实验室开放", false);
+        fixture.add(ChatFixture.DIRECT, "private", "请在今天 23:59 前提交实验作业", false);
+        var host = fixture.host();
+        var window = host.open();
+        try {
+            window.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            until("private popup", () -> Window.getWindows().stream().anyMatch(w -> w instanceof Stage s
+                    && s.getTitle().equals("QuietCampus · 紧急提醒") && s.isShowing()
+                    && s.getScene().getRoot().lookupAll(".label").stream()
+                    .anyMatch(n -> n instanceof Label l && l.getText().equals("有紧急消息待查看"))));
+            clickText("查看原文");
+            clickText("标为已读");
+            expect("feedback", "已标为已读");
+            selectChoice("inbox-category", "私聊");
+            rowCount(1);
+            selectChoice("inbox-folder", "未读");
+            rowCount(0);
+            selectChoice("inbox-category", "普通群");
+            rowCount(1);
+            clickText("来源");
+            click("manage-chats");
+            expect("chat-count", "2 / 64");
+            selectChoice("group-mode-2", "白名单群 · 即时提醒");
+            click("save-mode-2");
+            until("mode saved", () -> node("chat-close") != null && !node("chat-close").isDisabled());
+            if (fixture.loads.get() != 0) throw new AssertionError("Directory read without consent");
+            click("chat-load");
+            click("chat-add-0");
+            expect("chat-count", "3 / 64");
+            screenshot("chat-manager", "chat-count");
+            click("chat-review");
+            clickText("返回修改");
+            click("chat-review");
+            click("chat-confirm");
+            until("selection committed", () -> !visible("chat-close"));
+            clickText("收件箱");
+            selectChoice("inbox-category", "白名单群");
+            rowCount(1);
+            screenshot("chat-inbox", "entries");
+        } finally {
+            window.close();
+            window.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
+        fixture.advance(30);
+        var reopened = fixture.host().open();
+        try {
+            reopened.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            clickText("收件箱");
+            selectChoice("inbox-category", "私聊");
+            selectChoice("inbox-folder", "已读");
+            rowCount(1);
+            clickText("来源");
+            click("manage-chats");
+            expect("chat-count", "3 / 64");
+            click("chat-stop-0");
+            click("chat-review");
+            click("chat-confirm");
+            until("stopped", () -> !visible("chat-close"));
+            click("manage-chats");
+            expect("chat-count", "2 / 64");
+            click("chat-close");
+            until("no replay", () -> Window.getWindows().stream().noneMatch(w -> w instanceof Stage s
+                    && s.getTitle().equals("QuietCampus · 紧急提醒") && s.isShowing()));
+        } finally {
+            reopened.close();
+            reopened.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
+        System.out.println("CHAT_WINDOWS_OK checks=" + checks + " directoryReads=" + fixture.loads.get());
+    }
+
+    private void selectChoice(String id, String label) throws Exception {
+        until(id + " " + label, () -> {
+            if (!(node(id) instanceof javafx.scene.control.ChoiceBox<?> c) || !visible(c) || c.isDisabled()) return false;
+            for (int index = 0; index < c.getItems().size(); index++) {
+                if (label.equals(c.getItems().get(index).toString())) {
+                    c.getSelectionModel().select(index);
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    private void rowCount(int size) throws Exception {
+        until("filtered rows " + size, () -> node("entries") instanceof javafx.scene.control.ListView<?> rows
+                && rows.getItems().size() == size);
     }
 
     private static Stage study() {

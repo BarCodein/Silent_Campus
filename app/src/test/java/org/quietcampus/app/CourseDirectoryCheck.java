@@ -34,15 +34,45 @@ public final class CourseDirectoryCheck {
         if (!root.isAbsolute() || !root.equals(root.normalize())) throw new IllegalStateException("Invalid root");
         var clock = Clock.system(ZoneId.of("Asia/Shanghai"));
         try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
-            var results = factories.stream().map(factory -> workers.submit(() -> check(factory, root, clock))).toList();
+            var results = factories.stream().map(factory -> workers.submit(() -> {
+                var diagnostics = new Diagnostics();
+                CourseConnector target = switch (factory.id()) {
+                    case "mooc" -> org.quietcampus.mooc.MoocConnector.withDiagnostics(diagnostics::record);
+                    case "yuketang" -> org.quietcampus.yuketang.YuketangConnector.withDiagnostics(diagnostics::record);
+                    default -> throw new IllegalArgumentException();
+                };
+                check(target, root, clock);
+                diagnostics.report(target.id());
+            })).toList();
             for (var result : results) result.get();
         }
     }
 
-    private static void check(CourseConnector factory, Path root, Clock clock) {
+    /** Never print arbitrary keys or data returned from a live page. */
+    private static final class Diagnostics {
+        private final java.util.Map<String, Long> counts = new java.util.TreeMap<>();
+        private String stage = "NONE";
+
+        synchronized void record(String key, Integer value) {
+            if (key == null || value == null || value < 0) return;
+            switch (key) {
+                case "PROFILE", "LAUNCH", "HOME", "DIRECTORY", "IDENTITY", "CANDIDATE", "DETAIL", "RECORDS" ->
+                        stage = key;
+                case "CLOSE", "BLOCK_DOCUMENT", "BLOCK_METHOD", "BLOCK_RESOURCE", "BLOCK_SOCKET",
+                        "MATCH_COUNT", "ROW_COUNT", "TIMEOUT" -> counts.merge(key, value.longValue(), Long::sum);
+                default -> { }
+            }
+        }
+
+        synchronized void report(String platform) {
+            System.out.println("DIRECTORY_DIAGNOSTICS platform=" + platform + " last=" + stage + " " + counts);
+        }
+    }
+
+    static void check(CourseConnector factory, Path root, Clock clock) {
         var profile = root.resolve(factory.id().equals("mooc") ? "MOOC-P0" : "Yuketang-P0").resolve("Chrome");
         Optional<String> account = Optional.empty();
-        for (var slot : CourseConnectorHost.Slot.values()) {
+        for (var slot : List.of(CourseConnectorHost.Slot.PUBLIC, CourseConnectorHost.Slot.LESSON)) {
             if (!slot.platform.equals(factory.id())) continue;
             long start = System.nanoTime();
             String outcome;

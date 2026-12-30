@@ -38,6 +38,8 @@ public interface WorkspaceHost extends AutoCloseable {
 
     default Optional<WorkspaceCourses> courses() { return Optional.empty(); }
 
+    default Optional<WorkspaceChats> chats() { return Optional.empty(); }
+
     default boolean supportsRulePreview() { return false; }
 
     /** 只读比较，不保存草稿、不投递消息、不触发平台操作。 */

@@ -60,6 +60,21 @@ class DwsDirectoryTest {
         }
     }
 
+    @Test void additionsRequireSameAccountBeforeDirectoryAndHideCurrentSelections() throws Exception {
+        var fixture = new Fixture();
+        var owner = new DwsBinding("org", "user", DwsBinding.Kind.GROUP, "class", "class");
+        try (var directory = new DwsDirectory(fixture)) {
+            var choices = directory.additionsFor(owner, List.of(owner));
+            assertEquals(1, choices.size());
+            assertEquals(DwsBinding.Kind.DIRECT, choices.getFirst().kind());
+            fixture.calls.clear();
+            fixture.auth = AUTH.replace("user_id\":\"user", "user_id\":\"other");
+            assertThrows(InputFailure.class, () -> directory.additionsFor(owner, List.of()));
+            assertEquals(List.of("status"), fixture.calls);
+            assertThrows(InputFailure.class, () -> directory.resolve(choices));
+        }
+    }
+
     @Test void noReadBeforeLoadAndNoUnselectedLookup() throws Exception {
         var fixture = new Fixture();
         var directory = new DwsDirectory(fixture);

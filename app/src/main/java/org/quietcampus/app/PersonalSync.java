@@ -44,6 +44,8 @@ final class PersonalSync implements AutoCloseable {
     private final Set<SourceKey> running = new HashSet<>();
     private final Map<SourceKey, SourceRefresh> active = new ConcurrentHashMap<>();
     private final Set<SourceKey> sources;
+    private final ManagedChatInput chats;
+    private ChatDirectory directory;
     private final CourseSources courses;
     private final CourseConnectorHost teaching;
     private final Set<SourceKey> reading = new HashSet<>();
@@ -59,8 +61,36 @@ final class PersonalSync implements AutoCloseable {
 
     static PersonalSync live(Path executable, PersonalVault.Profile profile, PrivateWorkspace db, Clock clock,
                              CourseConnectorHost teaching) {
-        return connected(new DwsHistoryReader(executable, profile.bindings()), profile.bindings().keySet(),
-                db, clock, profile.since(), new DwsEvents(executable, profile.bindings()), teaching);
+        var scope = ChatScope.read(db, profile);
+        var inbox = new DingTalkInbox(db);
+        var input = new ManagedChatInput(scope, rows -> new DwsHistoryReader(executable, rows), clock, inbox);
+        var directory = ChatDirectory.live(executable, clock, profile.bindings().values().iterator().next(), input::scope);
+        return managed(input, inbox, clock, new DwsEvents(executable, scope.bindings()), teaching, directory);
+    }
+
+    static PersonalSync managed(ManagedChatInput input, DingTalkInbox inbox, Clock clock, DwsEvents events,
+                                CourseConnectorHost teaching, ChatDirectory directory) {
+        var sync = new PersonalSync(input, input.scope().entries().keySet(), inbox, clock, events,
+                LIMITS, null, CourseSources.NONE, teaching);
+        sync.directory = Objects.requireNonNull(directory);
+        return sync;
+    }
+
+    ChatDirectory directory() { return directory; }
+    ChatScope chatScope() { return chats.scope(); }
+
+    synchronized void replaceChats(ChatScope next, Runnable save) {
+        if (closed) throw new IllegalStateException("Closed workspace");
+        var old = chatScope().entries().keySet();
+        chats.replace(next, save);
+        for (var key : old) {
+            if (!next.entries().containsKey(key)) {
+                setEnabled(key, false);
+                sources.remove(key);
+            }
+        }
+        if (events != null) events.replaceBindings(next.bindings());
+        sources.addAll(next.entries().keySet());
     }
 
     static PersonalSync connected(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db,
@@ -104,7 +134,7 @@ final class PersonalSync implements AutoCloseable {
         this(input, sources, inbox, clock, null, LIMITS, null, CourseSources.NONE, null);
     }
 
-    private PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
+    private PersonalSync(org.quietcampus.api.PullInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
                          DwsEvents events, SyncScheduler.Limits limits, Predicate<SourceKey> admission, CourseSources courses,
                          CourseConnectorHost teaching) {
         this.limits = Objects.requireNonNull(limits);
@@ -118,7 +148,8 @@ final class PersonalSync implements AutoCloseable {
         var all = new HashSet<>(sources);
         all.addAll(courses.labels().keySet());
         if (teaching != null) all.addAll(teaching.scopes());
-        this.sources = Set.copyOf(all);
+        this.chats = input instanceof ManagedChatInput managed ? managed : null;
+        this.sources = all;
         var providers = new java.util.ArrayList<CampusPlugin>();
         providers.add(input);
         providers.addAll(courses.inputs());
@@ -240,6 +271,7 @@ final class PersonalSync implements AutoCloseable {
     public synchronized void close() {
         if (closed) return;
         closed = true;
+        if (directory != null) directory.discard();
         if (events != null) events.close();
         active.values().forEach(SourceRefresh::close);
         active.clear();

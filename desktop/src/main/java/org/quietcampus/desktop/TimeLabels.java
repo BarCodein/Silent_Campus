@@ -25,11 +25,15 @@ final class TimeLabels {
     }
 
     static String collected(Instant value, ZonedDateTime now) {
+        return "采集  " + shortTime(value, now);
+    }
+
+    static String shortTime(Instant value, ZonedDateTime now) {
         var local = value.atZone(now.getZone());
         if (local.toLocalDate().equals(now.toLocalDate())) {
-            return "采集  " + TIME.format(local);
+            return TIME.format(local);
         }
-        return "采集  " + (now.getYear() == local.getYear() ? MONTH_DAY : DATE).format(local);
+        return (now.getYear() == local.getYear() ? MONTH_DAY : DATE).format(local);
     }
 
     static String due(Optional<Instant> due, ZonedDateTime now) {

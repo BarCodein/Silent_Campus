@@ -70,7 +70,7 @@ public final class TaskProcessor {
      */
     public synchronized boolean allowsImmediate(RawItem item) {
         var key = key(item.key());
-        if (item.revision() <= state.quietThrough.getOrDefault(key, -1L)) return false;
+        if (historySuppressed(item)) return false;
         UUID owner = state.owners.get(key);
         if (owner == null) {
             Stamp inactive = state.inactive.get(key);
@@ -80,6 +80,11 @@ public final class TaskProcessor {
         return item.revision() > fact.stamp().revision()
                 || item.revision() == fact.stamp().revision()
                 && (fact.state() == State.ACTIVE || fact.state() == State.MANUAL);
+    }
+
+    /** Explicit history barrier only, independent of whether an automatic task is still open. */
+    public synchronized boolean historySuppressed(RawItem item) {
+        return item.revision() <= state.quietThrough.getOrDefault(key(item.key()), -1L);
     }
 
     /**

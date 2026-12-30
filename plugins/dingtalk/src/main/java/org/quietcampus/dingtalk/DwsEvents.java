@@ -37,7 +37,7 @@ public final class DwsEvents implements AutoCloseable {
         DwsEventLease prepare(DwsBinding binding) throws InputFailure, InterruptedException;
     }
 
-    private final Map<SourceKey, DwsBinding> bindings;
+    private Map<SourceKey, DwsBinding> bindings;
     private final Map<SourceKey, Listener> listeners = new HashMap<>();
     private final Set<Listener> running = new HashSet<>();
     private final Transport transport;
@@ -46,6 +46,13 @@ public final class DwsEvents implements AutoCloseable {
 
     public DwsEvents(Path path, Map<SourceKey, DwsBinding> bindings) {
         this(bindings, live(path), new DwsProcess(path, Duration.ofSeconds(10), 262144)::prepare);
+    }
+
+    /** Passive read-back of authenticated event status. Never takes over or stops another client. */
+    public static void requireIdle(Path path, DwsBinding binding) throws InputFailure, InterruptedException {
+        var process = new DwsProcess(path, Duration.ofSeconds(15), 262144);
+        process.verify(binding);
+        process.prepare(binding);
     }
 
     private static Transport live(Path path) {
@@ -97,6 +104,16 @@ public final class DwsEvents implements AutoCloseable {
     public synchronized State state(SourceKey source) {
         var listener = listeners.get(source);
         return listener == null ? State.STOPPED : listener.state;
+    }
+
+    /** Call stop on removed listeners first. Existing listeners must keep their exact targets. */
+    public synchronized void replaceBindings(Map<SourceKey, DwsBinding> replacements) {
+        var copy = Map.copyOf(replacements);
+        if (closed || copy.keySet().stream().anyMatch(k -> !DingTalkInput.ID.equals(k.pluginId()))
+                || listeners.keySet().stream().anyMatch(k -> !bindings.get(k).equals(copy.get(k)))) {
+            throw new IllegalStateException("Cannot retarget an active listener");
+        }
+        bindings = copy;
     }
 
     public void stop(SourceKey source) {

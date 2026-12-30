@@ -24,6 +24,11 @@ final class DingTalkInbox implements InboxStore, DingTalkInput.MetadataSink {
     private final ThreadLocal<Pending> page = new ThreadLocal<>();
     private final InboxStore inbox;
     private final PrivateMessageStore messages;
+    private java.util.Set<SourceKey> authorized;
+
+    synchronized void restrictChats(java.util.Set<SourceKey> active) {
+        authorized = java.util.Set.copyOf(active);
+    }
 
     DingTalkInbox(PrivateWorkspace db) {
         inbox = db.inbox();
@@ -57,9 +62,12 @@ final class DingTalkInbox implements InboxStore, DingTalkInput.MetadataSink {
         }
     }
 
-    @Override public void commit(SourceKey source, SourceState next, List<RawItem> items) {
+    @Override public synchronized void commit(SourceKey source, SourceState next, List<RawItem> items) {
         var current = page.get();
         page.remove();
+        if (authorized != null && DingTalkInput.ID.equals(source.pluginId()) && !authorized.contains(source)) {
+            throw new java.util.concurrent.CancellationException("Conversation stopped");
+        }
         if (items.isEmpty() || !DingTalkInput.ID.equals(source.pluginId())) {
             // Also handles the independent INVALID_DATA state after a rejected transaction.
             inbox.commit(source, next, items);

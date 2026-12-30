@@ -81,9 +81,16 @@ final class CourseConnectorHost implements AutoCloseable {
     private final PrivateWorkspace db;
     private final Clock clock;
     private volatile boolean closed;
+    private final boolean includeSpoc;
 
     /** Factories are explicitly supplied at assembly. Missing drivers keep saved sources visible. */
     CourseConnectorHost(PrivateWorkspace db, Clock clock, Path root, List<CourseConnector> factories) {
+        this(db, clock, root, factories, true);
+    }
+
+    CourseConnectorHost(PrivateWorkspace db, Clock clock, Path root, List<CourseConnector> factories,
+                        boolean includeSpoc) {
+        this.includeSpoc = includeSpoc;
         this.db = db;
         this.clock = clock;
         if (!root.isAbsolute() || !root.normalize().equals(root)) throw new IllegalArgumentException("Course root");
@@ -100,6 +107,7 @@ final class CourseConnectorHost implements AutoCloseable {
             var port = new LiveCoursePort(id, explicit.get(id), profile, clock, () -> reserveRead(id));
             ports.put(id, port);
             for (var slot : Slot.values()) {
+                if (!includeSpoc && slot == Slot.CLASS) continue;
                 if (slot.platform.equals(id)) {
                     db.metadata(slot.metadata()).ifPresent(raw -> {
                         try {
@@ -153,7 +161,8 @@ final class CourseConnectorHost implements AutoCloseable {
     List<LiveCoursePort> inputs() { return List.copyOf(ports.values()); }
 
     Set<SourceKey> scopes() {
-        return Set.of(Slot.PUBLIC.source, Slot.CLASS.source, Slot.LESSON.source);
+        return includeSpoc ? Set.of(Slot.PUBLIC.source, Slot.CLASS.source, Slot.LESSON.source)
+                : Set.of(Slot.PUBLIC.source, Slot.LESSON.source);
     }
 
     Map<SourceKey, String> labels() {
@@ -166,6 +175,7 @@ final class CourseConnectorHost implements AutoCloseable {
     List<WorkspaceCourses.Option> options() {
         var result = new ArrayList<WorkspaceCourses.Option>();
         for (var slot : Slot.values()) {
+            if (!includeSpoc && slot == Slot.CLASS) continue;
             var port = ports.get(slot.platform);
             result.add(new WorkspaceCourses.Option(slot.section, slot.label + " · " + slot.course, port.state(slot)));
         }
@@ -175,6 +185,7 @@ final class CourseConnectorHost implements AutoCloseable {
     WorkspaceCourses.Candidate find(String section, UUID request) throws InputFailure, InterruptedException {
         var slot = java.util.Arrays.stream(Slot.values()).filter(s -> s.section.equals(section)).findFirst()
                 .orElseThrow(() -> new InputFailure(INVALID_DATA));
+        if (!includeSpoc && slot == Slot.CLASS) throw new InputFailure(INVALID_DATA);
         if (closed) throw new InterruptedException();
         var port = ports.get(slot.platform);
         var match = port.match(slot);

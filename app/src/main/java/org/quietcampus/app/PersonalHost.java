@@ -18,6 +18,8 @@ import org.quietcampus.desktop.WorkspaceHealth;
 import org.quietcampus.desktop.WorkspaceSnapshot;
 import org.quietcampus.desktop.WorkspaceStudy;
 import org.quietcampus.desktop.WorkspaceCourses;
+import org.quietcampus.desktop.WorkspaceChats;
+import org.quietcampus.desktop.GroupMode;
 import org.quietcampus.desktop.StudyAssistant;
 import org.quietcampus.desktop.WorkspaceWindow;
 import org.quietcampus.desktop.SourceActivity;
@@ -100,7 +102,10 @@ final class PersonalHost implements WorkspaceHost {
         sources = ConcurrentHashMap.newKeySet();
         sources.addAll(bindings.keySet());
         courseActions = sync.teaching() == null ? null : new CourseActions(sync.teaching());
-        timeline = new PersonalTimeline(db, bindings, clock);
+        if (sync.directory() != null && !bindings.equals(sync.chatScope().bindings())) {
+            throw new IllegalArgumentException("Conversation scope mismatch");
+        }
+        timeline = new PersonalTimeline(db, bindings, clock, sync.directory() != null);
         reminders = new PersonalReminders(new SqliteReminderStore(localState, clock), clock, db.tasks());
         focus = new PersonalFocus(clock, db, new SqliteActivityStore(localState), monitor);
         focus.setCollect(timeline.settings().collectUsage());
@@ -241,7 +246,7 @@ final class PersonalHost implements WorkspaceHost {
         try {
             worker.schedule(() -> {
                 signalled.remove(source);
-                if (closing || paused.contains(source)) return;
+                if (closing || !sources.contains(source) || paused.contains(source)) return;
                 if (busy.contains(source)) dueAfterRead.add(source);
                 else request(source);
             }, 2, TimeUnit.SECONDS);
@@ -251,8 +256,9 @@ final class PersonalHost implements WorkspaceHost {
     }
 
     private void request(SourceKey source) {
-        if (closing || paused.contains(source) || !busy.add(source)) return;
+        if (closing || !sources.contains(source) || paused.contains(source) || !busy.add(source)) return;
         sync.request(source).whenComplete((result, failure) -> submit(() -> {
+            if (!sources.contains(source)) return null;
             busy.remove(source);
             if (sync.isCourse(source) && !closing && !paused.contains(source)
                     && (failure != null || result.stop() == SyncScheduler.Stop.TIME_LIMIT)) {
@@ -330,6 +336,56 @@ final class PersonalHost implements WorkspaceHost {
     }
 
     @Override public boolean supportsManualTasks() { return true; }
+
+    @Override public Optional<WorkspaceChats> chats() {
+        var directory = sync.directory();
+        if (directory == null) return Optional.empty();
+        return Optional.of(new WorkspaceChats() {
+            public CompletionStage<List<Choice>> load() {
+                long token = directory.begin();
+                return CompletableFuture.supplyAsync(() -> directory.load(token), previews);
+            }
+
+            public void discard() { directory.discard(); }
+
+            public CompletionStage<WorkspaceSnapshot> setGroupMode(SourceKey source, GroupMode expected,
+                                                                     GroupMode desired) {
+                return submit(() -> {
+                    timeline.setGroupMode(source, expected, java.util.Objects.requireNonNull(desired));
+                    return publish();
+                });
+            }
+
+            public CompletionStage<WorkspaceSnapshot> change(Set<SourceKey> expected, Set<SourceKey> stop,
+                                                              List<Choice> add) {
+                var old = sync.chatScope();
+                var removed = Set.copyOf(stop);
+                var added = List.copyOf(add);
+                if (!old.entries().keySet().equals(Set.copyOf(expected)) || !expected.containsAll(removed)
+                        || added.size() + expected.size() - removed.size() > 64) {
+                    return CompletableFuture.failedStage(new java.util.ConcurrentModificationException());
+                }
+                return CompletableFuture.supplyAsync(() -> directory.resolve(added), previews)
+                        .thenCompose(verified -> submit(() -> {
+                            if (closing || old != sync.chatScope()) throw new java.util.ConcurrentModificationException();
+                            var change = old.change(directory.owner, removed, added, verified, clock.instant());
+                            sync.replaceChats(change.next(), () -> timeline.replaceChats(change));
+                            sources.removeAll(removed);
+                            paused.removeAll(removed);
+                            busy.removeAll(removed);
+                            signalled.removeAll(removed);
+                            dueAfterRead.removeAll(removed);
+                            for (var key : change.names().keySet()) {
+                                sources.add(key);
+                                sync.setEnabled(key, true);
+                                // The upper bound is exclusive; a new consent starts at the next whole second.
+                                worker.schedule(() -> { request(key); publish(); }, 2, TimeUnit.SECONDS);
+                            }
+                            return publish();
+                        }));
+            }
+        });
+    }
 
     @Override public Optional<WorkspaceCourses> courses() { return Optional.ofNullable(courseActions); }
 

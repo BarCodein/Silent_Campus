@@ -81,6 +81,26 @@ class DwsEventLeaseTest {
         assertEquals(1, client.requests.size());
     }
 
+    @Test void explicitSingleTargetFlagsRequireExactBooleansAndACompletePreview() throws Exception {
+        var sample = """
+                {"action":"sample","all":false,"dry_run":true,"identity":"account","subscribe_id":"one"}""";
+        var client = new Client(EMPTY, ACTIVE, sample, ACTIVE, "ok", EMPTY);
+        var lease = new DwsEventLease(OWNER, client);
+        assertTrue(lease.ready(READY));
+        assertTrue(lease.release());
+        assertEquals(1, client.requests.stream().filter(cmd -> cmd.contains("--yes")).count());
+        for (var invalid : List.of(sample.replace("false", "true"), sample.replace("true", "false"),
+                sample.replace("false", "\"false\""), sample.replace("true", "\"true\""),
+                sample.replace("\"all\":false,", ""), sample.replace("\"dry_run\":true,", ""),
+                sample.replace("one", "other"), sample.replace("{", "{\"ids\":[\"two\"],"))) {
+            var bad = new Client(EMPTY, ACTIVE, invalid);
+            var guard = new DwsEventLease(OWNER, bad);
+            assertTrue(guard.ready(READY));
+            assertFalse(guard.release());
+            assertTrue(bad.requests.stream().noneMatch(cmd -> cmd.contains("--yes")));
+        }
+    }
+
     @Test void requiresStructuredSingleTargetAndRechecksOwnershipAfterPreview() throws Exception {
         for (String preview : List.of("error: one", "{\"message\":\"one\",\"subscribe_id\":\"other\"}",
                 "{\"subscribe_id\":\"one\",\"action\":\"stop --all\"}",

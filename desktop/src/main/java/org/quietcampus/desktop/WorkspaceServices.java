@@ -14,7 +14,7 @@ record WorkspaceServices(WorkspaceBackup.Operations backup, Function<Window, Pat
                          Optional<WorkspaceExtensions> extensions, Function<Window, Path> jarChooser,
                          Function<WorkspaceSettings, CompletionStage<RulePreview>> preview, Runner runner,
                          Optional<WorkspaceStudy> study, Function<Window, Path> studyFolder,
-                         Optional<WorkspaceCourses> courses) {
+                         Optional<WorkspaceCourses> courses, Optional<WorkspaceChats> chats) {
     @FunctionalInterface
     interface Runner {
         <T> void query(Supplier<CompletionStage<T>> work, Consumer<T> result);

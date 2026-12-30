@@ -70,9 +70,10 @@ final class AgendaCell extends ListCell<AgendaEntry> {
         setTooltip(fullTitle);
         String local = inbox.apply(entry);
         origin.setText((local.isEmpty() ? "" : local + "   ·   ") + entry.kind() + "   ·   " + entry.source());
-        observed.setText(entry.observed().map(value -> TimeLabels.collected(value, now)).orElse(""));
+        observed.setText(entry.observed().map(value -> entry.hasSentTime()
+                ? TimeLabels.shortTime(value, now) : TimeLabels.collected(value, now)).orElse(""));
         observed.setManaged(entry.observed().isPresent());
-        due.setText(entry.lessonLog() ? "仅供回顾" : TimeLabels.due(entry.due(), now));
+        due.setText(entry.conversation() ? "" : entry.lessonLog() ? "仅供回顾" : TimeLabels.due(entry.due(), now));
         line.getChildren().setAll(tag, spacer(), due);
         setGraphic(row);
         setAccessibleText(String.join("，", title.getText() + (preview.isVisible() ? "，" + preview.getText() : ""),

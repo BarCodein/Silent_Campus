@@ -86,7 +86,8 @@ record AgendaEntry(String title, String kind, String progress, String nextStep, 
         }).orElse(item.progress() == RawItem.Progress.UNKNOWN && item.dueAt().isEmpty()
                 ? Task.Urgency.BRIEFING : Task.Urgency.UNASSESSED);
         String summary = hint == MessageFlags.CardHint.NONE ? preview(item.title(), List.of(item)) : next;
-        return new AgendaEntry(item.title(), kind, progress, next, item.dueAt(), Optional.of(item.observedAt()),
+        return new AgendaEntry(item.title(), kind, progress, next, item.dueAt(),
+                flags.filter(MessageFlags::conversationRule).flatMap(MessageFlags::sentAt).or(() -> Optional.of(item.observedAt())),
                 List.of(item.key()), item.progress() == RawItem.Progress.DONE, false,
                 urgency, search, Optional.empty(), flags, summary, sourceName, log);
     }
@@ -246,6 +247,9 @@ record AgendaEntry(String title, String kind, String progress, String nextStep, 
         return localTask() || rank(now) != Rank.BRIEFING
                 || observed.filter(time -> time.atZone(now.getZone()).toLocalDate().equals(now.toLocalDate())).isPresent();
     }
+
+    boolean conversation() { return flags.filter(MessageFlags::conversationRule).isPresent(); }
+    boolean hasSentTime() { return conversation() && flags.flatMap(MessageFlags::sentAt).isPresent(); }
 
     String reason(ZonedDateTime now) {
         return switch (rank(now)) {

@@ -56,10 +56,23 @@ final class WorkspaceView {
         IMPORTANT("重要联系人", row -> row.flags().filter(MessageFlags::importantContact).isPresent()),
         SILENT("已静默", AgendaEntry::silent),
         ATTENDANCE("签到卡片", row -> row.flags()
-                .filter(value -> value.card() != MessageFlags.CardHint.NONE).isPresent());
+                .filter(value -> value.card() != MessageFlags.CardHint.NONE).isPresent()),
+        WHITE("白名单群", GroupMode.IMPORTANT), NORMAL("普通群", GroupMode.NORMAL), BLACK("黑名单群", GroupMode.MUTED);
 
         final String caption;
         final Predicate<AgendaEntry> matches;
+        private GroupMode mode;
+
+        MessageFilter(String caption, GroupMode mode) {
+            this(caption, entry -> true);
+            this.mode = mode;
+        }
+
+        boolean accepts(AgendaEntry row, WorkspaceSnapshot snapshot) {
+            if (mode == null) return matches.test(row);
+            var activity = snapshot.activity().get(row.evidence().getFirst().source());
+            return activity != null && activity.groupMode().filter(mode::equals).isPresent();
+        }
 
         MessageFilter(String caption, Predicate<AgendaEntry> matches) {
             this.caption = caption;
@@ -349,6 +362,7 @@ final class WorkspaceView {
     void render(WorkspaceSnapshot data, Agenda agenda) {
         var before = previous;
         previous = data;
+        if (source.isPresent() && !data.states().containsKey(source.get())) source = Optional.empty();
         if (courseWindow != null) courseWindow.update(data);
         if (openEvidence != null && studyWindow != null
                 && (!available(data, openEvidence) || !data.tasks().contains(openTask))) {
@@ -399,7 +413,19 @@ final class WorkspaceView {
             manage.setId("manage-courses");
             manage.disableProperty().bind(busy);
             var panel = new VBox(8, label("课程与课堂", "section-title"),
-                    paragraph("单独启用 MOOC、SPOC 和雨课堂。课堂日志仅供回顾。", "small"), manage);
+                    paragraph("分别核对 MOOC 和雨课堂。课堂日志仅供回顾。", "small"), manage);
+            panel.getStyleClass().add("source-card");
+            ((VBox) reading.health().getContent()).getChildren().add(2, panel);
+        });
+        services.chats().ifPresent(chats -> {
+            var manage = button("管理钉钉会话", "新增、停止同步或设置群提醒规则", "change-status",
+                    () -> new ChatWindow(scene, dark, chats, previous));
+            manage.setId("manage-chats");
+            manage.disableProperty().bind(busy);
+            var panel = new VBox(8, label("钉钉消息", "section-title"),
+                    paragraph("私聊和白名单群即时提醒，普通群进简报，黑名单群只进收件箱。无法确认发送者时，自己的私聊也可能提醒。", "body"),
+                    paragraph("断线最多补拉 24 小时，超出范围可能遗漏。实时连接轮流监听，其余会话定时补拉。退出应用后同步停止。", "muted"),
+                    manage);
             panel.getStyleClass().add("source-card");
             ((VBox) reading.health().getContent()).getChildren().add(2, panel);
         });
@@ -615,7 +641,7 @@ final class WorkspaceView {
         boolean byCategory = category.getValue() != MessageFilter.ALL;
         category.setVisible(page == Page.INBOX && (hasFlags || byCategory));
         if (byCategory && page == Page.INBOX) {
-            rows = rows.stream().filter(category.getValue().matches).toList();
+            rows = rows.stream().filter(row -> category.getValue().accepts(row, previous)).toList();
         }
         folder.setVisible(page == Page.INBOX && inbox.supportsMarks());
         String unread = "";

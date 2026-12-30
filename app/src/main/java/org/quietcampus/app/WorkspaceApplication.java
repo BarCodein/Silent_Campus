@@ -44,13 +44,13 @@ final class WorkspaceApplication {
         try {
             if (live) {
                 var root = vault.preferencesFile().getParent().getParent();
-                var teaching = new CourseConnectorHost(db, clock, root, connectors());
+                var teaching = new CourseConnectorHost(db, clock, root, connectors(), false);
                 transport = PersonalSync.live(DwsLocation.executable(), profile, db, clock, teaching);
             } else {
                 if (!profile.bindings().equals(samples())) throw new IllegalStateException("Invalid practice binding");
                 transport = practice(db, clock, profile.since());
             }
-            host = new PersonalHost(db, vault.preferencesFile(), profile.bindings(), clock, transport,
+            host = new PersonalHost(db, vault.preferencesFile(), live ? transport.chatScope().bindings() : profile.bindings(), clock, transport,
                     live ? PersonalFocus.Monitor.windows() : receive -> () -> {});
             if (Thread.interrupted()) throw new InterruptedException();
             var handle = host.open();

@@ -67,6 +67,8 @@ final class ReadingPane {
                     card.getChildren().add(paragraph("实时连接需要登录。请在来源客户端重新登录后核对同步进度。", "warning-text"));
                 }
                 var tags = source.activity().preferences();
+                source.activity().groupMode().ifPresent(mode ->
+                        card.getChildren().add(paragraph(mode.toString(), "accent-text")));
                 if (source.activity().canLabelContact() && (tags.importantContact() || tags.teacher())) {
                     card.getChildren().add(paragraph((tags.importantContact() ? "重要联系人    " : "")
                             + (tags.teacher() ? "教师来源" : ""), "accent-text"));
@@ -163,20 +165,24 @@ final class ReadingPane {
         breadcrumb.setAlignment(Pos.CENTER_LEFT);
         var title = paragraph(entry.title(), "title");
         title.setId("detail-title");
-        var due = paragraph(entry.lessonLog() ? "采集于  " + TimeLabels.full(entry.observed().orElseThrow(), now.getZone())
+        var due = paragraph(entry.lessonLog() || entry.conversation()
+                ? (entry.hasSentTime() ? "消息时间  " : "采集于  ") + TimeLabels.full(entry.observed().orElseThrow(), now.getZone())
                 : TimeLabels.due(entry.due(), now),
                 rank.style.equals("urgent") ? "urgent-text" : "accent-text");
         due.setGraphic(icon("M 8,1 A 7,7 0 1,0 8.01,1 Z M8,4 V8 L11,10", "line-icon"));
         var progress = paragraph((entry.localTask() ? "本地状态" : "来源进度") + "    " + entry.progress(), "muted");
         var meta = new VBox(9, due);
-        if (!entry.lessonLog()) meta.getChildren().add(progress);
+        if (!entry.lessonLog() && !entry.conversation()) meta.getChildren().add(progress);
         var caution = agenda.caution(entry);
         var action = new VBox(6, paragraph(entry.lessonLog() ? "课堂日志" : "下一步",
                 caution.isPresent() ? "warning-text" : "accent-text"),
                 paragraph(caution.orElse(entry.lessonLog() ? "仅供回顾。无法据此确认本人是否进入课堂或签到。"
                         : entry.nextStep()), "body"), paragraph(entry.reason(now), "muted"));
         action.getStyleClass().add("action");
-        content.getChildren().addAll(breadcrumb, title, meta, action);
+        content.getChildren().addAll(breadcrumb, title, meta);
+        if (!entry.conversation() || entry.flags().orElseThrow().card() != MessageFlags.CardHint.NONE) {
+            content.getChildren().add(action);
+        }
         entry.flags().ifPresent(flags -> {
             var labels = new java.util.ArrayList<String>();
             if (flags.privateChat()) {
@@ -192,7 +198,7 @@ final class ReadingPane {
                 meta.getChildren().add(paragraph(String.join("   ·   ", labels), "accent-text"));
             }
         });
-        if (!entry.lessonLog() && actions == null && entry.evidence().stream()
+        if (!entry.lessonLog() && !entry.conversation() && actions == null && entry.evidence().stream()
                 .anyMatch(key -> agenda.evidence(key).filter(item -> item.progress() == RawItem.Progress.UNKNOWN)
                         .isPresent())) {
             meta.getChildren().add(paragraph("进度未知表示来源未说明是否完成，请在原平台核实。", "warning-text"));
@@ -264,8 +270,9 @@ final class ReadingPane {
         } else {
             section.getChildren().add(paragraph("来源原文", "section-title"));
         }
-        section.getChildren().add(paragraph(item.body().isBlank() ? "未提供正文" : item.body(), "body"));
-        if (!owner.lessonLog()) {
+        String empty = owner.conversation() ? "此消息没有可显示的文字，请在钉钉中查看原件。" : "未提供正文";
+        section.getChildren().add(paragraph(item.body().isBlank() ? empty : item.body(), "body"));
+        if (!owner.lessonLog() && !owner.conversation()) {
             section.getChildren().add(paragraph("采集于  " + TimeLabels.full(item.observedAt(), now.getZone()), "muted"));
         }
         agenda.sources().stream().filter(source -> source.key().equals(item.key().source()) && !source.current())
