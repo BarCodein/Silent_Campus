@@ -272,4 +272,108 @@ class PersonalHostTest {
             assertTrue(reopened.events.isEmpty());
         }
     }
+
+    @Test void inboxReadAndArchiveRequireTheDisplayedMessageAndVersion() throws Exception {
+        var initial = new Recording();
+        ItemKey key;
+        try (var host = start(initial)) {
+            var snapshot = initial.settled();
+            var message = snapshot.items().stream().filter(i -> i.body().contains("办公室")).findFirst().orElseThrow();
+            key = message.key();
+            var original = snapshot.inbox().get(key);
+            assertFalse(original.read());
+            assertFalse(original.archived());
+            var read = host.updateInbox(message, original, true, false).toCompletableFuture().join();
+            assertTrue(read.inbox().get(key).read());
+            assertEquals(original.version() + 1, read.inbox().get(key).version());
+            var archived = host.updateInbox(message, read.inbox().get(key), true, true).toCompletableFuture().join();
+            assertTrue(archived.inbox().get(key).archived());
+            assertThrows(java.util.concurrent.CompletionException.class, () ->
+                    host.updateInbox(message, original, false, true).toCompletableFuture().join());
+            var forgery = new org.quietcampus.domain.RawItem(key, message.revision(), message.kind(), message.title(),
+                    "未经核实的替换内容", message.observedAt(), message.dueAt(), message.progress());
+            assertThrows(java.util.concurrent.CompletionException.class, () ->
+                    host.updateInbox(forgery, archived.inbox().get(key), true, false).toCompletableFuture().join());
+            assertThrows(java.util.concurrent.CompletionException.class, () ->
+                    host.createFollowUp(forgery, UUID.randomUUID(), "无效", Optional.empty()).toCompletableFuture().join());
+        }
+        var reopened = new Recording();
+        try (var host = start(reopened)) {
+            var snapshot = reopened.settled();
+            var mark = snapshot.inbox().get(key);
+            assertTrue(mark.read() && mark.archived());
+            var message = snapshot.items().stream().filter(i -> i.key().equals(key)).findFirst().orElseThrow();
+            var restored = host.updateInbox(message, mark, true, false).toCompletableFuture().join();
+            assertTrue(restored.inbox().get(key).read());
+            assertFalse(restored.inbox().get(key).archived());
+            assertTrue(reopened.events.isEmpty());
+        }
+    }
+
+    @Test void oneEditableFollowUpPerOriginalNeverHijacksAutomaticallyExtractedTasks() throws Exception {
+        var initial = new Recording();
+        ItemKey key;
+        UUID id;
+        try (var host = start(initial)) {
+            var snapshot = initial.settled();
+            var notice = snapshot.items().stream().filter(i -> i.body().contains("答疑地点")).findFirst().orElseThrow();
+            key = notice.key();
+            var automatic = snapshot.tasks().getFirst();
+            var proof = snapshot.items().stream().filter(i -> automatic.evidence().contains(i.key())).findFirst().orElseThrow();
+            var reused = host.createFollowUp(proof, UUID.randomUUID(), "禁止覆盖", Optional.empty()).toCompletableFuture().join();
+            assertEquals(2, reused.tasks().size());
+            assertTrue(reused.inbox().get(proof.key()).followUp().isEmpty());
+            assertThrows(java.util.concurrent.CompletionException.class, () ->
+                    host.editFollowUp(automatic, "禁止编辑", Optional.empty()).toCompletableFuture().join());
+            var created = host.createFollowUp(notice, UUID.randomUUID(), "确认教室", Optional.empty())
+                    .toCompletableFuture().join();
+            id = created.inbox().get(key).followUp().orElseThrow();
+            var retry = host.createFollowUp(notice, UUID.randomUUID(), "重复", Optional.empty()).toCompletableFuture().join();
+            assertEquals(3, retry.tasks().size());
+            var task = retry.tasks().stream().filter(t -> t.id().equals(id)).findFirst().orElseThrow();
+            assertEquals("确认教室", task.title());
+            assertEquals(List.of(key), task.evidence());
+            host.editFollowUp(task, "准备答疑问题", Optional.of(clock.instant().plusSeconds(86400)))
+                    .toCompletableFuture().join();
+            assertThrows(java.util.concurrent.CompletionException.class, () ->
+                    host.editFollowUp(task, "过期编辑", Optional.empty()).toCompletableFuture().join());
+        }
+        var reopened = new Recording();
+        try (var host = start(reopened)) {
+            var snapshot = reopened.settled();
+            assertEquals(3, snapshot.tasks().size());
+            assertEquals(id, snapshot.inbox().get(key).followUp().orElseThrow());
+            var task = snapshot.tasks().stream().filter(t -> t.id().equals(id)).findFirst().orElseThrow();
+            assertEquals("准备答疑问题", task.title());
+            var done = host.execute(new WorkspaceCommand.Status(task, Task.Status.COMPLETED)).toCompletableFuture().join();
+            assertEquals(id, done.inbox().get(key).followUp().orElseThrow());
+        }
+    }
+
+    @Test void healthAndBackupUseCommittedStateAndNeverOverwriteAnotherFile() throws Exception {
+        var screen = new Recording();
+        var backup = dir.resolve("课程资料 备份.qc");
+        var key = new SecretKeySpec(new byte[32], "AES");
+        try (var host = start(screen)) {
+            screen.settled();
+            var health = host.workspaceHealth().toCompletableFuture().join();
+            assertEquals(2, health.sourceCount());
+            assertEquals(2, health.taskCount());
+            assertEquals(0, health.pendingActions());
+            assertTrue(health.encryptedBytes() > 0);
+            assertThrows(java.util.concurrent.CompletionException.class,
+                    () -> host.exportBackup(Path.of("relative.qc")).toCompletableFuture().join());
+            host.exportBackup(backup).toCompletableFuture().join();
+            assertEquals(health.encryptedBytes(), Files.size(backup));
+            var original = Files.readAllBytes(backup);
+            host.createTask(UUID.randomUUID(), "备份后创建", Optional.empty()).toCompletableFuture().join();
+            assertThrows(java.util.concurrent.CompletionException.class,
+                    () -> host.exportBackup(backup).toCompletableFuture().join());
+            assertArrayEquals(original, Files.readAllBytes(backup));
+            assertEquals(3, host.workspaceHealth().toCompletableFuture().join().taskCount());
+            assertEquals(2, PrivateWorkspace.inspect(backup, key).tasks());
+            assertFalse(new String(original, StandardCharsets.UTF_8).contains("办公室"));
+        }
+        assertEquals(5, PrivateWorkspace.inspect(backup, key).items());
+    }
 }

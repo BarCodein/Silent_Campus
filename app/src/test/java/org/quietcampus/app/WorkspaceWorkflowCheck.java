@@ -51,6 +51,28 @@ public final class WorkspaceWorkflowCheck {
             type("#manual-title", "图书馆还书");
             click("保存任务");
             receipt("已新建本地任务");
+            click("收件箱");
+            type(".text-field", "答疑地点");
+            until("one matching notice", () -> {
+                for (var window : Window.getWindows()) {
+                    if (window.getScene().lookup("#entries") instanceof ListView<?> list
+                            && list.getItems().size() == 1) {
+                        list.getSelectionModel().selectFirst();
+                        return true;
+                    }
+                }
+                return false;
+            });
+            click("标为已读");
+            receipt("已标为已读");
+            click("创建跟进任务");
+            type("#manual-title", "准备问题");
+            click("保存任务");
+            receipt("已关联跟进任务");
+            click("编辑跟进任务");
+            type("#manual-title", "准备答疑问题");
+            click("保存任务");
+            receipt("跟进任务已更新");
             click("专注");
             click("25 分钟");
             receipt("已开始 25 分钟专注");
@@ -75,11 +97,12 @@ public final class WorkspaceWorkflowCheck {
         try (var reopened = new PrivateWorkspace(data, key)) {
             var tasks = new TaskUpdates(reopened.tasks()).snapshot();
             int items = WorkspaceApplication.samples().keySet().stream().mapToInt(s -> reopened.inbox().items(s).size()).sum();
-            if (items != 5 || tasks.size() != 3 || tasks.stream().noneMatch(t -> t.title().equals("图书馆还书"))
+            if (items != 5 || tasks.size() != 4 || tasks.stream().noneMatch(t -> t.title().equals("图书馆还书"))
+                    || tasks.stream().noneMatch(t -> t.title().equals("准备答疑问题") && t.evidence().size() == 1)
                     || tasks.stream().filter(t -> t.status() == Task.Status.COMPLETED).count() != 1) {
                 throw new AssertionError("Restart changed state");
             }
-            System.out.println("WORKSPACE_OK sources=2 items=5 tasks=3 manual=1 completed=1 receipt=true focus=true labels=true pause=true restart=true");
+            System.out.println("WORKSPACE_OK sources=2 items=5 tasks=4 manual=1 followUp=1 completed=1 read=true receipt=true focus=true labels=true pause=true restart=true");
         }
     }
 

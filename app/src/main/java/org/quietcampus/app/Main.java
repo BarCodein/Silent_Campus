@@ -30,9 +30,7 @@ public final class Main {
         }
         if (args.length == 1 && ("--personal".equals(mode) || "--practice".equals(mode))) {
             var kind = "--personal".equals(mode) ? WorkspaceLauncher.Mode.PERSONAL : WorkspaceLauncher.Mode.OFFLINE;
-            var handle = WorkspaceApplication.start(kind);
-            handle.ready().toCompletableFuture().get();
-            handle.closed().toCompletableFuture().get();
+            WorkspaceLauncher.direct(kind, WorkspaceApplication::start).toCompletableFuture().get();
             return;
         }
         if (args.length > 1 || !("--demo".equals(mode) || "--smoke".equals(mode) || "--ui-smoke".equals(mode))) {

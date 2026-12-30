@@ -69,6 +69,8 @@ final class PersonalReminders {
         }
         for (var item : snapshot.items()) {
             if (kept.contains(item.key()) || !urgent(snapshot, item.key())) continue;
+            var mark = snapshot.inbox().get(item.key());
+            if (mark != null && (mark.read() || mark.archived())) continue;
             var source = item.key().source();
             String opaque = String.join("\0", source.pluginId(), source.account(), source.scope(), item.key().localId());
             String key = "msg:" + UUID.nameUUIDFromBytes(opaque.getBytes(StandardCharsets.UTF_8)) + ":" + item.revision();

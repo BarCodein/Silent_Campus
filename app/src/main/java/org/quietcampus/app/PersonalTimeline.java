@@ -1,6 +1,7 @@
 package org.quietcampus.app;
 
 import org.quietcampus.core.CampusRules;
+import org.quietcampus.core.InboxMarks;
 import org.quietcampus.core.LocalTaskActions;
 import org.quietcampus.core.LocalGroups;
 import org.quietcampus.core.LocalTaskEditor;
@@ -9,6 +10,7 @@ import org.quietcampus.core.MessageContext;
 import org.quietcampus.core.SourceState;
 import org.quietcampus.core.TaskProcessor;
 import org.quietcampus.desktop.FocusStats;
+import org.quietcampus.desktop.InboxMark;
 import org.quietcampus.desktop.MessageFlags;
 import org.quietcampus.desktop.SourceActivity;
 import org.quietcampus.desktop.SourcePreferences;
@@ -46,6 +48,10 @@ final class PersonalTimeline {
     private WorkspaceSettings settings;
     private final TaskUpdates updates;
     private final LocalTaskEditor editor;
+    private final InboxMarks marks;
+    private final Map<ItemKey, InboxMarks.Mark> seen = new HashMap<>();
+    private final Map<ItemKey, RawItem> originals = new HashMap<>();
+    private Map<ItemKey, InboxMark> displayed = Map.of();
     private LocalGroups groups;
     private TaskProcessor processor;
     private String saved;
@@ -58,6 +64,10 @@ final class PersonalTimeline {
         this.updates = new TaskUpdates(db.tasks());
         this.saved = db.processorState().orElse(null);
         this.editor = new LocalTaskEditor(db.tasks());
+        marks = new InboxMarks(keys -> {
+            var batch = db.metadataBatch(keys);
+            return new InboxMarks.Batch(batch.version(), batch.values());
+        }, (version, changes) -> db.updateMetadata(version, changes, Set.of()));
         groups = db.metadata(GROUPS).map(LocalGroups::new).orElseGet(LocalGroups::new);
         configure(WorkspacePreferences.load(db));
     }
@@ -128,6 +138,42 @@ final class PersonalTimeline {
         editor.cancel(requireCurrent(expected));
     }
 
+    private void requireOriginal(RawItem item) {
+        var source = item.key().source();
+        if (!bindings.containsKey(source) || !item.equals(originals.get(item.key()))) {
+            throw new ConcurrentModificationException();
+        }
+        // A background transport may have committed a revision before its UI callback arrived.
+        if (!Long.valueOf(db.inbox().state(source).generation()).equals(projected.get(source))
+                && !db.inbox().items(source).contains(item)) throw new ConcurrentModificationException();
+    }
+
+    void updateInbox(RawItem item, InboxMark expected, boolean read, boolean archived) {
+        requireOriginal(item);
+        var key = item.key();
+        if (!expected.equals(displayed.get(key))) throw new ConcurrentModificationException();
+        if (read != expected.read() && archived != expected.archived()) {
+            throw new IllegalArgumentException("One inbox change per operation");
+        }
+        if (read == expected.read() && archived == expected.archived()) return;
+        InboxMarks.Action action;
+        if (read != expected.read()) action = read ? InboxMarks.Action.READ : InboxMarks.Action.UNREAD;
+        else action = archived ? InboxMarks.Action.ARCHIVE : InboxMarks.Action.RESTORE;
+        seen.put(key, marks.change(seen.get(key), action));
+    }
+
+    void followUp(RawItem item, String title, Optional<Instant> dueAt) {
+        requireOriginal(item);
+        var result = processor.followUp(item, context(item), title, dueAt);
+        if (result.created()) processor.suppressHistory(List.of(item));
+        persist();
+    }
+
+    void editFollowUp(Task task, String title, Optional<Instant> dueAt) {
+        processor.editFollowUp(requireCurrent(task), title, dueAt);
+        persist();
+    }
+
     void apply(WorkspaceCommand.Status command) {
         new LocalTaskActions(db.tasks()).setStatus(command.task(), command.target());
     }
@@ -165,6 +211,8 @@ final class PersonalTimeline {
                     context.importantContact() || context.teacher(), result.delivery()));
         }
         persist();
+        seen.putAll(marks.observe(items));
+        for (var item : items) originals.put(item.key(), item);
         pages.put(source, items);
         flags.putAll(changes);
         projected.put(source, state.generation());
@@ -188,11 +236,20 @@ final class PersonalTimeline {
                 .thenComparing(item -> item.key().source().scope()).thenComparing(item -> item.key().localId()));
         var tasks = updates.snapshot();
         var candidates = new HashMap<UUID, List<Instant>>();
+        var editable = new HashMap<ItemKey, UUID>();
         for (var task : tasks) {
+            if (processor.isFollowUp(task)) {
+                task.evidence().forEach(key -> editable.put(key, task.id()));
+            }
             if (task.status() == Task.Status.NEEDS_CONFIRMATION) {
                 candidates.put(task.id(), processor.deadlineCandidates(task.id()));
             }
         }
-        return new WorkspaceSnapshot(++revision, items, tasks, states, settings, focus, activity, flags, candidates);
+        var inbox = new HashMap<ItemKey, InboxMark>();
+        seen.forEach((key, mark) -> inbox.put(key, new InboxMark(mark.read(), mark.archived(),
+                Optional.ofNullable(editable.get(key)), mark.version())));
+        displayed = Map.copyOf(inbox);
+        return new WorkspaceSnapshot(++revision, items, tasks, states, settings, focus, activity, flags,
+                candidates, displayed);
     }
 }

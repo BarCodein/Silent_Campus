@@ -2,12 +2,15 @@ package org.quietcampus.app;
 
 import org.quietcampus.desktop.WorkspaceCommand;
 import org.quietcampus.desktop.WorkspaceHost;
+import org.quietcampus.desktop.WorkspaceHealth;
 import org.quietcampus.desktop.WorkspaceSnapshot;
 import org.quietcampus.desktop.WorkspaceWindow;
 import org.quietcampus.desktop.SourceActivity;
 import org.quietcampus.desktop.SourcePreferences;
+import org.quietcampus.desktop.InboxMark;
 import org.quietcampus.dingtalk.DwsBinding;
 import org.quietcampus.domain.ItemKey;
+import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
 import org.quietcampus.storage.PrivateWorkspace;
@@ -112,7 +115,7 @@ final class PersonalHost implements WorkspaceHost {
         return EnumSet.allOf(WorkspaceCommand.Kind.class);
     }
 
-    private synchronized CompletionStage<WorkspaceSnapshot> submit(Supplier<WorkspaceSnapshot> action) {
+    private synchronized <T> CompletionStage<T> submit(Supplier<T> action) {
         if (closing) return CompletableFuture.failedStage(new IllegalStateException("Workspace closed"));
         return CompletableFuture.supplyAsync(action, worker).minimalCompletionStage();
     }
@@ -235,6 +238,58 @@ final class PersonalHost implements WorkspaceHost {
     }
 
     @Override public boolean supportsManualTasks() { return true; }
+
+    @Override public boolean supportsWorkspaceHealth() { return true; }
+
+    @Override public CompletionStage<WorkspaceHealth> workspaceHealth() {
+        return submit(() -> {
+            var report = db.health();
+            return new WorkspaceHealth(report.encryptedBytes(), sources.size(), Math.toIntExact(report.tasks()),
+                    Math.toIntExact(report.unresolvedActions()));
+        });
+    }
+
+    @Override public CompletionStage<Void> exportBackup(Path destination) {
+        return submit(() -> {
+            if (!destination.isAbsolute() || destination.getFileName() == null) {
+                throw new IllegalArgumentException("Select an absolute backup file");
+            }
+            db.exportBackup(destination);
+            return null;
+        });
+    }
+
+    @Override public boolean supportsInboxActions() { return true; }
+
+    @Override public boolean supportsFollowUp() { return true; }
+
+    @Override public boolean supportsFollowUpEditing() { return true; }
+
+    @Override public CompletionStage<WorkspaceSnapshot> updateInbox(RawItem item, InboxMark expected,
+                                                                   boolean read, boolean archived) {
+        return submit(() -> {
+            timeline.updateInbox(item, expected, read, archived);
+            return publish();
+        });
+    }
+
+    @Override public CompletionStage<WorkspaceSnapshot> createFollowUp(RawItem item, UUID id, String title,
+                                                                      Optional<Instant> dueAt) {
+        return submit(() -> {
+            java.util.Objects.requireNonNull(id);
+            // The processor deduplicates by evidence even across retries with a new UI request ID.
+            timeline.followUp(item, title, dueAt);
+            return publish();
+        });
+    }
+
+    @Override public CompletionStage<WorkspaceSnapshot> editFollowUp(Task expected, String title,
+                                                                    Optional<Instant> dueAt) {
+        return submit(() -> {
+            timeline.editFollowUp(expected, title, dueAt);
+            return publish();
+        });
+    }
 
     @Override public CompletionStage<WorkspaceSnapshot> createTask(UUID id, String title, Optional<Instant> dueAt) {
         return submit(() -> {
