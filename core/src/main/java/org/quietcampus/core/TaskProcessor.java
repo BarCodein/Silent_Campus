@@ -9,6 +9,7 @@ import java.util.Collection;
 import java.util.ConcurrentModificationException;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -23,6 +24,12 @@ import static org.quietcampus.domain.Task.Status.*;
  * 各方法同步，不持有数据库事务跨越方法调用。并发冲突上抛，禁止盲目覆盖。
  */
 public final class TaskProcessor {
+    public record FollowUp(Snapshot snapshot, boolean created, boolean editable) {
+        public FollowUp {
+            Objects.requireNonNull(snapshot);
+        }
+    }
+
     private final TaskStore store;
     private final CampusRules rules;
     private final ProcessorState state;
@@ -71,7 +78,8 @@ public final class TaskProcessor {
         }
         var fact = state.tasks.get(owner).facts().get(key);
         return item.revision() > fact.stamp().revision()
-                || item.revision() == fact.stamp().revision() && fact.state() == State.ACTIVE;
+                || item.revision() == fact.stamp().revision()
+                && (fact.state() == State.ACTIVE || fact.state() == State.MANUAL);
     }
 
     /**
@@ -113,6 +121,14 @@ public final class TaskProcessor {
             var current = store.find(id);
             checkCurrent(history, current.orElseThrow(TaskProcessor::conflict));
             return new ProcessingResult(decision, current, false, candidates(history.facts().values()));
+        }
+        if (manual(history)) {
+            // 人工跟进只追踪原证据修订，不能通过消息编辑改写用户标题、期限或完成决定。
+            if (owner == null) throw conflict();
+            var current = store.find(id).orElseThrow(TaskProcessor::conflict);
+            checkCurrent(history, current);
+            state.remember(id, History.of(current, Optional.empty(), Map.of(key, Fact.manual(stamp))));
+            return new ProcessingResult(decision, Optional.of(current), false, List.of());
         }
         var fact = Fact.from(stamp, decision);
         if (owner == null && !stamp.supersedes(state.inactive.get(key))) {
@@ -161,6 +177,80 @@ public final class TaskProcessor {
     public synchronized List<Instant> deadlineCandidates(UUID id) {
         var history = state.tasks.get(Objects.requireNonNull(id));
         return history == null ? List.of() : candidates(history.facts().values());
+    }
+
+    /**
+     * 对当前已提交且已投影的消息创建单一人工跟进。重复请求返回原任务。
+     * 已有自动任务不能改为人工跟进。调用方应核对当前收件箱修订并在返回后保存处理器状态。
+     */
+    public synchronized FollowUp followUp(RawItem item, MessageContext context, String title, Optional<Instant> dueAt) {
+        Objects.requireNonNull(item);
+        Objects.requireNonNull(context);
+        Objects.requireNonNull(dueAt);
+        String label = title.strip();
+        if (label.isEmpty()) throw new IllegalArgumentException("Missing follow-up title");
+        var key = key(item.key());
+        var mapped = trusted(context);
+        var owner = state.owners.get(key);
+        if (owner != null && mapped.isPresent() && !owner.equals(mapped.get())) throw conflict();
+        var id = owner != null ? owner : mapped.orElse(key);
+        var history = state.tasks.get(id);
+        var stamp = Stamp.from(item);
+        var existing = store.find(id);
+        if (owner != null) {
+            var recorded = history.facts().get(key).stamp();
+            if (stamp.supersedes(recorded) || stamp.revision() < recorded.revision()) throw conflict();
+            var snapshot = existing.orElseThrow(TaskProcessor::conflict);
+            checkCurrent(history, snapshot);
+            if (!snapshot.task().evidence().contains(item.key())) throw conflict();
+            return new FollowUp(snapshot, false, isFollowUp(snapshot.task()));
+        }
+        if (history != null || !stamp.supersedes(state.inactive.get(key))) throw conflict();
+        if (existing.isPresent()) {
+            // 如果处理器状态丢失，即使内容恰好相同也不据此认领编辑权限。
+            if (!existing.get().task().evidence().contains(item.key())) throw conflict();
+            return new FollowUp(existing.get(), false, false);
+        }
+        var desired = new Task(id, label, dueAt, OPEN, Task.Urgency.BRIEFING, Task.Handler.HUMAN, List.of(item.key()));
+        var saved = save(desired, 0);
+        state.remember(id, History.of(saved, Optional.empty(), Map.of(key, Fact.manual(stamp))));
+        return new FollowUp(saved, true, true);
+    }
+
+    /** 供宿主判断是否显示人工跟进编辑入口。写入时仍会核对当前快照。 */
+    public synchronized boolean isFollowUp(Task task) {
+        var history = state.tasks.get(task.id());
+        return manual(history) && task.evidence().size() == 1 && (task.status() == OPEN || task.status() == COMPLETED)
+                && history.facts().containsKey(key(task.evidence().getFirst())) && history.fields().equals(digestFields(task));
+    }
+
+    /** 只改本实例登记的人工跟进的标题和截止，证据、状态和处理权限保持不变。 */
+    public synchronized Snapshot editFollowUp(Snapshot expected, String title, Optional<Instant> dueAt) {
+        var task = expected.task();
+        var history = state.tasks.get(task.id());
+        if (!manual(history)) throw new IllegalArgumentException("Expected a message follow-up");
+        var desired = new Task(task.id(), title.strip(), dueAt, task.status(),
+                task.urgency(), task.handler(), task.evidence());
+        var current = store.find(task.id()).orElseThrow(TaskProcessor::conflict);
+        boolean retry = current.version() == expected.version() + 1 && current.task().equals(desired);
+        if (retry && current.version() == history.version() && isFollowUp(current.task())) return current;
+        checkCurrent(history, expected);
+        if (!isFollowUp(task)) throw conflict();
+        Snapshot saved;
+        if (current.equals(expected)) {
+            saved = current.task().equals(desired) ? current : save(desired, current.version());
+        } else if (retry) {
+            saved = current;
+        } else {
+            throw conflict();
+        }
+        state.remember(task.id(), History.of(saved, Optional.empty(), history.facts()));
+        return saved;
+    }
+
+    private static boolean manual(History history) {
+        return history != null && history.facts().size() == 1
+                && history.facts().values().iterator().next().state() == State.MANUAL;
     }
 
     /**

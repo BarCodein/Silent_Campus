@@ -1,5 +1,54 @@
 # 02 核心框架交接
 
+## V 今日简报与 T–V 最终验收
+
+11:12 `& ./tools/dev.ps1 verify -Module core -Offline` 基线 215 项，收尾 233 项全通过，失败、错误和跳过均为 0。本轮仅在 core 用合成数据、内存元数据与任务仓储验证，不调用外部模型或平台。01 接入私有工作区和 UI。不涉及用户操作。
+
+```java
+var message = new DailyBriefing.Message(item, marksByKey.get(item.key()), context, decision);
+var report = new DailyBriefing(clock).build(messages, tasks);
+var counts = report.counts();
+String overview = report.summary();
+```
+
+- `messages` 传同一已授权视图的完整消息和状态集合，包含已读、普通和已归档的记录，不能预先只保留未读重要消息。已在宿主计算重要性时可使用三参构造 `Message(item, mark, important)`。同记录键的旧版只取最新，跨平台、账号、范围的本地同号分别处理。不一致的记录与标记要求刷新。
+- `important()` 为未读、未归档的重要消息，按采集时刻倒序，标题和短摘要只在受保护的 UI 展示。`summary()` 只给计数。不会把任务或消息写回仓储。用户直接创建的无证据任务照常参与。带证据的任务至少需要一条当前范围内未归档的证据，全归档时不在简报重现，不删除任务或影响独立提醒。
+- `confirmation()` 优先列待确认，其他开放任务按注入时钟的本地日期分组。`today()` 含今天已过的时刻，`soon()` 为今天之后且尚在未来 24 小时内的到期项，构造时可传 Duration 调整。三组任务不重复。跨日、手工跟进、归档后修订及跨账号同号均已回归。
+
+## U 消息人工跟进
+
+11:10 阶段 `& ./tools/dev.ps1 test -Module core -Offline` 226 项通过。宿主先核实用户选中的来源、消息和修订仍是当前已提交记录，完成 `processor.project(item, context)`，再由用户确认调用下列接口。
+
+```java
+var result = processor.followUp(item, context, title, dueAt);
+var snapshot = result.snapshot();
+db.putProcessorState(processor.exportState());
+// 用户确认编辑后，沿用实际显示的快照及版本
+if (result.editable()) {
+    var changed = processor.editFollowUp(snapshot, nextTitle, nextDueAt);
+    db.putProcessorState(processor.exportState());
+}
+```
+
+自动任务原样返回，`created()`、`editable()` 都为 false。只有处理器明确登记的单条原始证据跟进才能编辑，可用 `processor.isFollowUp(task)` 决定入口。来源修订只前移证据版本，标题、截止和用户完成决定按人工设定保留。用户需要完成或重开时仍走 LocalTaskActions。来源、证据、绑定、版本不匹配时拒绝覆盖。缺失配套处理器状态不根据正文、标题或字段相似认领编辑权。任务和处理器状态是两次写入，宿主应串行保存，保存失败时保留内存状态并报告，不重建空处理器。
+
+## T 收件箱的已读与归档
+
+11:08 阶段 `& ./tools/dev.ps1 test -Module core -Offline` 220 项通过。01 在后台把同一用户的私有加密库接入如下。
+
+```java
+var marks = new InboxMarks(keys -> {
+    var batch = db.metadataBatch(keys);
+    return new InboxMarks.Batch(batch.version(), batch.values());
+}, (version, changes) -> db.updateMetadata(version, changes, Set.of()));
+var state = marks.observe(committedItems);
+var read = marks.change(state.get(item.key()), InboxMarks.Action.READ);
+var archived = marks.change(read, InboxMarks.Action.ARCHIVE);
+var restored = marks.change(archived, InboxMarks.Action.RESTORE);
+```
+
+每次按完整 ItemKey 和修订观察已提交记录。高修订重回待阅，恢复仅解除归档，原有阅读状态保留。批处理用 `change(displayedMarks, action)`，传入用户看到的 Mark，不能在提交旧指令时替换成刚读到的新状态。读写中断、损坏或多实例竞争均上抛，重载后核对。每批一次读取、至多一次原子提交，使用 `inbox.marks.v1.` 前缀下的 64 个分片。键和记录都不含消息正文或来源明文。2,000 条合成记录已验证同一批次读写和重放零额外写入。状态更新不修改平台和原始记录。
+
 ## P 用户主动核对潜在重复任务
 
 10:51 `& ./tools/dev.ps1 verify -Module core -Offline` 215 项全部通过，无失败、错误或跳过。再次执行 `& ./examples/campus-extension/build.ps1 -Verify`，实际扩展 JAR 的三种能力、同步、回执、防重、关闭与重开均通过。

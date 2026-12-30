@@ -21,7 +21,7 @@ import static org.quietcampus.domain.Task.Status;
 final class TaskFacts {
     private TaskFacts() {}
 
-    enum State { ACTIVE, UNCLEAR, CANCELLED, EXPIRED, FINISHED }
+    enum State { ACTIVE, UNCLEAR, CANCELLED, EXPIRED, FINISHED, MANUAL }
 
     record Stamp(long revision, UUID fingerprint) {
         static Stamp from(RawItem item) {
@@ -40,6 +40,10 @@ final class TaskFacts {
 
     record Fact(Stamp stamp, State state, List<Instant> dates, boolean uncertain,
                 boolean urgent, boolean candidate) {
+        static Fact manual(Stamp stamp) {
+            return new Fact(stamp, State.MANUAL, List.of(), false, false, false);
+        }
+
         static Fact from(Stamp stamp, MessageDecision decision) {
             State state = switch (decision.category()) {
                 case CANCELLED -> State.CANCELLED;
