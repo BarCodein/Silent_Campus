@@ -18,13 +18,17 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /** One refresh owner per selected source. Live plugins are constructed only after decrypting consent. */
 final class PersonalSync implements AutoCloseable {
@@ -32,6 +36,9 @@ final class PersonalSync implements AutoCloseable {
             6, Duration.ofSeconds(95), 1, Duration.ofSeconds(1), Duration.ofSeconds(4));
     private final PluginCatalog catalog;
     private final SyncScheduler scheduler;
+    private final SyncScheduler.Limits limits;
+    private final Predicate<SourceKey> admission;
+    private final Set<SourceKey> running = new HashSet<>();
     private final Map<SourceKey, SourceRefresh> active = new HashMap<>();
     private final Set<SourceKey> sources;
     private final DwsEvents events;
@@ -48,17 +55,26 @@ final class PersonalSync implements AutoCloseable {
 
     static PersonalSync messages(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db, Clock clock,
                                  CampusPlugin.Origin mode, Instant since, DwsEvents events) {
+        return messages(reader, sources, db, clock, mode, since, events, LIMITS, null);
+    }
+
+    /** A bounded read can decline a new round before the scheduler touches the source state. */
+    static PersonalSync messages(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db, Clock clock,
+                                 CampusPlugin.Origin mode, Instant since, DwsEvents events,
+                                 SyncScheduler.Limits limits, Predicate<SourceKey> admission) {
         var inbox = new DingTalkInbox(db);
         var input = new DingTalkInput(reader, sources, clock, mode, since, inbox);
-        return new PersonalSync(input, sources, inbox, clock, events);
+        return new PersonalSync(input, sources, inbox, clock, events, limits, admission);
     }
 
     PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock) {
-        this(input, sources, inbox, clock, null);
+        this(input, sources, inbox, clock, null, LIMITS, null);
     }
 
     private PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
-                         DwsEvents events) {
+                         DwsEvents events, SyncScheduler.Limits limits, Predicate<SourceKey> admission) {
+        this.limits = Objects.requireNonNull(limits);
+        this.admission = admission;
         this.events = events;
         this.practice = input.origin() == CampusPlugin.Origin.DEMO;
         this.sources = Set.copyOf(sources);
@@ -93,7 +109,7 @@ final class PersonalSync implements AutoCloseable {
     synchronized void setEnabled(SourceKey source, boolean enabled) {
         if (closed || !sources.contains(source)) throw new IllegalStateException("Unknown or closed source");
         if (enabled) {
-            active.computeIfAbsent(source, key -> new SourceRefresh(scheduler, key, LIMITS));
+            active.computeIfAbsent(source, key -> new SourceRefresh(scheduler, key, limits));
             if (events != null && listener != null) events.start(source, listener);
         } else {
             if (events != null) events.stop(source);
@@ -105,7 +121,22 @@ final class PersonalSync implements AutoCloseable {
     synchronized CompletionStage<SyncScheduler.Result> request(SourceKey source) {
         var worker = active.get(source);
         if (worker == null) return CompletableFuture.failedStage(new IllegalStateException("Inactive source"));
-        return worker.request();
+        if (admission == null) return worker.request();
+        // A pending SourceRefresh request would otherwise start immediately after CURRENT,
+        // without rechecking whether the preceding read consumed the one-off allowance.
+        if (!admission.test(source) || !running.add(source)) {
+            return CompletableFuture.completedStage(new SyncScheduler.Result(
+                    SyncScheduler.Stop.CANCELLED, 0, 0, Optional.empty()));
+        }
+        return worker.request().whenComplete((result, failure) -> {
+            synchronized (PersonalSync.this) {
+                running.remove(source);
+            }
+        });
+    }
+
+    synchronized void cancel(SourceKey source) {
+        if (active.containsKey(source)) scheduler.cancel(source);
     }
 
     @Override

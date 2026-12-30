@@ -5,6 +5,8 @@ import javafx.stage.Stage;
 import javafx.stage.Window;
 import org.quietcampus.api.CampusPlugin;
 import org.quietcampus.api.InputFailure;
+import org.quietcampus.core.SourceState;
+import org.quietcampus.core.SyncScheduler;
 import org.quietcampus.desktop.FocusStats;
 import org.quietcampus.desktop.WorkspaceHost;
 import org.quietcampus.desktop.WorkspaceSettings;
@@ -24,11 +26,13 @@ import org.quietcampus.storage.PrivateWorkspace;
 import javax.crypto.KeyGenerator;
 import java.nio.file.Files;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -39,18 +43,65 @@ import java.util.concurrent.atomic.AtomicInteger;
  * a new private test message from the one enrolled direct chat. No prior history or permanent writes.
  */
 public final class DirectWindowCheck {
-    private static final SourceKey SOURCE = new SourceKey("dingtalk", "school", "temporary-direct");
+    static final SourceKey SOURCE = new SourceKey("dingtalk", "school", "temporary-direct");
 
     private DirectWindowCheck() {}
 
-    private static final class Gate implements HistoryReader {
-        private final DwsHistoryReader reader;
+    static final class Gate implements HistoryReader, AutoCloseable {
+        private static final SyncScheduler.Limits ONE_PAGE = new SyncScheduler.Limits(
+                1, Duration.ofSeconds(95), 1, Duration.ofSeconds(1), Duration.ofSeconds(4));
+        private static final Duration WINDOW = Duration.ofSeconds(130);
+        private final HistoryReader reader;
+        private final Clock clock;
+        private PersonalSync sync;
+        private Instant expires;
+        private long end;
         private volatile Instant from;
-        private volatile boolean received;
+        private volatile boolean exhausted;
+        private volatile boolean closed;
         private volatile int reads;
 
-        Gate(DwsHistoryReader reader) {
+        Gate(HistoryReader reader, Clock clock) {
             this.reader = reader;
+            this.clock = clock;
+        }
+
+        PersonalSync connect(PrivateWorkspace db, DwsEvents events) {
+            if (closed || sync != null) throw new IllegalStateException("Check already used");
+            var start = clock.instant();
+            expires = start.plus(WINDOW);
+            end = System.nanoTime() + WINDOW.toNanos();
+            sync = PersonalSync.messages(this, Set.of(SOURCE), db, clock, CampusPlugin.Origin.LIVE,
+                    start, events, ONE_PAGE, this::canStart);
+            return sync;
+        }
+
+        Instant arm() {
+            if (sync == null || closed || from != null || expired()) throw new IllegalStateException("Inactive check");
+            from = clock.instant().truncatedTo(ChronoUnit.SECONDS).plusSeconds(1);
+            return from;
+        }
+
+        private boolean expired() {
+            return System.nanoTime() - end >= 0 || !clock.instant().isBefore(expires);
+        }
+
+        private boolean canStart(SourceKey source) {
+            var start = from;
+            return SOURCE.equals(source) && !closed && !exhausted && start != null && !expired()
+                    && clock.instant().truncatedTo(ChronoUnit.SECONDS).isAfter(start);
+        }
+
+        @Override public void close() {
+            closed = true;
+            if (sync != null) sync.cancel(SOURCE);
+        }
+
+        private void checkActive() throws InterruptedException {
+            if (closed || expired()) {
+                close();
+                throw new InterruptedException("Direct check ended");
+            }
         }
 
         @Override public boolean requiresLiveAccount() { return true; }
@@ -61,15 +112,30 @@ public final class DirectWindowCheck {
 
         @Override public Batch read(Query requested) throws InputFailure, InterruptedException {
             Instant start = from;
-            if (start == null || received || requested.pageToken().isPresent()
-                    || !SOURCE.equals(requested.source()) || !requested.untilExclusive().isAfter(start)
-                    || requested.untilExclusive().isAfter(start.plusSeconds(130))) {
-                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+            // Admission already covers ordinary stop and duplicate signals. Cancellation may
+            // still race a scheduled retry or an in-flight read returning after the deadline.
+            if (!canStart(requested.source()) || requested.pageToken().isPresent()
+                    || !requested.untilExclusive().isAfter(start) || requested.untilExclusive().isAfter(expires)) {
+                close();
+                throw new InterruptedException("Direct check ended");
             }
             var floor = requested.fromInclusive().isAfter(start) ? requested.fromInclusive() : start;
             reads++;
-            var result = reader.read(new Query(SOURCE, floor, requested.untilExclusive(), Optional.empty()));
-            if (!result.messages().isEmpty()) received = true;
+            Batch result;
+            try {
+                result = reader.read(new Query(SOURCE, floor, requested.untilExclusive(), Optional.empty()));
+            } catch (InputFailure failure) {
+                checkActive();
+                if (failure.reason() != InputFailure.Reason.UNAVAILABLE) exhausted = true;
+                throw failure;
+            }
+            checkActive();
+            // Never follow a continuation, even when this page happens to be empty.
+            if (!result.messages().isEmpty() || result.coverage() != Coverage.COMPLETE) exhausted = true;
+            if (result.messages().size() > 1 || result.messages().stream().anyMatch(item ->
+                    item.createdAt().isBefore(floor) || !item.createdAt().isBefore(requested.untilExclusive()))) {
+                throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+            }
             return result;
         }
     }
@@ -90,7 +156,7 @@ public final class DirectWindowCheck {
             last = new WorkspaceSnapshot(data.revision(), items, tasks, data.states(), WorkspaceSettings.defaults(),
                     FocusStats.empty(), Map.of(), data.flags());
             ui.publish(last);
-            settled = data.states().get(SOURCE).generation() > 0 && !data.activity().get(SOURCE).syncing();
+            settled = !data.activity().get(SOURCE).syncing();
         }
 
         @Override public void task(String id, UUID task) {
@@ -137,7 +203,7 @@ public final class DirectWindowCheck {
         var targets = Map.of(SOURCE, binding);
         var executable = DwsLocation.executable();
         var gate = new Gate(poll ? DwsHistoryReader.oneDirectByConversation(executable, SOURCE, binding)
-                : new DwsHistoryReader(executable, targets, 1));
+                : new DwsHistoryReader(executable, targets, 1), clock);
         var generator = KeyGenerator.getInstance("AES");
         generator.init(256);
         var key = generator.generateKey();
@@ -149,12 +215,11 @@ public final class DirectWindowCheck {
             try {
                 window.ready().toCompletableFuture().get(20, TimeUnit.SECONDS);
                 var screen = new Display(window);
-                var end = System.nanoTime() + TimeUnit.SECONDS.toNanos(130);
                 try (var db = new PrivateWorkspace(file, key);
-                     var sync = PersonalSync.messages(gate, targets.keySet(), db, clock, CampusPlugin.Origin.LIVE,
-                             clock.instant(), poll ? null : new DwsEvents(executable, targets));
+                     var sync = gate.connect(db, poll ? null : new DwsEvents(executable, targets));
                      var host = new PersonalHost(db, root.resolve("state.db"), targets, clock, sync,
-                             receive -> { throw new IllegalStateException("Unexpected sampling"); })) {
+                             receive -> { throw new IllegalStateException("Unexpected sampling"); });
+                     gate) {
                     host.attach(screen).toCompletableFuture().get(8, TimeUnit.SECONDS);
                     var readyLimit = System.nanoTime() + TimeUnit.SECONDS.toNanos(36);
                     while ((!poll && sync.state(SOURCE) != DwsEvents.State.LISTENING) || !screen.settled) {
@@ -164,14 +229,14 @@ public final class DirectWindowCheck {
                         }
                         Thread.sleep(150);
                     }
-                    gate.from = clock.instant().truncatedTo(ChronoUnit.SECONDS).plusSeconds(1);
+                    gate.arm();
                     Thread.sleep(1050);
-                    System.out.println("DIRECT_READY remainingSeconds=" + TimeUnit.NANOSECONDS.toSeconds(end - System.nanoTime()));
+                    System.out.println("DIRECT_READY remainingSeconds=" + TimeUnit.NANOSECONDS.toSeconds(gate.end - System.nanoTime()));
                     System.out.flush();
                     boolean visible = false;
                     long next = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
-                    while (System.nanoTime() < end && !window.closed().toCompletableFuture().isDone()) {
-                        if (poll && !gate.received && screen.settled && System.nanoTime() >= next) {
+                    while (!gate.expired() && !window.closed().toCompletableFuture().isDone()) {
+                        if (poll && !gate.exhausted && screen.settled && System.nanoTime() >= next) {
                             host.execute(new org.quietcampus.desktop.WorkspaceCommand.Refresh()).toCompletableFuture().get(5, TimeUnit.SECONDS);
                             next = System.nanoTime() + TimeUnit.SECONDS.toNanos(9);
                         }
@@ -179,6 +244,11 @@ public final class DirectWindowCheck {
                             visible = true;
                             Thread.sleep(2500);
                             break;
+                        }
+                        if (gate.exhausted && screen.settled && screen.last.items().isEmpty()) {
+                            var status = screen.last.states().get(SOURCE).status();
+                            if (status == SourceState.Status.MORE || status == SourceState.Status.INVALID_DATA
+                                    || status == SourceState.Status.LOGIN_REQUIRED) break;
                         }
                         Thread.sleep(150);
                     }
@@ -188,7 +258,11 @@ public final class DirectWindowCheck {
                             + " signals=" + sync.signals() + " reads=" + gate.reads + " items=" + data.items().size()
                             + " tasks=" + data.tasks().size() + " due=" + due + " notices=" + screen.notices.get()
                             + " popup=" + visible);
-                    if (!visible || screen.notices.get() != 1 || data.items().size() != 1) throw new IllegalStateException();
+                    var status = data.states().get(SOURCE).status();
+                    if (!visible || screen.notices.get() != 1 || data.items().size() != 1
+                            || status != SourceState.Status.CURRENT && status != SourceState.Status.MORE) {
+                        throw new IllegalStateException();
+                    }
                 }
             } finally {
                 window.close();
