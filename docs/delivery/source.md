@@ -25,6 +25,16 @@
 
 前四项执行构建与测试，随后两项使用模拟数据检查收件箱与桌面界面。最后一项显示工作区选择器。课堂演示请选择「离线体验」。此模式需要 Windows PowerShell 和当前用户的数据保护功能，详情见 [Windows 使用指南](windows.md)。不要为演示配置真实账号。
 
+## 验收课程窗口及交付包
+
+在 Windows 交互桌面，使用同一份可信源码依次执行以下命令。第一步验证公开课、SPOC 和雨课堂的独立草稿、试填和重启。最后一步先验收原始程序，再将测试入口放入一次性副本，使用包内运行时和插件重复课程检查。仅使用合成数据。不要把验收副本当作便携包分发。
+
+```powershell
+& ./tools/dev.ps1 workspace-smoke -Offline
+$image = & ./tools/release/Build-Portable.ps1 -BuildDir app/target-workspace-smoke -Version 0.2.0
+& ./tools/release/Test-Practice.ps1 -Image $image -Study -Platforms
+```
+
 ## 阅读顺序
 
 - 先从 `app/src/main/java/org/quietcampus/app/Main.java` 看应用入口，再看 domain 的任务和消息对象以及 plugin-api 的输入输出接口。

@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Image, [switch]$Study)
+param([Parameter(Mandatory)][string]$Image, [switch]$Study, [switch]$Platforms)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -122,7 +122,50 @@ function Test-PracticeCase([string]$Name) {
     }
 }
 
+function Test-PackagedPlatforms {
+    # Exercise the shipped runtime and class path in a copy. No test entry point in the distribution.
+    $tests = Join-Path $PSScriptRoot '../../app/target-workspace-smoke/test-classes'
+    $copy = Join-Path $work '课程窗口'
+    $fixture = Join-Path $work '课程样本'
+    Copy-Item -LiteralPath $path -Destination $copy -Recurse
+    $cfg = Join-Path $copy 'app/QuietCampus.cfg'
+    $config = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8
+    $main = 'app.mainclass=org.quietcampus.app.Main'
+    if (!$config.Contains($main)) { throw 'Unexpected packaged entry point.' }
+    $archive = [IO.Compression.ZipFile]::Open("$copy/app/window-checks.jar", [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $classes = @('app/StudyWindowCheck','app/StudyModelSamples','desktop/SampleSelection')
+        $classes += @(Get-ChildItem -LiteralPath "$tests/org/quietcampus/app" -File -Filter 'StudyWindowCheck$*.class' |
+            ForEach-Object { 'app/' + $_.BaseName })
+        foreach ($class in $classes) {
+            $entry = "org/quietcampus/$class.class"
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$tests/$entry", $entry)
+        }
+    } finally { $archive.Dispose() }
+    $replacement = 'app.mainclass=org.quietcampus.app.StudyWindowCheck' + [Environment]::NewLine +
+        'app.classpath=$APPDIR\window-checks.jar'
+    $config.Replace($main,$replacement) | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM -NoNewline
+    $app = New-PracticeProcess "$copy/QuietCampus.exe" $work @($fixture)
+    try {
+        $output = $app.StandardOutput.ReadToEndAsync()
+        $errors = $app.StandardError.ReadToEndAsync()
+        if (!$app.WaitForExit(120000)) { throw 'Packaged platform checks timed out.' }
+        $marker = [regex]::Match($output.Result,'(?m)^PLATFORM_WINDOW_OK totalChecks=[1-9]\d* scopes=3 reopened=true sends=0\r?$')
+        if ($app.ExitCode -or !$marker.Success -or $errors.Result -match 'Exception in thread|NoClassDefFoundError|UnsatisfiedLinkError') {
+            throw "Packaged platform checks failed (exit $($app.ExitCode))."
+        }
+        foreach ($shot in 'platform-choices','platform-mooc','platform-yuketang','platform-written') {
+            if (!(Test-Path -LiteralPath "$fixture/$shot.png" -PathType Leaf)) { throw "Missing $shot screenshot." }
+        }
+        Write-Host "PACKAGED_$($marker.Value.Trim())"
+    } finally {
+        if (!$app.HasExited) { $app.Kill($true) }
+        $app.Dispose()
+    }
+}
+
 Test-PracticeCase '初次'
 Test-PracticeCase '恢复'
 if ($Study) { Write-Host 'PRACTICE_STUDY_OK imported=5 filled=4 verified=4/5 ui=not-submitted draft=discarded' }
+if ($Platforms) { Test-PackagedPlatforms }
 Write-Host 'PRACTICE_TEST_OK direct=1 selector=1 warning=1 retry=1'

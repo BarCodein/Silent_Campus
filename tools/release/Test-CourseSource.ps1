@@ -61,9 +61,12 @@ foreach ($name in $vars) { $original[$name] = [Environment]::GetEnvironmentVaria
 Push-Location -LiteralPath $unpack
 try {
     foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name,[NullString]::Value) }
-    foreach ($name in 'APPDATA','LOCALAPPDATA','USERPROFILE','HOME','TEMP','TMP') {
-        [Environment]::SetEnvironmentVariable($name,$run)
-    }
+    # Chrome resolves the Windows profile's Local AppData directory before checking
+    # Playwright's disposable profile. A flat directory for all six paths breaks launch.
+    $env:USERPROFILE = $env:HOME = $run
+    $env:LOCALAPPDATA = [IO.Directory]::CreateDirectory("$run/AppData/Local").FullName
+    $env:APPDATA = [IO.Directory]::CreateDirectory("$run/AppData/Roaming").FullName
+    $env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory("$run/AppData/Local/Temp").FullName
     $env:JAVA_HOME = $Jdk
     $env:MAVEN_SKIP_RC = '1'
     $env:MAVEN_USER_HOME = $cache

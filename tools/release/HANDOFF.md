@@ -1,5 +1,13 @@
 # 04 · Windows x64 本地交付
 
+## 单线集成 · 0.2.0 离线课程
+
+默认构建包含 MOOC 和雨课堂，交付清单现在核对 16 个依赖及主程序，共 17 个 JAR。分别检查两个平台的插件和演示入口。Playwright 只用于断网测试。个人工作区仍由钉钉独立运行。旧版数字见后文。
+
+使用[课程验收命令](../../docs/delivery/source.md#验收课程窗口及交付包)。`-Platforms` 从同版 `app/target-workspace-smoke/test-classes` 选取窗口驱动、模拟模型回复及离线入口，临时 JAR 和启动配置只写入独立副本。原包自检和副本课程检查分开报告。两处都不操作个人数据。
+
+源码复建使用 `Test-CourseSource.ps1 -Archive $zip -Commit $revision -Teaching`。默认模块已含新插件，额外配置只加入旧教学模块。首次复建时，把 Windows 六个用户目录变量指向同一临时目录会让 Chrome 拒绝启动。仅缩短临时目录仍失败。改为在隔离目录分别创建 AppData/Local、AppData/Roaming 和 Local/Temp 后，同一解压树的 7 项 MOOC 浏览器测试全部通过。未切换到日常浏览器配置。完整验收见[宿主交接](../../app/HANDOFF.md)。
+
 ## Gson 与 Error Prone Annotations 运行依赖
 
 新的 `Build-Portable.ps1` 要求 14 个选定依赖，加上主程序后 `app` 含 15 个 JAR。新增的两个文件必须同时存在，并逐一对照 `.local/m2` 中对应构件的 SHA-256。仓库的第三方声明按两个构件自带 POM 和清单补充版权、版本、项目地址及 Apache License 2.0，共用随包的 `app/legal/SQLite-LICENSE.txt` 许可正文。
