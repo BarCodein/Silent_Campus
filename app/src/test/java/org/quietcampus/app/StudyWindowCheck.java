@@ -592,9 +592,16 @@ public final class StudyWindowCheck {
             for (String section : List.of("mooc", "classroom")) {
                 click("manage-courses");
                 click("find-" + section);
+                until("label and visible account field", () -> node("course-account-label") instanceof Label caption
+                        && node("course-account") instanceof javafx.scene.control.TextField field
+                        && caption.getLabelFor() == field && visible(field)
+                        && field.getBorder() != null && !field.getBorder().getStrokes().isEmpty());
                 edit("course-account", "合成账号");
                 until("needs explicit consent", () -> node("confirm-course").isDisabled());
+                edit("course-account", "  \u3000");
                 click("agree-course");
+                until("blank name rejected even with consent", () -> node("confirm-course").isDisabled());
+                edit("course-account", "合成账号");
                 click("confirm-course");
                 until("bound", () -> host.courses().orElseThrow().options().stream().anyMatch(o ->
                         o.id().equals(section) && o.state() == org.quietcampus.desktop.WorkspaceCourses.State.ENABLED));

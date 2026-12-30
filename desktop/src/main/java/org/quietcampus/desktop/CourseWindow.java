@@ -1,6 +1,7 @@
 package org.quietcampus.desktop;
 
 import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
 import javafx.css.PseudoClass;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -95,8 +96,14 @@ final class CourseWindow {
     private void review(Candidate candidate) {
         var name = new TextField();
         name.setId("course-account");
-        name.setPromptText("专用浏览器中显示的账号名称，请勿输入密码");
+        name.setPromptText("输入专用浏览器里显示的名字");
         name.setAccessibleText("账号显示名");
+        name.getStyleClass().add("search");
+        name.setStyle("-fx-background-color: -qc-wash; -fx-padding: 9 12;");
+        var caption = label("账号显示名", "body");
+        caption.setId("course-account-label");
+        caption.setLabelFor(name);
+        var accountField = new VBox(6, caption, name, paragraph("请在两分钟内填写，请勿输入密码。", "muted"));
         var agree = new CheckBox("课程和班级正确，允许只读同步");
         agree.setId("agree-course");
         agree.setWrapText(true);
@@ -110,10 +117,13 @@ final class CourseWindow {
                     paragraph(enabled ? "已启用。返回来源页查看首次同步结果。" : "未能启用，请重新核对。", "accent-text")));
         });
         confirm.setId("confirm-course");
-        confirm.disableProperty().bind(agree.selectedProperty().not().or(name.textProperty().isEmpty()));
+        var missingName = Bindings.createBooleanBinding(() -> name.getText() == null || name.getText().isBlank(),
+                name.textProperty());
+        confirm.disableProperty().bind(agree.selectedProperty().not().or(missingName));
         body.getChildren().setAll(paragraph(candidate.course(), "section-title"), paragraph(candidate.group(), "accent-text"),
-                paragraph("请在两分钟内输入账号显示名。绑定、任务和课堂日志在本机加密保存。不会进入课堂、签到或作答。", "muted"),
-                name, agree, confirm);
+                paragraph("绑定、任务和课堂日志在本机加密保存。不会进入课堂、签到或作答。", "muted"),
+                accountField, agree, confirm);
+        name.requestFocus();
     }
 
     void preview(Task task, RawItem evidence) {
