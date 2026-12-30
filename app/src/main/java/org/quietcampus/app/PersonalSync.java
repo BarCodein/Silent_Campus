@@ -45,6 +45,7 @@ final class PersonalSync implements AutoCloseable {
     private final Map<SourceKey, SourceRefresh> active = new ConcurrentHashMap<>();
     private final Set<SourceKey> sources;
     private final CourseSources courses;
+    private final CourseConnectorHost teaching;
     private final Set<SourceKey> reading = new HashSet<>();
     private final DwsEvents events;
     private final boolean practice;
@@ -53,9 +54,20 @@ final class PersonalSync implements AutoCloseable {
     private boolean closed;
 
     static PersonalSync live(Path executable, PersonalVault.Profile profile, PrivateWorkspace db, Clock clock) {
-        return messages(new DwsHistoryReader(executable, profile.bindings()), profile.bindings().keySet(),
-                db, clock, CampusPlugin.Origin.LIVE, profile.since(),
-                new DwsEvents(executable, profile.bindings()));
+        return live(executable, profile, db, clock, null);
+    }
+
+    static PersonalSync live(Path executable, PersonalVault.Profile profile, PrivateWorkspace db, Clock clock,
+                             CourseConnectorHost teaching) {
+        return connected(new DwsHistoryReader(executable, profile.bindings()), profile.bindings().keySet(),
+                db, clock, profile.since(), new DwsEvents(executable, profile.bindings()), teaching);
+    }
+
+    static PersonalSync connected(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db,
+                                  Clock clock, Instant since, DwsEvents events, CourseConnectorHost teaching) {
+        var inbox = new DingTalkInbox(db);
+        var input = new DingTalkInput(reader, sources, clock, CampusPlugin.Origin.LIVE, since, inbox);
+        return new PersonalSync(input, sources, inbox, clock, events, LIMITS, null, CourseSources.NONE, teaching);
     }
 
     static PersonalSync messages(HistoryReader reader, Set<SourceKey> sources, PrivateWorkspace db, Clock clock,
@@ -85,34 +97,45 @@ final class PersonalSync implements AutoCloseable {
                                          SyncScheduler.Limits limits, Predicate<SourceKey> admission, CourseSources courses) {
         var inbox = new DingTalkInbox(db);
         var input = new DingTalkInput(reader, sources, clock, mode, since, inbox);
-        return new PersonalSync(input, sources, inbox, clock, events, limits, admission, courses);
+        return new PersonalSync(input, sources, inbox, clock, events, limits, admission, courses, null);
     }
 
     PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock) {
-        this(input, sources, inbox, clock, null, LIMITS, null, CourseSources.NONE);
+        this(input, sources, inbox, clock, null, LIMITS, null, CourseSources.NONE, null);
     }
 
     private PersonalSync(DingTalkInput input, Set<SourceKey> sources, InboxStore inbox, Clock clock,
-                         DwsEvents events, SyncScheduler.Limits limits, Predicate<SourceKey> admission, CourseSources courses) {
+                         DwsEvents events, SyncScheduler.Limits limits, Predicate<SourceKey> admission, CourseSources courses,
+                         CourseConnectorHost teaching) {
         this.limits = Objects.requireNonNull(limits);
         this.admission = admission;
         this.events = events;
         this.practice = input.origin() == CampusPlugin.Origin.DEMO;
         this.courses = courses;
+        this.teaching = teaching;
+        if (practice && teaching != null) throw new IllegalArgumentException("Live provider in practice");
         if (!practice && !courses.labels().isEmpty()) throw new IllegalArgumentException("Offline courses only");
         var all = new HashSet<>(sources);
         all.addAll(courses.labels().keySet());
+        if (teaching != null) all.addAll(teaching.scopes());
         this.sources = Set.copyOf(all);
         var providers = new java.util.ArrayList<CampusPlugin>();
         providers.add(input);
         providers.addAll(courses.inputs());
+        if (teaching != null) providers.addAll(teaching.inputs());
         catalog = new PluginCatalog(providers);
         catalog.enable(input.id());
         scheduler = new SyncScheduler(new SyncService(catalog, inbox, clock, input.origin()),
-                practice ? Math.max(4, all.size()) : 4);
+                practice ? Math.max(4, all.size()) : teaching == null ? 4 : 7);
     }
 
     CourseSources courses() { return courses; }
+
+    CourseConnectorHost teaching() { return teaching; }
+
+    boolean isCourse(SourceKey key) {
+        return courses.labels().containsKey(key) || teaching != null && teaching.scopes().contains(key);
+    }
 
     /** Nonblocking identity snapshot for a UI capability. Never hold a monitor during rendering. */
     Optional<SourceRefresh> selectedInterval(SourceKey key) {
@@ -122,7 +145,8 @@ final class PersonalSync implements AutoCloseable {
     /** Identity of the enabled interval. A pause followed by a resume invalidates the old reader. */
     synchronized SourceRefresh interval(SourceKey key) {
         var owner = active.get(key);
-        if (closed || owner == null || courses.preview(key).isEmpty()) {
+        if (closed || owner == null || !(practice ? courses.preview(key).isPresent()
+                : teaching != null && teaching.canPreview(key))) {
             throw new IllegalStateException("Inactive course");
         }
         return owner;
@@ -130,15 +154,16 @@ final class PersonalSync implements AutoCloseable {
 
     Optional<QuizReview> preview(RawItem selected, SourceRefresh expected) throws InterruptedException, InputFailure {
         var source = selected.key().source();
-        var provider = courses.preview(source).orElseThrow();
+        QuizDiscovery provider = practice ? (QuizDiscovery) courses.preview(source).orElseThrow().input()
+                : teaching.inputs().stream().filter(port -> port.canPreview(source)).findFirst().orElseThrow();
         synchronized (this) {
             if (interval(source) != expected || !reading.add(source)) throw new IllegalStateException("Course busy");
         }
         try {
-            var target = QuizDiscovery.checked((QuizDiscovery) provider.input(), selected);
+            var target = QuizDiscovery.checked(provider, selected);
             if (interval(source) != expected) throw new InterruptedException();
             if (target.isEmpty()) return Optional.empty();
-            var review = catalog.readQuiz(target.get(), CampusPlugin.Origin.DEMO);
+            var review = catalog.readQuiz(target.get(), practice ? CampusPlugin.Origin.DEMO : CampusPlugin.Origin.LIVE);
             if (interval(source) != expected) throw new InterruptedException();
             return Optional.of(review);
         } finally {
@@ -152,7 +177,8 @@ final class PersonalSync implements AutoCloseable {
             signals.incrementAndGet();
             signal.accept(source);
         };
-        if (events != null) active.keySet().forEach(key -> events.start(key, listener));
+        if (events != null) active.keySet().stream().filter(key -> !isCourse(key))
+                .forEach(key -> events.start(key, listener));
     }
 
     long signals() { return signals.get(); }
@@ -166,17 +192,22 @@ final class PersonalSync implements AutoCloseable {
     }
 
     DwsEvents.State state(SourceKey source) {
-        return events == null ? DwsEvents.State.STOPPED : events.state(source);
+        return events == null || isCourse(source) ? DwsEvents.State.STOPPED : events.state(source);
     }
 
     synchronized void setEnabled(SourceKey source, boolean enabled) {
         if (closed || !sources.contains(source)) throw new IllegalStateException("Unknown or closed source");
         if (enabled) {
-            if (courses.labels().containsKey(source)) catalog.enable(source.pluginId());
+            if (isCourse(source)) {
+                if (teaching != null && !teaching.labels().containsKey(source)) {
+                    throw new IllegalStateException("Unconfirmed teaching source");
+                }
+                catalog.enable(source.pluginId());
+            }
             active.computeIfAbsent(source, key -> new SourceRefresh(scheduler, key, limits));
-            if (events != null && listener != null) events.start(source, listener);
+            if (events != null && listener != null && !isCourse(source)) events.start(source, listener);
         } else {
-            if (events != null) events.stop(source);
+            if (events != null && !isCourse(source)) events.stop(source);
             var prior = active.remove(source);
             if (prior != null) prior.close();
         }
@@ -213,6 +244,6 @@ final class PersonalSync implements AutoCloseable {
         active.values().forEach(SourceRefresh::close);
         active.clear();
         scheduler.close();
-        try (courses) { catalog.close(); }
+        try (courses; teaching) { catalog.close(); }
     }
 }

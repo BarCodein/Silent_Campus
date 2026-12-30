@@ -72,8 +72,13 @@ final class PersonalReminders {
             var mark = snapshot.inbox().get(item.key());
             if (mark != null && (mark.read() || mark.archived())) continue;
             var source = item.key().source();
+            boolean notice = PersonalTimeline.classroomNotice(item);
+            if (notice && (snapshot.activity().get(source).paused()
+                    || item.dueAt().map(due -> !clock.instant().isBefore(due))
+                    .orElseGet(() -> !item.observedAt().isAfter(clock.instant().minusSeconds(600))))) continue;
             String opaque = String.join("\0", source.pluginId(), source.account(), source.scope(), item.key().localId());
-            String key = "msg:" + UUID.nameUUIDFromBytes(opaque.getBytes(StandardCharsets.UTF_8)) + ":" + item.revision();
+            String key = "msg:" + UUID.nameUUIDFromBytes(opaque.getBytes(StandardCharsets.UTF_8))
+                    + (notice ? ":class-event" : ":" + item.revision());
             if (!allowsImmediate.test(item) && !existing(key)) continue;
             messages.put(key, item.key());
             enqueue(key, SqliteReminderStore.Ref.source(source), item.observedAt());

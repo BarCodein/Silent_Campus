@@ -15,6 +15,9 @@ import javafx.stage.Window;
 import javafx.stage.WindowEvent;
 import com.google.gson.JsonParser;
 import org.quietcampus.api.InputFailure;
+import org.quietcampus.api.CourseConnector;
+import org.quietcampus.domain.ItemKey;
+import org.quietcampus.dingtalk.HistoryReader;
 import org.quietcampus.api.PullInput;
 import org.quietcampus.api.QuizDiscovery;
 import org.quietcampus.desktop.SampleSelection;
@@ -61,7 +64,13 @@ public final class StudyWindowCheck {
         if (args.length != 1) throw new IllegalArgumentException("Empty fixture path required");
         Path directory = Files.createDirectory(Path.of(args[0]).toAbsolutePath());
         try {
-            new StudyWindowCheck(directory).run();
+            var checks = new StudyWindowCheck(directory);
+            if (Boolean.getBoolean("qc.onlyCourseWindows")) {
+                Platform.startup(() -> Platform.setImplicitExit(false));
+                checks.verifyLiveCourses();
+            } else {
+                checks.run();
+            }
         } finally {
             Platform.exit();
         }
@@ -303,6 +312,7 @@ public final class StudyWindowCheck {
         System.out.println("STUDY_WINDOW_OK checks=" + checks + " paste=5 plugin=5 png=1 pdf=1 reopened=true taskDraft=true");
         verifyCourses();
         verifyInstalledPlatforms();
+        verifyLiveCourses();
     }
 
     private void verifyCourses() throws Exception {
@@ -475,6 +485,160 @@ public final class StudyWindowCheck {
         System.out.println("PLATFORM_WINDOW_OK totalChecks=" + checks + " scopes=3 reopened=true sends=0");
     }
 
+    /** No platform credentials, browser, DWS, application data directory, or model provider. */
+    static class SyntheticCourses implements CourseConnector {
+        final String platform;
+        final AtomicInteger reads = new AtomicInteger();
+        final AtomicInteger closed = new AtomicInteger();
+        volatile Context opened;
+        volatile boolean notices;
+        volatile boolean reversed;
+        volatile boolean empty;
+        volatile long revision = 1;
+        volatile InputFailure.Reason failure;
+        volatile String account = "合成账号";
+        volatile CountDownLatch blockRead;
+        final CountDownLatch entered = new CountDownLatch(1);
+
+        SyntheticCourses(String platform) { this.platform = platform; }
+
+        @Override public String id() { return platform; }
+
+        @Override public Match match(Selection selection) throws InputFailure, InterruptedException {
+            if (Platform.isFxApplicationThread()) throw new AssertionError("Directory on UI thread");
+            if (failure != null) throw new InputFailure(failure);
+            return new Match(account, selection.courseHint(), selection.groupHint().orElse("合成期次"));
+        }
+
+        @Override public Session open(Context context) {
+            opened = context;
+            return new SampleSession(context);
+        }
+
+        class SampleSession implements Session, QuizDiscovery {
+            private final Context context;
+
+            SampleSession(Context context) { this.context = context; }
+            @Override public String id() { return platform; }
+            @Override public Origin origin() { return Origin.LIVE; }
+            @Override public int apiMajor() { return API_MAJOR; }
+            @Override public void close() { closed.incrementAndGet(); }
+
+            @Override public Page pull(SourceKey key, Optional<String> cursor) throws InputFailure, InterruptedException {
+                if (failure != null) throw new InputFailure(failure);
+                if (context.bindings().stream().noneMatch(b -> b.source().equals(key))) throw new AssertionError();
+                if (!context.accountLabel().equals(account)) throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+                var when = context.clock().instant().minusSeconds(2);
+                var start = java.time.LocalDate.now(context.clock()).atStartOfDay(context.clock().getZone()).toInstant();
+                if (empty) return new Page(List.of(), Optional.empty(), false);
+                if (platform.equals("yuketang")) {
+                    var log = new RawItem(new ItemKey(key, "same"), 1, RawItem.Kind.LESSON, "合成课堂日志",
+                            "本节讲解作业和随堂小测", when, Optional.empty(), RawItem.Progress.UNKNOWN);
+                    var notice = new RawItem(new ItemKey(key, "event"), revision, RawItem.Kind.ANNOUNCEMENT,
+                            "随堂小测开放", "请立即查看，本条不代表签到", when, Optional.empty(), RawItem.Progress.OPEN);
+                    return new Page(notices ? List.of(log, notice) : List.of(log), Optional.empty(), false);
+                }
+                var actual = reversed ? CourseConnectorHost.Slot.CLASS.source : key;
+                var quiz = new RawItem(new ItemKey(actual, "same"), revision, RawItem.Kind.QUIZ,
+                        "合成单元测验 " + key.scope(), "目录", when, Optional.of(start.plusSeconds(86400 * (1 + revision))),
+                        "spoc".equals(key.scope()) ? RawItem.Progress.DONE : RawItem.Progress.OPEN);
+                var work = new RawItem(new ItemKey(key, "work"), 1, RawItem.Kind.ASSIGNMENT, "合成课程作业",
+                        "目录", when, Optional.of(start.plusSeconds(259200)), RawItem.Progress.OPEN);
+                return new Page(List.of(quiz, work), Optional.of("version-" + revision), false);
+            }
+
+            @Override public Optional<Target> locate(RawItem item) {
+                return Optional.of(new Target(item.key(), item.revision(), "review"));
+            }
+
+            @Override public Sheet read(Target target) throws InterruptedException {
+                reads.incrementAndGet();
+                entered.countDown();
+                if (blockRead != null && !blockRead.await(6, TimeUnit.SECONDS)) throw new AssertionError();
+                return new Sheet(target, List.of(new Question("one", Kind.SINGLE, "只在内存中的合成问题",
+                        List.of(new Choice("a", "四"), new Choice("b", "五")))));
+            }
+        }
+    }
+
+    static PersonalHost personal(Path root, Clock clock, List<CourseConnector> factories) throws Exception {
+        Files.createDirectories(root.resolve("MOOC-P0/Chrome"));
+        Files.createDirectories(root.resolve("Yuketang-P0/Chrome"));
+        var db = new PrivateWorkspace(root.resolve("private.qc"), KEY);
+        var teaching = new CourseConnectorHost(db, clock, root, factories);
+        var samples = WorkspaceApplication.samples();
+        var sync = PersonalSync.connected(query -> new HistoryReader.Batch(query.source(), List.of(),
+                HistoryReader.Coverage.COMPLETE, Optional.empty()), samples.keySet(), db, clock,
+                clock.instant().minusSeconds(90), null, teaching);
+        return new PersonalHost(db, root.resolve("state.db"), samples, clock, sync,
+                receive -> { throw new AssertionError("Unexpected monitor"); }, null);
+    }
+
+    private void verifyLiveCourses() throws Exception {
+        var root = directory.resolve("synthetic");
+        var mooc = new SyntheticCourses("mooc");
+        var lesson = new SyntheticCourses("yuketang");
+        var host = personal(root, clock, List.of(mooc, lesson));
+        var first = host.open();
+        int before = sends.get();
+        try {
+            first.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            clickText("来源");
+            for (String section : List.of("mooc", "classroom")) {
+                click("manage-courses");
+                click("find-" + section);
+                edit("course-account", "合成账号");
+                until("needs explicit consent", () -> node("confirm-course").isDisabled());
+                click("agree-course");
+                click("confirm-course");
+                until("bound", () -> host.courses().orElseThrow().options().stream().anyMatch(o ->
+                        o.id().equals(section) && o.state() == org.quietcampus.desktop.WorkspaceCourses.State.ENABLED));
+                click("close-course");
+            }
+            selectLiveTask();
+            click("course-preview");
+            click("read-course-question");
+            expect("course-question", "只在内存中的合成问题");
+            Label original = fx(() -> (Label) node("course-question"));
+            click("close-course");
+            until("question cleared", () -> original.getText().isEmpty() && !visible("course-question")
+                    && !visible("study-for-task"));
+            clickText("简报");
+            edit("workspace-search", "合成课堂日志");
+            until("lesson briefing", () -> node("entries") instanceof ListView<?> rows && rows.getItems().size() == 1);
+        } finally {
+            first.close();
+            first.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
+        var next = personal(root, clock, List.of(mooc, lesson)).open();
+        try {
+            next.ready().toCompletableFuture().get(18, TimeUnit.SECONDS);
+            clickText("来源");
+            click("manage-courses");
+            until("bindings restored", () -> !visible("find-mooc") && visible("find-spoc") && !visible("find-classroom"));
+            click("close-course");
+            selectLiveTask();
+            click("course-preview");
+            click("read-course-question");
+            expect("course-problem", "读取机会已用完");
+            click("close-course");
+        } finally {
+            next.close();
+            next.closed().toCompletableFuture().get(18, TimeUnit.SECONDS);
+        }
+        if (mooc.reads.get() != 1 || sends.get() != before) throw new AssertionError("Unexpected read or send");
+        System.out.println("COURSE_HOST_WINDOW_OK synthetic=true checks=" + checks + " reopened=true sends=0");
+    }
+
+    private void selectLiveTask() throws Exception {
+        clickText("任务");
+        edit("workspace-search", "合成单元测验");
+        until("personal task", () -> {
+            if (!(node("entries") instanceof ListView<?> rows) || rows.getItems().size() != 1) return false;
+            rows.getSelectionModel().selectFirst();
+            return true;
+        });
+    }
     private void verifyDelayedPreview() throws Exception {
         var original = PracticeCourses.examples(profileStart).preview(PracticeCourses.COURSE).orElseThrow();
         var reader = (QuizDiscovery) original.input();

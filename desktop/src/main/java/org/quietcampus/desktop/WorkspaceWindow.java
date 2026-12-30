@@ -55,7 +55,7 @@ public final class WorkspaceWindow {
                 boolean manual = host.supportsManualTasks();
                 var services = new WorkspaceServices(host.supportsWorkspaceHealth() ? handle.backup() : null, chooser,
                         host.extensions(), jarChooser, host.supportsRulePreview() ? host::previewRules : null,
-                        handle::query, host.study(), studyFolder);
+                        handle::query, host.study(), studyFolder, host.courses());
                 var inbox = new InboxActions.Access(host.supportsInboxActions(), host.supportsFollowUp(),
                         host.supportsFollowUpEditing());
                 var agenda = prepare(initial);

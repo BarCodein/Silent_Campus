@@ -43,7 +43,9 @@ final class WorkspaceApplication {
         PersonalHost host = null;
         try {
             if (live) {
-                transport = PersonalSync.live(DwsLocation.executable(), profile, db, clock);
+                var root = vault.preferencesFile().getParent().getParent();
+                var teaching = new CourseConnectorHost(db, clock, root, connectors());
+                transport = PersonalSync.live(DwsLocation.executable(), profile, db, clock, teaching);
             } else {
                 if (!profile.bindings().equals(samples())) throw new IllegalStateException("Invalid practice binding");
                 transport = practice(db, clock, profile.since());
@@ -61,6 +63,19 @@ final class WorkspaceApplication {
                 db.close();
             }
             throw failure;
+        }
+    }
+
+    /** The optional web runtime may be absent from the standard Windows image. */
+    static List<org.quietcampus.api.CourseConnector> connectors() {
+        try {
+            var loader = WorkspaceApplication.class.getClassLoader();
+            Class.forName("com.microsoft.playwright.Playwright", false, loader);
+            Class.forName("com.microsoft.playwright.impl.driver.Driver", false, loader);
+            return List.of(new org.quietcampus.mooc.MoocConnector(),
+                    new org.quietcampus.yuketang.YuketangConnector());
+        } catch (ClassNotFoundException | LinkageError missing) {
+            return List.of();
         }
     }
 

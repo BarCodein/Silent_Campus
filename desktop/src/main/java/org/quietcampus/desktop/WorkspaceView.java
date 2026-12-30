@@ -86,6 +86,7 @@ final class WorkspaceView {
     private final Clock clock;
     private final WorkspaceServices services;
     private StudyWindow studyWindow;
+    private CourseWindow courseWindow;
     private RawItem openEvidence;
     private Task openTask;
     private final Set<WorkspaceCommand.Kind> available;
@@ -216,6 +217,7 @@ final class WorkspaceView {
     void stop() {
         timer.stop();
         if (studyWindow != null) studyWindow.dispose();
+        if (courseWindow != null) courseWindow.dispose();
         editors.close();
     }
 
@@ -232,13 +234,28 @@ final class WorkspaceView {
         });
     }
 
-    private static boolean available(WorkspaceSnapshot snapshot, RawItem evidence) {
+    static boolean available(WorkspaceSnapshot snapshot, RawItem evidence) {
         var source = evidence.key().source();
         var activity = snapshot.activity().get(source);
         var state = snapshot.states().get(source);
         return activity != null && !activity.paused() && state != null
                 && state.status() == org.quietcampus.core.SourceState.Status.CURRENT
                 && snapshot.items().contains(evidence);
+    }
+
+    private void liveReview(Task task, VBox actions, WorkspaceCourses courses) {
+        if (task.evidence().size() != 1) return;
+        previous.items().stream().filter(item -> task.evidence().contains(item.key()) && courses.canPreview(item))
+                .findFirst().ifPresent(item -> {
+                    var read = button("只读回顾一题", "核对回顾权限，不打开练习草稿", "theme", () -> {
+                        if (!available(previous, item) || !previous.tasks().contains(task)) return;
+                        courseWindow = new CourseWindow(scene, dark, courses);
+                        courseWindow.preview(task, item);
+                    });
+                    read.setId("course-preview");
+                    read.setDisable(!available(previous, item) || previous.activity().get(item.key().source()).syncing());
+                    actions.getChildren().add(read);
+                });
     }
 
     private void studyAction(Task task, VBox actions, WorkspaceStudy study) {
@@ -332,6 +349,7 @@ final class WorkspaceView {
     void render(WorkspaceSnapshot data, Agenda agenda) {
         var before = previous;
         previous = data;
+        if (courseWindow != null) courseWindow.update(data);
         if (openEvidence != null && studyWindow != null
                 && (!available(data, openEvidence) || !data.tasks().contains(openTask))) {
             if (studyWindow.stage().isShowing()) {
@@ -373,6 +391,18 @@ final class WorkspaceView {
             source = Optional.of(selected.key());
             filter();
         }, null, null, this::pauseButton, this::configureButton);
+        services.courses().ifPresent(courses -> {
+            var manage = button("管理教学来源", "核对课程，启用只读同步", "theme", () -> {
+                courseWindow = new CourseWindow(scene, dark, courses);
+                courseWindow.manage();
+            });
+            manage.setId("manage-courses");
+            manage.disableProperty().bind(busy);
+            var panel = new VBox(8, label("课程与课堂", "section-title"),
+                    paragraph("单独启用 MOOC、SPOC 和雨课堂。课堂日志仅供回顾。", "small"), manage);
+            panel.getStyleClass().add("source-card");
+            ((VBox) reading.health().getContent()).getChildren().add(2, panel);
+        });
         services.study().ifPresent(study -> {
             var choices = study.platformExamples();
             if (choices.isEmpty()) return;
@@ -432,7 +462,8 @@ final class WorkspaceView {
         String title = paused ? "恢复同步" : "暂停同步";
         var action = button(title, title + "，仅对此来源生效", "theme");
         action.setGraphic((paused ? WorkspaceIcon.PLAY : WorkspaceIcon.PAUSE).graphic());
-        if (source.activity().syncing()) {
+        if (source.activity().syncing() && (paused || services.courses().isEmpty()
+                || !Set.of("mooc", "yuketang").contains(source.key().pluginId()))) {
             action.setDisable(true);
         } else {
             action.disableProperty().bind(busy);
@@ -676,6 +707,7 @@ final class WorkspaceView {
                 actions.getChildren().add(edit);
             }
             if (task.status() != Task.Status.CANCELLED) services.study().ifPresent(study -> studyAction(task, actions, study));
+            if (task.status() != Task.Status.CANCELLED) services.courses().ifPresent(api -> liveReview(task, actions, api));
             if (!actions.getChildren().isEmpty()) {
                 content.getChildren().add(4, actions);
             }

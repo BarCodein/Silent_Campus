@@ -36,6 +36,8 @@ public interface WorkspaceHost extends AutoCloseable {
     /** Host-supplied storage for local work. Personal mode does not enable the lab. */
     default Optional<WorkspaceStudy> study() { return Optional.empty(); }
 
+    default Optional<WorkspaceCourses> courses() { return Optional.empty(); }
+
     default boolean supportsRulePreview() { return false; }
 
     /** 只读比较，不保存草稿、不投递消息、不触发平台操作。 */

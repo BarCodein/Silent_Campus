@@ -1,0 +1,378 @@
+package org.quietcampus.app;
+
+import com.google.gson.JsonParser;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.quietcampus.api.CourseConnector;
+import org.quietcampus.api.InputFailure;
+import org.quietcampus.app.StudyWindowCheck.SyntheticCourses;
+import org.quietcampus.core.SourceState;
+import org.quietcampus.desktop.StudyAssistant;
+import org.quietcampus.desktop.WorkspaceCommand;
+import org.quietcampus.desktop.WorkspaceCourses;
+import org.quietcampus.desktop.WorkspaceSnapshot;
+import org.quietcampus.desktop.WorkspaceStudy;
+import org.quietcampus.domain.ItemKey;
+import org.quietcampus.domain.RawItem;
+import org.quietcampus.domain.SourceKey;
+import org.quietcampus.domain.Task;
+import org.quietcampus.mooc.MoocPractice;
+import org.quietcampus.storage.PrivateWorkspace;
+import org.quietcampus.yuketang.YuketangPractice;
+
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.quietcampus.app.CourseConnectorHost.Slot.*;
+import static org.quietcampus.desktop.WorkspaceCourses.Problem.*;
+
+class CourseConnectorHostTest {
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-30T01:30:00Z"), ZoneId.of("Asia/Shanghai"));
+    private static final SecretKeySpec KEY = new SecretKeySpec(new byte[32], "AES");
+    @TempDir Path dir;
+    private final SyntheticCourses mooc = new SyntheticCourses("mooc");
+    private final SyntheticCourses lesson = new SyntheticCourses("yuketang");
+    private final List<CourseConnector> factories = List.of(mooc, lesson);
+    private final Screen screen = new Screen();
+
+    private static final class Screen implements PersonalHost.Screen {
+        final LinkedBlockingQueue<WorkspaceSnapshot> frames = new LinkedBlockingQueue<>();
+        final LinkedBlockingQueue<String> alerts = new LinkedBlockingQueue<>();
+        @Override public void publish(WorkspaceSnapshot snapshot) { frames.add(snapshot); }
+        @Override public void message(String id, ItemKey item) { if (item.source().equals(LESSON.source)) alerts.add(id); }
+        @Override public void task(String id, UUID task) { }
+
+        WorkspaceSnapshot settled() throws Exception {
+            while (true) {
+                var frame = frames.poll(7, TimeUnit.SECONDS);
+                assertNotNull(frame, "No final workspace frame");
+                if (frame.activity().values().stream().noneMatch(s -> s.syncing())) return frame;
+            }
+        }
+    }
+
+    private static <T> T get(CompletionStage<T> work) throws Exception {
+        return work.toCompletableFuture().get(8, TimeUnit.SECONDS);
+    }
+
+    private PersonalHost start(List<CourseConnector> supplied) throws Exception {
+        var host = StudyWindowCheck.personal(dir, CLOCK, supplied);
+        screen.frames.clear();
+        get(host.attach(screen));
+        return host;
+    }
+
+    private WorkspaceSnapshot bind(PersonalHost host, CourseConnectorHost.Slot slot) throws Exception {
+        var courses = host.courses().orElseThrow();
+        var candidate = get(courses.find(slot.section, UUID.randomUUID())).value().orElseThrow();
+        assertFalse(candidate.toString().contains("合成账号"));
+        assertTrue(get(courses.confirm(candidate.ticket(), "合成账号")).value().orElseThrow());
+        return screen.settled();
+    }
+
+    private WorkspaceSnapshot refresh(PersonalHost host) throws Exception {
+        screen.frames.clear();
+        get(host.execute(new WorkspaceCommand.Refresh()));
+        return screen.settled();
+    }
+
+    private static RawItem item(WorkspaceSnapshot frame, SourceKey source) {
+        return frame.items().stream().filter(i -> i.key().equals(new ItemKey(source, "same"))).findFirst().orElseThrow();
+    }
+
+    private static Task task(WorkspaceSnapshot frame, RawItem item) {
+        return frame.tasks().stream().filter(t -> t.evidence().equals(List.of(item.key()))).findFirst().orElseThrow();
+    }
+
+    @Test void explicitAccountCheckUsesSingleUseTicketsAndOnlyApprovedFolders() throws Exception {
+        try (var host = start(factories)) {
+            assertEquals(WorkspaceApplication.samples().keySet(), screen.settled().states().keySet());
+            assertTrue(host.study().isEmpty());
+            var courses = host.courses().orElseThrow();
+            assertEquals(MISMATCH, get(courses.find("other", UUID.randomUUID())).problem().orElseThrow());
+            var ticket = get(courses.find("mooc", UUID.randomUUID())).value().orElseThrow().ticket();
+            assertEquals(MISMATCH, get(courses.confirm(ticket, "other")).problem().orElseThrow());
+            assertEquals(MISMATCH, get(courses.confirm(ticket, mooc.account)).problem().orElseThrow());
+            var next = get(courses.find("mooc", UUID.randomUUID())).value().orElseThrow().ticket();
+            courses.cancel(next);
+            assertEquals(MISMATCH, get(courses.confirm(next, mooc.account)).problem().orElseThrow());
+            assertNull(mooc.opened);
+            var initial = bind(host, PUBLIC);
+            assertEquals(3, initial.states().size());
+            assertEquals(dir.resolve("MOOC-P0/Chrome"), mooc.opened.profile());
+            mooc.account = "另一账号";
+            assertEquals(MISMATCH, get(courses.find("spoc", UUID.randomUUID())).problem().orElseThrow());
+            assertEquals(SourceState.Status.INVALID_DATA, refresh(host).states().get(PUBLIC.source).status());
+            assertEquals(1, mooc.opened.bindings().size());
+        }
+        try (var isolated = StudyWindowCheck.personal(dir.resolve("another"), CLOCK, factories)) {
+            assertTrue(isolated.courses().orElseThrow().options().stream()
+                    .allMatch(o -> o.state() == WorkspaceCourses.State.AVAILABLE));
+        }
+    }
+
+    @Test void missingBrowserOrAmbiguousSelectionLeavesDingTalkAndOtherPlatformAvailable() throws Exception {
+        try (var host = start(List.of(lesson))) {
+            var initial = screen.settled();
+            var courses = host.courses().orElseThrow();
+            assertEquals(2, courses.options().stream().filter(o -> o.state() == WorkspaceCourses.State.NO_DRIVER).count());
+            assertEquals(UNAVAILABLE, get(courses.find("mooc", UUID.randomUUID())).problem().orElseThrow());
+            for (var why : InputFailure.Reason.values()) {
+                lesson.failure = why;
+                assertEquals(CourseRequests.reason(new InputFailure(why)),
+                        get(courses.find("classroom", UUID.randomUUID())).problem().orElseThrow());
+            }
+            lesson.failure = null;
+            var current = bind(host, LESSON);
+            assertEquals(1, current.items().size());
+            assertEquals(Set.of(CourseConnector.Access.TASKS, CourseConnector.Access.LOGS, CourseConnector.Access.OPEN_NOTICE),
+                    lesson.opened.bindings().getFirst().access());
+            assertEquals(dir.resolve("Yuketang-P0/Chrome"), lesson.opened.profile());
+            initial.states().forEach((k, v) -> assertEquals(SourceState.Status.CURRENT, current.states().get(k).status()));
+            assertTrue(current.tasks().isEmpty());
+        }
+        try (var host = start(List.of())) {
+            var data = screen.settled();
+            assertEquals(SourceState.Status.UNAVAILABLE, data.states().get(LESSON.source).status());
+            assertEquals(1, data.items().size());
+            assertTrue(data.tasks().isEmpty());
+        }
+    }
+
+    @Test void independentEntriesAndPausedScopeSurviveReplayAndRestart() throws Exception {
+        List<Task> before;
+        try (var host = start(factories)) {
+            screen.settled();
+            bind(host, PUBLIC);
+            var both = bind(host, CLASS);
+            assertEquals(2, mooc.opened.bindings().size());
+            var left = item(both, PUBLIC.source);
+            var right = item(both, CLASS.source);
+            assertEquals(RawItem.Progress.OPEN, left.progress());
+            assertEquals(RawItem.Progress.DONE, right.progress());
+            assertTrue(both.flags().values().stream().noneMatch(f -> f.privateChat() || f.mentioned()));
+            assertTrue(both.tasks().stream().allMatch(t -> t.evidence().size() == 1));
+            assertTrue(both.tasks().stream().anyMatch(t -> t.title().contains("课程作业")));
+            assertEquals(both.tasks(), refresh(host).tasks());
+            get(host.setPaused(CLASS.source, true));
+            screen.settled();
+            mooc.revision = 2;
+            var changed = refresh(host);
+            assertEquals(1, item(changed, CLASS.source).revision());
+            assertEquals(2, item(changed, PUBLIC.source).revision());
+            assertNotEquals(task(both, left).dueAt(), task(changed, left).dueAt());
+            before = changed.tasks();
+        }
+        assertTrue(mooc.closed.get() >= 2);
+        try (var host = start(factories)) {
+            var frame = screen.settled();
+            assertEquals(before, frame.tasks());
+            assertTrue(frame.activity().get(CLASS.source).paused());
+            assertFalse(frame.activity().get(PUBLIC.source).paused());
+            get(host.setPaused(CLASS.source, false));
+            assertEquals(2, item(screen.settled(), CLASS.source).revision());
+        }
+    }
+
+    @Test void lastGoodStateSurvivesExpiredCursorWrongScopeLoginAndNetworkFailure() throws Exception {
+        try (var host = start(factories)) {
+            screen.settled();
+            bind(host, LESSON);
+            var good = bind(host, PUBLIC);
+            var last = good.states().get(PUBLIC.source);
+            assertTrue(last.cursor().isPresent());
+            for (var reason : InputFailure.Reason.values()) {
+                mooc.failure = reason;
+                var result = refresh(host);
+                var state = result.states().get(PUBLIC.source);
+                assertEquals(reason.name(), state.status().name());
+                assertEquals(last.cursor(), state.cursor());
+                assertEquals(last.lastSuccess(), state.lastSuccess());
+                assertEquals(good.items(), result.items());
+                assertEquals(good.tasks(), result.tasks());
+                assertEquals(SourceState.Status.CURRENT, result.states().get(LESSON.source).status());
+            }
+            mooc.failure = null;
+            mooc.reversed = true;
+            assertEquals(SourceState.Status.INVALID_DATA, refresh(host).states().get(PUBLIC.source).status());
+            mooc.reversed = false;
+            mooc.empty = true;
+            var empty = refresh(host);
+            assertEquals(SourceState.Status.CURRENT, empty.states().get(PUBLIC.source).status());
+            assertEquals(good.items(), empty.items());
+            mooc.empty = false;
+            mooc.revision = 3;
+            var current = refresh(host);
+            mooc.revision = 2;
+            assertEquals(current.items(), refresh(host).items());
+        }
+    }
+
+    @Test void classroomNoticeHasOneAcknowledgementAndNeverCreatesAnAttendanceOrQuizTask() throws Exception {
+        lesson.notices = true;
+        try (var host = start(factories)) {
+            screen.settled();
+            var data = bind(host, LESSON);
+            assertEquals(2, data.items().size());
+            assertTrue(data.tasks().isEmpty());
+            String receipt = screen.alerts.poll(4, TimeUnit.SECONDS);
+            assertNotNull(receipt);
+            get(host.execute(new WorkspaceCommand.Reminder(receipt, Optional.empty())));
+            lesson.revision++;
+            assertTrue(refresh(host).tasks().isEmpty());
+            assertTrue(screen.alerts.isEmpty());
+        }
+        try (var host = start(factories)) {
+            screen.settled();
+            assertTrue(refresh(host).tasks().isEmpty());
+            assertTrue(screen.alerts.isEmpty());
+        }
+    }
+
+    @Test void passiveReadHasOneDurableReservationAcrossBothEntrancesWithNoDraftOrModel() throws Exception {
+        try (var host = start(factories)) {
+            screen.settled();
+            var frame = bind(host, PUBLIC);
+            var item = item(frame, PUBLIC.source);
+            var task = task(frame, item);
+            var api = host.courses().orElseThrow();
+            var bad = new RawItem(item.key(), 18, item.kind(), item.title(), item.body(), item.observedAt(),
+                    item.dueAt(), item.progress());
+            assertTrue(get(api.preview(task, bad, UUID.randomUUID())).value().isEmpty());
+            assertEquals(0, mooc.reads.get());
+            var review = get(api.preview(task, item, UUID.randomUUID()));
+            assertTrue(review.value().orElseThrow().contains("只在内存中的合成问题"));
+            assertFalse(review.toString().contains("合成问题"));
+            assertTrue(host.study().isEmpty());
+            assertEquals(NO_PREVIEW, get(api.preview(task, item, UUID.randomUUID())).problem().orElseThrow());
+        }
+        try (var host = start(factories)) {
+            var frame = screen.settled();
+            var item = item(frame, PUBLIC.source);
+            var api = host.courses().orElseThrow();
+            assertEquals(NO_PREVIEW, get(api.preview(task(frame, item), item, UUID.randomUUID())).problem().orElseThrow());
+            assertEquals(1, mooc.reads.get());
+            assertTrue(frame.items().stream().noneMatch(i -> i.body().contains("合成问题")));
+        }
+        try (var db = new PrivateWorkspace(dir.resolve("private.qc"), KEY)) {
+            assertEquals("used", db.metadata("teaching.review.v1.mooc").orElseThrow());
+            assertFalse(db.processorState().orElseThrow().contains("合成问题"));
+        }
+    }
+
+    @Test void pauseInterruptsInFlightReviewAndRejectsLateReply() throws Exception {
+        mooc.blockRead = new CountDownLatch(1);
+        try (var host = start(factories)) {
+            screen.settled();
+            var frame = bind(host, PUBLIC);
+            var row = item(frame, PUBLIC.source);
+            var call = host.courses().orElseThrow().preview(task(frame, row), row, UUID.randomUUID());
+            assertTrue(mooc.entered.await(4, TimeUnit.SECONDS));
+            get(host.setPaused(PUBLIC.source, true));
+            assertEquals(CANCELLED, get(call).problem().orElseThrow());
+            mooc.blockRead.countDown();
+            assertTrue(screen.settled().activity().get(PUBLIC.source).paused());
+        }
+    }
+
+    @Test void malformedOrMissingProfileAndUntrustedOriginNeverOpenAUsableReader() throws Exception {
+        try (var db = new PrivateWorkspace(dir.resolve("broken.qc"), KEY)) {
+            db.putMetadata(LESSON.metadata(), "bad");
+            var demo = new SyntheticCourses("mooc") {
+                @Override public Session open(Context context) {
+                    return new SampleSession(context) {
+                        @Override public Origin origin() { return Origin.DEMO; }
+                    };
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> new CourseConnectorHost(db, CLOCK, dir, List.of(mooc, mooc)));
+            try (var host = new CourseConnectorHost(db, CLOCK, dir, List.of(demo, lesson))) {
+                assertEquals(WorkspaceCourses.State.INVALID_BINDING, host.options().getLast().state());
+                assertEquals(InputFailure.Reason.LOGIN_REQUIRED, assertThrows(InputFailure.class,
+                        () -> host.find("mooc", UUID.randomUUID())).reason());
+                Files.createDirectories(dir.resolve("MOOC-P0/Chrome"));
+                var chosen = host.find("mooc", UUID.randomUUID());
+                host.confirm(chosen.ticket(), demo.account);
+                var port = host.inputs().stream().filter(p -> p.id().equals("mooc")).findFirst().orElseThrow();
+                assertEquals(InputFailure.Reason.INVALID_DATA, assertThrows(InputFailure.class,
+                        () -> port.pull(PUBLIC.source, Optional.empty())).reason());
+                assertEquals(1, demo.closed.get());
+            }
+        }
+    }
+
+    @Test void classroomRequiresTheExactCourseRatherThanAPrefix() throws Exception {
+        var other = new SyntheticCourses("yuketang") {
+            @Override public Match match(Selection query) {
+                return new Match(account, query.courseHint() + "补修", query.groupHint().orElseThrow());
+            }
+        };
+        try (var host = start(List.of(other))) {
+            screen.settled();
+            var api = host.courses().orElseThrow();
+            assertEquals(MISMATCH, get(api.find("classroom", UUID.randomUUID())).problem().orElseThrow());
+            assertNull(other.opened);
+        }
+    }
+
+    @Test void syntheticFlashChecksRequestAndCompletenessBeforeOfflineControlReadback() throws Exception {
+        Files.writeString(dir.resolve("reviews-v1.json"), "{\"version\":1,\"count\":0,\"microYuan\":0,\"uncertain\":0}");
+        var counter = new AtomicInteger();
+        var service = new DeepSeekStudy(dir, (path, payload) -> () -> {
+            var json = JsonParser.parseString(new String(payload, StandardCharsets.UTF_8)).getAsJsonObject();
+            assertEquals("deepseek-flash", json.get("model").getAsString());
+            var md = json.getAsJsonArray("messages").get(1).getAsJsonObject().get("content").getAsString();
+            var id = md.lines().findFirst().orElseThrow().substring("requestId: ".length());
+            var n = counter.incrementAndGet();
+            var answers = n == 1 ? "[]" : """
+                    [{"question":"Q3","review":true},{"question":"Q1","choices":["B"]},
+                    {"question":"Q2","choices":["C","A"]}]
+                    """;
+            var response = "{\"version\":1,\"requestId\":\"" + (n == 2 ? UUID.randomUUID() : id)
+                    + "\",\"answers\":" + answers + "}";
+            return StudyModelSamples.envelope(response).getBytes(StandardCharsets.UTF_8);
+        });
+        var db = new PrivateWorkspace(dir.resolve("demo.qc"), KEY);
+        var sync = WorkspaceApplication.practice(db, CLOCK, CLOCK.instant().minusSeconds(90));
+        try (var host = new PersonalHost(db, dir.resolve("demo.db"), WorkspaceApplication.samples(), CLOCK,
+                sync, app -> () -> {}, service)) {
+            get(host.attach(screen));
+            screen.settled();
+            var study = host.study().orElseThrow();
+            for (var source : List.of(MoocPractice.COURSE.source(), YuketangPractice.SOURCE)) {
+                get(study.enablePlatformExample(source.pluginId()));
+                var data = screen.settled();
+                var row = data.items().stream().filter(i -> i.key().source().equals(source)
+                        && i.kind() == RawItem.Kind.QUIZ).findFirst().orElseThrow();
+                var access = study.courseQuiz(task(data, row), row).orElseThrow();
+                var review = get(access.read());
+                if (counter.get() == 0) {
+                    for (int i = 0; i < 2; i++) {
+                        var rejected = service.quiz(review, access);
+                        assertThrows(StudyAssistant.Failure.class, rejected::run);
+                    }
+                }
+                var results = service.quiz(review, access).run().draft();
+                assertEquals(List.of("B", "AC", ""), results);
+                assertEquals(new WorkspaceStudy.Readback(2, 1, false), get(access.rehearse(
+                        review.fingerprint(), review.questions(), results, false)));
+            }
+            assertEquals(4, counter.get());
+        }
+    }
+}

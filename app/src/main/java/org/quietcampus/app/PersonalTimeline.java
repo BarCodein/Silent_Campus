@@ -113,8 +113,12 @@ final class PersonalTimeline {
         int total = 0, urgentBefore = 0, urgentAfter = 0, silentBefore = 0, silentAfter = 0, changed = 0;
         for (var source : pages.values()) {
             for (var item : source) {
-                if (lessonLog(item)) {
+                if (lessonLog(item) || classroomNotice(item)) {
                     total++;
+                    if (classroomNotice(item) && activeNotice(item)) {
+                        urgentBefore++;
+                        urgentAfter++;
+                    }
                     continue;
                 }
                 var facts = metadata.get(item.key());
@@ -267,6 +271,17 @@ final class PersonalTimeline {
         return courses.containsKey(item.key().source()) && item.kind() == RawItem.Kind.LESSON;
     }
 
+    static boolean classroomNotice(RawItem item) {
+        return item.kind() == RawItem.Kind.ANNOUNCEMENT
+                && CourseConnectorHost.Slot.LESSON.source.equals(item.key().source());
+    }
+
+    private boolean activeNotice(RawItem item) {
+        var now = clock.instant();
+        return item.progress() != RawItem.Progress.DONE && !item.observedAt().isAfter(now)
+                && item.dueAt().map(now::isBefore).orElseGet(() -> item.observedAt().isAfter(now.minusSeconds(600)));
+    }
+
     private void project(SourceKey source, SourceState state) {
         if (Long.valueOf(state.generation()).equals(projected.get(source))) return;
         var history = courses.containsKey(source)
@@ -275,8 +290,9 @@ final class PersonalTimeline {
         var changes = new HashMap<ItemKey, MessageFlags>();
         for (var item : items) {
             // A log can mention quizzes or check-ins without assigning either to this user.
-            if (lessonLog(item)) {
-                changes.put(item.key(), new MessageFlags(false, false, false, Delivery.BRIEFING));
+            if (lessonLog(item) || classroomNotice(item)) {
+                var delivery = classroomNotice(item) && activeNotice(item) ? Delivery.URGENT : Delivery.BRIEFING;
+                changes.put(item.key(), new MessageFlags(false, false, false, delivery));
                 continue;
             }
             var facts = history.facts().get(item.key());

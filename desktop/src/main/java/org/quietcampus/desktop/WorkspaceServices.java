@@ -13,7 +13,8 @@ import java.util.function.Supplier;
 record WorkspaceServices(WorkspaceBackup.Operations backup, Function<Window, Path> backupChooser,
                          Optional<WorkspaceExtensions> extensions, Function<Window, Path> jarChooser,
                          Function<WorkspaceSettings, CompletionStage<RulePreview>> preview, Runner runner,
-                         Optional<WorkspaceStudy> study, Function<Window, Path> studyFolder) {
+                         Optional<WorkspaceStudy> study, Function<Window, Path> studyFolder,
+                         Optional<WorkspaceCourses> courses) {
     @FunctionalInterface
     interface Runner {
         <T> void query(Supplier<CompletionStage<T>> work, Consumer<T> result);

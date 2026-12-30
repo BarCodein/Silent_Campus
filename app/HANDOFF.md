@@ -1,5 +1,40 @@
 # QuietCampus 应用交接
 
+## 2026-12-30 · 第二轮个人教学来源
+
+以[第二轮契约](../docs/development/round2/README.md)、[主程序验收表](../docs/development/round2/main.md)与[选型记录](../docs/development/references.md)为准。本轮用户批准 A、B、C 并行，三线共同基线 `f179362`。上游实现只用于选型，真实登录不交给第三方程序。历史提交状态 UNKNOWN，不重做。
+
+### 独立开发与验收
+
+- **A4 PASS（合成）**　个人工作区 → 来源 → 管理教学来源。新 `CourseConnectorHost` 仅接收显式工厂，固定三种入口和两个浏览器专用目录。初始关闭。唯一课程匹配后核对本机账号显示名、课名与期次，二分钟单次票据，二次同意后仅写入该个人加密库。缺驱动、缺目录、账号变化、重名、登录失效及忙时拒绝。暂停和恢复沿用独立来源的加密设置，避免改变原钉钉绑定。暂不提供直接换绑。
+- **A5 PASS（合成）**　`PersonalSync.connected` 为宿主装配入口，`LiveCoursePort` 复核插件标识、版本、LIVE、无输出、来源与记录类别。按平台串行操作，两个入口独立保存。钉钉实时订阅只接收钉钉来源。首次打开、每两分钟轮询及手动刷新经过原调度器。课堂日志只进简报，开课提示不自动生成任务。开课通知按来源和事件键去重，已确认的同键修订不重投。测试覆盖改期、乱序、游标拒绝、错源、故障保留、回放、加密重开、跨工作区及暂停恢复。
+- **A6 PASS（合成）**　个人任务详情中的只读回顾使用独立窗口，限定当前证据，不打开练习工作台。读取前按平台在当前用户库占用一次额度，取消或失败也不自动重试。只接受一题单选，雨课堂不申请 PREVIEW。撤权、任务失效和关闭都会清空窗口。合成题用 DeepSeek 接口替身核对 Markdown、请求号及完整回复，跨两种断网副本回读 Q1=B、Q2=AC、Q3 留空，错误请求号、缺题被拒绝。未发出模型请求。
+- **证据**　`& ./tools/Test-DevelopmentLane.ps1 -Lane main` 基线 app 107 项，结束加 `-Delivery` 后 app 117 项含新增 10 项，公共契约 13 项，耗时 73 秒。定向 JavaFX `StudyWindowCheck` 检查 39 项。首次重启检查暴露测试替身按采集时钟移动同版截止日，修正合成样本后通过。三线 `-CheckReport -Delivery` 均先于集成改动通过，B 有 26 项、C 有 66 项。机器报告仅说明各自交付时的离线状态，集成结果另计。
+
+### 联调入口
+
+默认模式不加载网页驱动。开发机带网页组件可运行 `& ./tools/dev.ps1 start -CourseWeb -Offline`，选择个人工作区后手工核对需要的入口。首次个人设置仍依赖原 DWS 工作区。专用 Chrome 必须已登录且未被其他进程占用。真实回顾不进入草稿、答案、导出或模型流程。测验按钮只发起权限检查，缺少被动回顾证据时不可读取。目录核验工具 `CourseDirectoryCheck` 仅在显式传参时运行，运行常规测试不会访问账号。
+
+### 第二轮 L2 合成验收 PASS
+
+- 审查 [Astra B](../plugins/mooc/HANDOFF.md) 和 [DPSK C](../plugins/yuketang/HANDOFF.md) 后，`WorkspaceApplication.connectors()` 在浏览器组件存在时显式装配两工厂。在未确认入口上不启动读取。未自动扫描插件目录，未引入旧教学模块。
+- `& ./tools/dev.ps1 workspace-smoke -CourseWeb -Offline` 只执行一次。JUnit 826 项全通过，跳过 0、失败 0、错误 0。构建耗时 77 秒。扩展提供者 3 个，2 次合成批准，重启阻止重放。正式窗口完成消息、任务、提醒、专注、暂停和重启。学习窗口累计 330 项检查，含本轮 39 项。合成直播来源接到正式工作区并加密重开，全程未使用真实题面。
+- 从同一构建的运行路径移除 Playwright、driver、driver-bundle 后单独启动，`CourseDirectoryCheck --without-driver` 确认没有创建工厂，隔离目录 `Main --ui-smoke` 得 3 项、筛选后 2 项。包含组件时 `CourseDirectoryCheck --factories` 检查到两个工厂。未重新打包或发布。
+
+### 第二轮 L2 实站只读 BLOCKED
+
+Windows，JDK 25.0.1，Playwright 1.55.0，已授权的两个专用 Chrome。集成构建的应用与测试类路径执行 `org.quietcampus.app.CourseDirectoryCheck --authorized-directory-only`，仅一次，明确传参才会核对目录。两个平台并行，MOOC 和 SPOC 共用同一专用目录并串行。只输出枚举和耗时。浏览器进程总数检查前后均为 14。
+
+| 入口 | 目录结果 | 耗时 | 课程或课次详情 |
+| --- | --- | --- | --- |
+| 中国大学 MOOC | UNAVAILABLE | 35.846 秒 | 未打开 |
+| 同步 SPOC | UNAVAILABLE | 25.945 秒 | 未打开 |
+| 雨课堂 | UNAVAILABLE | 10.753 秒 | 未打开 |
+
+未获得可唯一核对的候选。无真实绑定、任务清单、课堂日志、题面、模型调用、进入课堂、签到、平台写入或回执。未添加定时任务。登录态、页面结构和资源拦截尚无法区分。未扩大请求许可或再次访问账号。后续优先增加按页面阶段、资源类别和失败原因计数的脱敏诊断，先回放目录再单独核对实站，身份不明时由用户在本机确认。空清单必须有完整目录证据。
+
+集成后复查发现有开课信号时，直接拒绝打开卡片会使已核实的公告随本轮日志失败丢失。由雨课堂插件改为仅返回公告并保留原日志游标，日志和任务状态未知。只补跑受影响的 `YuketangConnectorTest` 17 项，全通过，含新增用例。未将定向结果重复计入上面的 826 项。
+
 ## 2026-12-30 · 三线审查与桌面联调
 
 用户批准结束独立阶段后单线实施。审查用[公共样例及边界](../docs/development/README.md)、[平台选型及已验证范围](../docs/development/references.md)和[验收清单](../docs/tasks/coordination.md#平台调研与集成验收)。三个独立提交分别为主体 `7015a9a`、[MOOC](../plugins/mooc/HANDOFF.md) `c1ec41a` 和[雨课堂](../plugins/yuketang/HANDOFF.md) `6815d78`。以下结论仅适用于离线体验。

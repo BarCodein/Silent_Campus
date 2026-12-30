@@ -17,6 +17,7 @@ import org.quietcampus.desktop.WorkspaceSettings;
 import org.quietcampus.desktop.WorkspaceHealth;
 import org.quietcampus.desktop.WorkspaceSnapshot;
 import org.quietcampus.desktop.WorkspaceStudy;
+import org.quietcampus.desktop.WorkspaceCourses;
 import org.quietcampus.desktop.StudyAssistant;
 import org.quietcampus.desktop.WorkspaceWindow;
 import org.quietcampus.desktop.SourceActivity;
@@ -68,6 +69,7 @@ final class PersonalHost implements WorkspaceHost {
     private final PersonalReminders reminders;
     private final PracticeExtensions extensions;
     private final Set<SourceKey> sources;
+    private final CourseActions courseActions;
     private volatile Set<SourceKey> enabledCourses = Set.of();
     private final java.util.concurrent.ExecutorService previews = Executors.newFixedThreadPool(2,
             Thread.ofPlatform().daemon().name("quietcampus-preview-", 0).factory());
@@ -95,7 +97,9 @@ final class PersonalHost implements WorkspaceHost {
         this.sync = sync;
         extensions = sync.practice() ? new PracticeExtensions(
                 localState.toAbsolutePath().normalize().resolveSibling("extensions"), new WindowsProtection(), clock) : null;
-        sources = new HashSet<>(bindings.keySet());
+        sources = ConcurrentHashMap.newKeySet();
+        sources.addAll(bindings.keySet());
+        courseActions = sync.teaching() == null ? null : new CourseActions(sync.teaching());
         timeline = new PersonalTimeline(db, bindings, clock);
         reminders = new PersonalReminders(new SqliteReminderStore(localState, clock), clock, db.tasks());
         focus = new PersonalFocus(clock, db, new SqliteActivityStore(localState), monitor);
@@ -105,6 +109,7 @@ final class PersonalHost implements WorkspaceHost {
             if (disabled) paused.add(source);
             sync.setEnabled(source, !disabled);
         }
+        if (courseActions != null) addCourses(sync.teaching().labels());
         if (sync.practice()) {
             if (optedIn(COURSE_OPT_IN)) addCourses(sync.courses().basic());
             sync.courses().options().forEach((id, option) -> {
@@ -197,7 +202,7 @@ final class PersonalHost implements WorkspaceHost {
     private Map<SourceKey, SourceActivity.Live> connections() {
         var connections = new HashMap<SourceKey, SourceActivity.Live>();
         for (var source : sources) {
-            connections.put(source, sync.courses().labels().containsKey(source) ? SourceActivity.Live.POLLING
+            connections.put(source, sync.isCourse(source) ? SourceActivity.Live.POLLING
                     : switch (sync.state(source)) {
                 case STOPPED -> SourceActivity.Live.OFF;
                 case CONNECTING -> SourceActivity.Live.CONNECTING;
@@ -249,7 +254,7 @@ final class PersonalHost implements WorkspaceHost {
         if (closing || paused.contains(source) || !busy.add(source)) return;
         sync.request(source).whenComplete((result, failure) -> submit(() -> {
             busy.remove(source);
-            if (sync.courses().labels().containsKey(source)
+            if (sync.isCourse(source) && !closing && !paused.contains(source)
                     && (failure != null || result.stop() == SyncScheduler.Stop.TIME_LIMIT)) {
                 // A timer can finish before the provider exits. Keep the last good cursor and data.
                 var old = db.inbox().state(source);
@@ -305,11 +310,16 @@ final class PersonalHost implements WorkspaceHost {
 
     @Override public CompletionStage<WorkspaceSnapshot> setPaused(SourceKey source, boolean pause) {
         return submit(() -> {
-            if (!sources.contains(source) || busy.contains(source)) throw new IllegalStateException("Unavailable source");
+            if (!sources.contains(source) || busy.contains(source) && !(sync.isCourse(source) && !sync.practice() && pause)) {
+                throw new IllegalStateException("Unavailable source");
+            }
             if (pause != paused.contains(source)) {
                 db.putMetadata(pauseKey(source), pause ? "1" : "0");
                 sync.setEnabled(source, !pause);
-                if (pause) paused.add(source);
+                if (pause) {
+                    paused.add(source);
+                    if (courseActions != null) courseActions.cancelSource(source);
+                }
                 else {
                     paused.remove(source);
                     request(source);
@@ -320,6 +330,64 @@ final class PersonalHost implements WorkspaceHost {
     }
 
     @Override public boolean supportsManualTasks() { return true; }
+
+    @Override public Optional<WorkspaceCourses> courses() { return Optional.ofNullable(courseActions); }
+
+    private final class CourseActions implements WorkspaceCourses {
+        private final CourseConnectorHost teaching;
+        private final CourseRequests requests;
+
+        CourseActions(CourseConnectorHost teaching) {
+            this.teaching = teaching;
+            requests = new CourseRequests(previews, teaching);
+        }
+
+        @Override public List<Option> options() { return teaching.options(); }
+
+        @Override public CompletionStage<Result<Candidate>> find(String id, UUID request) {
+            return requests.start(request, Optional.empty(), () -> teaching.find(id, request));
+        }
+
+        @Override public CompletionStage<Result<Boolean>> confirm(UUID ticket, String expectedAccount) {
+            return submit(() -> {
+                try {
+                    if (closing) return Result.failed(Problem.CANCELLED);
+                    var labels = teaching.confirm(ticket, expectedAccount);
+                    addCourses(labels);
+                    labels.keySet().forEach(PersonalHost.this::request);
+                    publish();
+                    return Result.ok(true);
+                } catch (InputFailure failure) {
+                    return Result.failed(CourseRequests.reason(failure));
+                }
+            });
+        }
+
+        @Override public boolean canPreview(RawItem item) {
+            var source = item.key().source();
+            return !closing && enabledCourses.contains(source) && teaching.canPreview(source)
+                    && item.kind() == RawItem.Kind.QUIZ;
+        }
+
+        @Override public CompletionStage<Result<String>> preview(Task task, RawItem item, UUID request) {
+            if (!canPreview(item) || !teaching.mayStartPreview(item.key().source())) {
+                return CompletableFuture.completedStage(Result.failed(Problem.NO_PREVIEW));
+            }
+            var source = item.key().source();
+            var selected = sync.selectedInterval(source);
+            return requests.start(request, Optional.of(source), () -> {
+                var interval = submit(() -> validatePreview(task, item, selected)).toCompletableFuture().join();
+                var review = sync.preview(item, interval).orElseThrow(CourseRequests.MissingPreview::new);
+                submit(() -> validatePreview(task, item, selected)).toCompletableFuture().join();
+                return review.markdown();
+            });
+        }
+
+        @Override public void cancel(UUID request) { requests.cancel(request); }
+
+        void cancelSource(SourceKey source) { requests.cancelSource(source); }
+        void cancelAll() { requests.cancelAll(); }
+    }
 
     @Override public Optional<WorkspaceExtensions> extensions() {
         return Optional.ofNullable(extensions);
@@ -520,6 +588,7 @@ final class PersonalHost implements WorkspaceHost {
         synchronized (this) {
             if (!closing) {
                 closing = true;
+                if (courseActions != null) courseActions.cancelAll();
                 previews.shutdownNow();
                 cleanup = CompletableFuture.runAsync(() -> {
                     try (db; focus; sync; extensions) {

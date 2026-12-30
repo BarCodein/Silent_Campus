@@ -1,0 +1,226 @@
+package org.quietcampus.app;
+
+import org.quietcampus.api.CourseConnector;
+import org.quietcampus.api.InputFailure;
+import org.quietcampus.desktop.WorkspaceCourses;
+import org.quietcampus.domain.SourceKey;
+import org.quietcampus.storage.PrivateWorkspace;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.quietcampus.api.CourseConnector.*;
+import static org.quietcampus.api.InputFailure.Reason.*;
+
+/** Explicit shortlist for this workspace. No caller-supplied path, URL, credentials or plugin names. */
+final class CourseConnectorHost implements AutoCloseable {
+    static final Duration LIMIT = Duration.ofSeconds(75);
+
+    enum Slot {
+        PUBLIC("mooc", "mooc", "中国大学 MOOC", "近代物理", null),
+        CLASS("mooc", "spoc", "同步 SPOC", "近代物理", null),
+        LESSON("yuketang", "classroom", "雨课堂", "大学物理AII-2026", "计算机专业");
+
+        final String platform;
+        final String section;
+        final String label;
+        final String course;
+        final Optional<String> group;
+        final SourceKey source;
+
+        Slot(String platform, String section, String label, String course, String group) {
+            this.platform = platform;
+            this.section = section;
+            this.label = label;
+            this.course = course;
+            this.group = Optional.ofNullable(group);
+            this.source = new SourceKey(platform, "courses", section);
+        }
+
+        String metadata() { return "teaching.binding.v1." + section; }
+
+        Binding binding(Match match) {
+            return new Binding(source, section, match.course(), match.group(), this == LESSON
+                    ? Set.of(Access.LOGS, Access.TASKS, Access.OPEN_NOTICE)
+                    : Set.of(Access.TASKS, Access.PREVIEW));
+        }
+
+        Selection selection(Path profile, Optional<String> account, Clock clock) {
+            return new Selection(profile, section, course, group, account, clock, LIMIT);
+        }
+
+        Match checked(Selection selection, Match match) throws InputFailure {
+            if (this == LESSON && !course.equals(match.course())) throw new InputFailure(INVALID_DATA);
+            return selection.checked(match);
+        }
+
+        String title(Match match) {
+            String name = label + " · " + match.course();
+            return name.length() <= 128 ? name : label;
+        }
+    }
+
+    private record Pending(Slot slot, Match match, Instant until) {}
+    private final Map<String, LiveCoursePort> ports = new HashMap<>();
+    private final Map<UUID, Pending> pending = new ConcurrentHashMap<>();
+    private final Set<String> spent = ConcurrentHashMap.newKeySet();
+    private final PrivateWorkspace db;
+    private final Clock clock;
+    private volatile boolean closed;
+
+    /** Factories are explicitly supplied at assembly. Missing drivers keep saved sources visible. */
+    CourseConnectorHost(PrivateWorkspace db, Clock clock, Path root, List<CourseConnector> factories) {
+        this.db = db;
+        this.clock = clock;
+        if (!root.isAbsolute() || !root.normalize().equals(root)) throw new IllegalArgumentException("Course root");
+        Map<String, CourseConnector> explicit = new HashMap<>();
+        for (var factory : factories) {
+            String id = factory.id();
+            if (!Set.of("mooc", "yuketang").contains(id) || explicit.putIfAbsent(id, factory) != null) {
+                throw new IllegalArgumentException("Unexpected course connector");
+            }
+        }
+        for (String id : List.of("mooc", "yuketang")) {
+            if (db.metadata("teaching.review.v1." + id).isPresent()) spent.add(id);
+            var profile = root.resolve(id.equals("mooc") ? "MOOC-P0" : "Yuketang-P0").resolve("Chrome");
+            var port = new LiveCoursePort(id, explicit.get(id), profile, clock, () -> reserveRead(id));
+            ports.put(id, port);
+            for (var slot : Slot.values()) {
+                if (slot.platform.equals(id)) {
+                    db.metadata(slot.metadata()).ifPresent(raw -> {
+                        try {
+                            var match = decode(raw);
+                            slot.checked(slot.selection(profile, port.account(), clock), match);
+                            port.restore(slot, match);
+                        } catch (IllegalArgumentException | InputFailure invalid) {
+                            port.reject();
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /** One granted question per platform. Reserve before I/O, never persist the actual question. */
+    private synchronized boolean reserveRead(String platform) {
+        String key = "teaching.review.v1." + platform;
+        var old = db.metadataBatch(Set.of(key));
+        if (closed || !old.values().isEmpty()) return false;
+        db.updateMetadata(old.version(), Map.of(key, "used"), Set.of());
+        spent.add(platform);
+        return true;
+    }
+
+    private static Match decode(String encoded) {
+        var fields = encoded.split("\n", -1);
+        if (fields.length != 3) throw new IllegalArgumentException("Invalid course metadata");
+        return new Match(fields[0], fields[1], fields[2]);
+    }
+
+    static void checkProfile(Path profile) throws InputFailure {
+        try {
+            Path current = profile.getRoot();
+            for (Path component : profile) {
+                current = current.resolve(component);
+                var attributes = Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attributes.isSymbolicLink() || attributes.isOther() || Files.isSymbolicLink(current)) {
+                    throw new InputFailure(INVALID_DATA);
+                }
+                if (!attributes.isDirectory()) throw new InputFailure(UNAVAILABLE);
+            }
+            if (!profile.toRealPath().equals(profile)) throw new InputFailure(INVALID_DATA);
+        } catch (java.nio.file.NoSuchFileException missing) {
+            throw new InputFailure(LOGIN_REQUIRED);
+        } catch (IOException | SecurityException unavailable) {
+            throw new InputFailure(UNAVAILABLE);
+        }
+    }
+
+    List<LiveCoursePort> inputs() { return List.copyOf(ports.values()); }
+
+    Set<SourceKey> scopes() {
+        return Set.of(Slot.PUBLIC.source, Slot.CLASS.source, Slot.LESSON.source);
+    }
+
+    Map<SourceKey, String> labels() {
+        var labels = new HashMap<SourceKey, String>();
+        ports.values().forEach(port -> port.bindings().forEach((slot, match) ->
+                labels.put(slot.source, slot.title(match))));
+        return Map.copyOf(labels);
+    }
+
+    List<WorkspaceCourses.Option> options() {
+        var result = new ArrayList<WorkspaceCourses.Option>();
+        for (var slot : Slot.values()) {
+            var port = ports.get(slot.platform);
+            result.add(new WorkspaceCourses.Option(slot.section, slot.label + " · " + slot.course, port.state(slot)));
+        }
+        return List.copyOf(result);
+    }
+
+    WorkspaceCourses.Candidate find(String section, UUID request) throws InputFailure, InterruptedException {
+        var slot = java.util.Arrays.stream(Slot.values()).filter(s -> s.section.equals(section)).findFirst()
+                .orElseThrow(() -> new InputFailure(INVALID_DATA));
+        if (closed) throw new InterruptedException();
+        var port = ports.get(slot.platform);
+        var match = port.match(slot);
+        Instant now = clock.instant();
+        pending.values().removeIf(old -> !now.isBefore(old.until()) || old.slot() == slot);
+        if (pending.putIfAbsent(request, new Pending(slot, match, now.plusSeconds(120))) != null) {
+            throw new InputFailure(INVALID_DATA);
+        }
+        if (closed || Thread.currentThread().isInterrupted()) {
+            cancel(request);
+            throw new InterruptedException();
+        }
+        return new WorkspaceCourses.Candidate(request, match.course(), match.group());
+    }
+
+    void cancel(UUID request) { pending.remove(request); }
+
+    /** Called on the workspace worker only after a second, explicit UI action. */
+    Map<SourceKey, String> confirm(UUID ticket, String expectedAccount) throws InputFailure {
+        var choice = pending.remove(ticket);
+        if (closed || choice == null || !clock.instant().isBefore(choice.until())
+                || !choice.match().accountLabel().equals(expectedAccount)) throw new InputFailure(INVALID_DATA);
+        var match = choice.match();
+        var slot = choice.slot();
+        var port = ports.get(slot.platform);
+        port.bind(slot, match, () -> {
+            var before = db.metadataBatch(Set.of(slot.metadata()));
+            if (!before.values().isEmpty()) throw new IllegalStateException("Binding already exists");
+            db.updateMetadata(before.version(), Map.of(slot.metadata(),
+                    String.join("\n", match.accountLabel(), match.course(), match.group())), Set.of());
+        });
+        return Map.of(slot.source, slot.title(match));
+    }
+
+    boolean canPreview(SourceKey source) {
+        var port = ports.get(source.pluginId());
+        return !closed && port != null && port.canPreview(source);
+    }
+
+    boolean mayStartPreview(SourceKey source) {
+        return canPreview(source) && !spent.contains(source.pluginId());
+    }
+
+    @Override public void close() {
+        closed = true;
+        pending.clear();
+        ports.values().forEach(LiveCoursePort::close);
+    }
+}
