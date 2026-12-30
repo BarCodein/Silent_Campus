@@ -27,8 +27,11 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
     private final YuketangLogHeaderView header;
     private final YuketangDiagnostics diagnostics;
     private final double scrollWaitMillis;
-    private final java.util.function.IntSupplier hasMoreState;
-    private final java.util.function.IntSupplier requiredRows;
+    @FunctionalInterface
+    private interface Completion {
+        boolean complete(List<YuketangLogRowView> rows, int distinct) throws InputFailure;
+    }
+    private final Completion completion;
     private final Map<String, YuketangLogRowView> seen = new HashMap<>();
     private boolean firstRead = true;
     private boolean finished;
@@ -56,13 +59,28 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
                                 YuketangDiagnostics diagnostics, double scrollWaitMillis,
                                 java.util.function.IntSupplier hasMoreState,
                                 java.util.function.IntSupplier requiredRows) {
+        this(page, panel, header, diagnostics, scrollWaitMillis, (rows, distinct) -> switch (hasMoreState.getAsInt()) {
+            case -2 -> PlaywrightPageSupport.endMarkerVisible(panel);
+            case 0 -> YuketangLogReceipts.matchesCount(rows, distinct, requiredRows.getAsInt());
+            default -> false;
+        });
+    }
+
+    PlaywrightYuketangLogStream(Page page, Locator panel, YuketangLogHeaderView header,
+                                YuketangDiagnostics diagnostics, double scrollWaitMillis,
+                                YuketangLogReceipts receipts) {
+        this(page, panel, header, diagnostics, scrollWaitMillis, receipts::complete);
+    }
+
+    private PlaywrightYuketangLogStream(Page page, Locator panel, YuketangLogHeaderView header,
+                                       YuketangDiagnostics diagnostics, double scrollWaitMillis,
+                                       Completion completion) {
         this.page = java.util.Objects.requireNonNull(page);
         this.panel = java.util.Objects.requireNonNull(panel);
         this.header = java.util.Objects.requireNonNull(header);
         this.diagnostics = java.util.Objects.requireNonNull(diagnostics);
         this.scrollWaitMillis = Math.max(1.0, scrollWaitMillis);
-        this.hasMoreState = java.util.Objects.requireNonNull(hasMoreState);
-        this.requiredRows = java.util.Objects.requireNonNull(requiredRows);
+        this.completion = completion;
     }
 
     @Override
@@ -101,17 +119,7 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
                 diagnostics.increment(YuketangDiagnostics.Count.ROW_COUNT, newRows.size());
             }
             boolean pendingPanel = PlaywrightPageSupport.logPanelErrorOrLoading(panel);
-            int hasMore = hasMoreState.getAsInt();
-            int required = requiredRows.getAsInt();
-            boolean endMarker = false;
-            if (!pendingPanel) {
-                if (hasMore == -2) {
-                    endMarker = PlaywrightPageSupport.endMarkerVisible(panel);
-                } else if (hasMore == 0) {
-                    endMarker = required >= 0 && seen.size() >= required;
-                }
-            }
-            if (endMarker) {
+            if (!pendingPanel && completion.complete(rows, seen.size())) {
                 finished = true;
                 return new YuketangLogBatchView(YuketangPageState.READY, newRows, true);
             }

@@ -45,12 +45,7 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
     private String officialCourseList;
     private YuketangOfficialDirectory.Snapshot officialDirectory;
     private boolean officialDirectoryFailed;
-    private final Object logLock = new Object();
-    private String currentClassroomId = "";
-    private int expectedLogPage14;
-    private int totalLogReceipts14 = -1;
-    private Boolean logHasMore14;
-    private boolean logState14Failed;
+    private volatile YuketangLogReceipts logReceipts = new YuketangLogReceipts("");
     private boolean closed;
 
     PlaywrightYuketangBrowserSession(Path profile, Duration timeout, YuketangDiagnostics diagnostics) {
@@ -349,7 +344,7 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
             YuketangLogHeaderView header = new YuketangLogHeaderView(YuketangPageState.READY, account,
                     deployment, headingCourse, headingClass, entryPresent, tasks);
             return new PlaywrightYuketangLogStream(page, panel, header, diagnostics,
-                    scrollWaitMillis(), logHasMoreState(), logRequiredRows());
+                    scrollWaitMillis(), logReceipts);
         } catch (InputFailure failure) {
             throw failure;
         } catch (PlaywrightException failure) {
@@ -507,40 +502,13 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
     }
 
     private void resetLogState(String classroomId) {
-        synchronized (logLock) {
-            currentClassroomId = classroomId == null ? "" : classroomId;
-            expectedLogPage14 = 0;
-            totalLogReceipts14 = -1;
-            logHasMore14 = null;
-            logState14Failed = false;
-        }
-    }
-
-    private java.util.function.IntSupplier logHasMoreState() {
-        return () -> {
-            synchronized (logLock) {
-                if (logState14Failed || logHasMore14 == null || totalLogReceipts14 < 0) {
-                    return -1;
-                }
-                return logHasMore14 ? 1 : 0;
-            }
-        };
-    }
-
-    private java.util.function.IntSupplier logRequiredRows() {
-        return () -> {
-            synchronized (logLock) {
-                return totalLogReceipts14;
-            }
-        };
+        logReceipts = new YuketangLogReceipts(classroomId);
     }
 
     private void captureLogResponse(Response response) {
+        var receipts = logReceipts;
         try {
-            String classroomId;
-            synchronized (logLock) {
-                classroomId = currentClassroomId;
-            }
+            String classroomId = receipts.classroomId();
             if (classroomId == null || classroomId.isBlank()
                     || !YuketangNavigationPolicy.logLearnRequest(response.url(), classroomId)) {
                 return;
@@ -561,47 +529,13 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
                 return;
             }
             if (response.status() < 200 || response.status() >= 300) {
-                synchronized (logLock) {
-                    logState14Failed = true;
-                }
+                receipts.fail();
                 return;
             }
-            String body = response.text();
-            com.google.gson.JsonObject root = WireJson.object(body);
-            com.google.gson.JsonObject data = WireJson.objectElement(root.get("data"));
-            boolean hasMore = WireJson.bool(data, "has_more");
-            com.google.gson.JsonElement items = data.get("activities");
-            if (items == null) {
-                items = data.get("list");
-            }
-            if (items == null || !items.isJsonArray()) {
-                throw new InputFailure(InputFailure.Reason.INVALID_DATA);
-            }
-            int count = items.getAsJsonArray().size();
-            if (count == 0) {
-                throw new InputFailure(InputFailure.Reason.INVALID_DATA);
-            }
-            int page = YuketangNavigationPolicy.logLearnPage(response.url(), classroomId);
-            synchronized (logLock) {
-                if (logState14Failed) {
-                    return;
-                }
-                if (logHasMore14 != null && !logHasMore14) {
-                    logState14Failed = true;
-                    return;
-                }
-                if (page != expectedLogPage14) {
-                    logState14Failed = true;
-                    return;
-                }
-                totalLogReceipts14 = totalLogReceipts14 < 0 ? count : totalLogReceipts14 + count;
-                expectedLogPage14 = page + 1;
-                logHasMore14 = hasMore;
-            }
-        } catch (RuntimeException | InputFailure failure) {
-            synchronized (logLock) {
-                logState14Failed = true;
-            }
+            receipts.accept(YuketangNavigationPolicy.logLearnPage(response.url(), classroomId),
+                    response.text());
+        } catch (RuntimeException failure) {
+            receipts.fail();
         }
     }
 

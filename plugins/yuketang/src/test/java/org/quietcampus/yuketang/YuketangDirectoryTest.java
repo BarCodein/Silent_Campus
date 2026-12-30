@@ -1268,6 +1268,71 @@ class YuketangDirectoryTest {
     }
 
     @Test
+    void terminalReceiptRejectsExtraRowsEvenIfThePageSaysFinished() throws Exception {
+        withPage(logPanel("09:00", "09:10"), (page, blocked) -> {
+            var receipts = new YuketangLogReceipts("test");
+            receipts.accept(0, """
+                    {"data":{"has_more":false,"activities":[{"title":"同名课堂"}]}}
+                    """);
+            var stream = new PlaywrightYuketangLogStream(page, page.locator("#pane-log"),
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop(), 20, receipts);
+            assertEquals(InputFailure.Reason.INVALID_DATA,
+                    assertThrows(InputFailure.class, stream::next).reason());
+        });
+    }
+
+    @Test
+    void replacedPanelCannotCompleteFromAnAccumulatedCount() throws Exception {
+        withPage(logPanel("09:00"), (page, blocked) -> {
+            var more = new AtomicInteger(1);
+            var stream = new PlaywrightYuketangLogStream(page, page.locator("#pane-log"),
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop(), 20, more::get, () -> 2);
+            assertFalse(stream.next().endMarkerSeen());
+            page.setContent(logPanel("09:10"));
+            more.set(0);
+            assertFalse(stream.next().endMarkerSeen());
+            assertEquals(YuketangPageState.PENDING, stream.next().state());
+            assertEquals(YuketangPageState.UNAVAILABLE, stream.next().state());
+        });
+    }
+
+    @Test
+    void terminalPanelNeedsDistinctRowsAndCanRecoverAfterLateRender() throws Exception {
+        withPage(logPanel("09:00"), (page, blocked) -> {
+            var receipts = new YuketangLogReceipts("test");
+            receipts.accept(0, """
+                    {"data":{"has_more":true,"activities":[{"title":"同名课堂"}]}}
+                    """);
+            var stream = new PlaywrightYuketangLogStream(page, page.locator("#pane-log"),
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop(), 20, receipts);
+            var first = stream.next();
+            assertFalse(first.endMarkerSeen());
+            receipts.accept(1, """
+                    {"data":{"has_more":false,"activities":[{"title":"同名课堂"}]}}
+                    """);
+            page.setContent(logPanel("09:10", "09:10"));
+            var transientFrame = stream.next();
+            assertFalse(transientFrame.endMarkerSeen());
+            assertEquals(1, transientFrame.rows().size());
+            assertNotEquals(first.rows().getFirst().lessonKey(), transientFrame.rows().getFirst().lessonKey());
+            page.setContent(logPanel("09:00", "09:10"));
+            var complete = stream.next();
+            assertTrue(complete.endMarkerSeen());
+            assertTrue(complete.rows().isEmpty());
+        });
+    }
+
+    private static String logPanel(String... times) {
+        var html = new StringBuilder("<!doctype html><html><body>"
+                + "<div role='radiogroup'><label><input type='radio' checked>课堂</label></div>"
+                + "<section id='pane-log'>");
+        for (String time : times) {
+            html.append("<div>12-30 周二 ").append(time).append("</div><h2>同名课堂</h2>");
+        }
+        return html.append("</section></body></html>").toString();
+    }
+
+    @Test
     void logStreamUsesHasMoreToEndAndTreatsMissingNextPageAsIncomplete() throws Exception {
         String html = "<!doctype html><html><body>"
                 + "<div data-account-label>sample</div><div data-deployment>示例大学</div>"
