@@ -29,7 +29,7 @@ record MoocSnapshot(String term, List<Row> rows, boolean explicitEmpty) {
     private record Version(long number, String digest) {}
     private record Entry(RawItem item, String digest, int position, String batch) {}
 
-    private static final Pattern DUE = Pattern.compile("(互评|提交|作答)?截止时间[：:\\s]+(\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2})(?![:\\d])");
+    private static final Pattern DUE = Pattern.compile("(?:(互评|提交|作答)\\s*)?截止时间[：:\\s]+(\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2})(?![:\\d])");
     private static final Pattern COUNT = Pattern.compile("有效提交次数[：:\\s]*(\\d+)\\s*/\\s*(\\d+)");
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm")
             .withResolverStyle(ResolverStyle.STRICT);
@@ -140,8 +140,11 @@ record MoocSnapshot(String term, List<Row> rows, boolean explicitEmpty) {
                 int used = Integer.parseInt(counts.group(1)), total = Integer.parseInt(counts.group(2));
                 require(used <= total && !counts.find());
                 count = " 有效提交次数 " + used + "/" + total;
-                yes |= used > 0;
-                no |= used == 0;
+                // Attempt counts describe usage. Only an explicit personal status proves progress.
+                if (!binding.section().equals("mooc")) {
+                    yes |= used > 0;
+                    no |= used == 0;
+                }
             }
             require(!(yes && no));
             boolean unknown = row.details().contains("提交结果未知");
@@ -151,10 +154,12 @@ record MoocSnapshot(String term, List<Row> rows, boolean explicitEmpty) {
             String preview = batch.isEmpty() ? "" : " · 单题回顾 " + hash(identity, batch).substring(0, 16);
             add(result, binding, identity, kind, title, "提交" + count + preview, now, dates.get(false),
                     unknown ? UNKNOWN : yes ? DONE : no ? OPEN : UNKNOWN, i, batch);
-            if (dates.containsKey(true) || lines.contains("已互评") || lines.contains("未互评")) {
-                require(!quiz && !(lines.contains("已互评") && lines.contains("未互评")));
+            boolean reviewed = lines.contains("已互评") || lines.contains("本人已互评");
+            boolean pending = lines.contains("未互评") || lines.contains("本人未互评");
+            if (dates.containsKey(true) || reviewed || pending) {
+                require(!quiz && !(reviewed && pending));
                 add(result, binding, identity, kind, title + " · 互评", "互评", now, dates.get(true),
-                        lines.contains("已互评") ? DONE : lines.contains("未互评") ? OPEN : UNKNOWN, i, "");
+                        reviewed ? DONE : pending ? OPEN : UNKNOWN, i, "");
             }
         }
         return result;

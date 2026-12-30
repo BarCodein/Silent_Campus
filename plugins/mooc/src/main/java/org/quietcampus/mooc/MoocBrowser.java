@@ -65,9 +65,18 @@ final class MoocBrowser implements Pages {
     }
 
     private boolean loginVisible(Page page) {
+        if (challenge(page)) return false;
         boolean shown = login(page);
         if (shown) visible(LOGIN_VISIBLE);
         return shown;
+    }
+
+    private boolean challenge(Page page) {
+        if (!publicCourse() || page.getByText(Pattern.compile("^(安全验证|请完成安全验证|请完成验证|滑动验证|拖动滑块完成验证)$"))
+                .filter(new Locator.FilterOptions().setVisible(true)).count() == 0) return false;
+        visible(CHALLENGE_HINT);
+        blocked = true;
+        return true;
     }
 
     private boolean stableLogin(Page page, Locator mine, Locator personal) {
@@ -263,7 +272,8 @@ final class MoocBrowser implements Pages {
         var mine = named(home, AriaRole.BUTTON, "我的课程");
         var personal = named(home, AriaRole.LINK, "个人中心");
         while (true) {
-            home.waitForCondition(() -> blocked || mine.isVisible() || personal.isVisible() || login(home));
+            home.waitForCondition(() -> blocked || challenge(home) || mine.isVisible() || personal.isVisible() || login(home));
+            available(!challenge(home));
             if (mine.isVisible() || personal.isVisible()) break;
             if (blocked && !login(home)) {
                 try {
@@ -288,6 +298,7 @@ final class MoocBrowser implements Pages {
             break;
         }
         if (mine.isVisible() || personal.isVisible()) visible(SHELL_VISIBLE);
+        available(!challenge(home));
         available(!blocked);
         require(homeAddress(home.url()));
         DIRECTORY.emit(sink, 1);
@@ -309,15 +320,26 @@ final class MoocBrowser implements Pages {
             tab.click();
             center.waitForCondition(() -> loginVisible(center) || active(tab) && old.stream().noneMatch(ElementHandle::isVisible));
         }
+        String initialAccount = null;
+        if (publicCourse()) {
+            settle(center);
+            verify(center);
+            IDENTITY.emit(sink, 1);
+            int labels = accounts(center, true).count();
+            if (labels != 1) visible(labels == 0 ? IDENTITY_MISSING : IDENTITY_AMBIGUOUS);
+            initialAccount = account(center, query);
+            require(active(tab));
+        }
         center.waitForCondition(() -> blocked || links(center, query.courseHint()).count() > 0 || loginVisible(center)
                 || center.getByText("学期结束").first().isVisible());
         if (publicCourse() && !blocked && !loginVisible(center)) settle(center);
         verify(center);
-        IDENTITY.emit(sink, 1);
+        if (!publicCourse()) IDENTITY.emit(sink, 1);
+        else require(initialAccount.equals(account(center, query)));
         if (links(center, query.courseHint()).count() > 0) visible(LIST_VISIBLE);
         original = cards(center, query);
         if (publicCourse()) {
-            require(active(tab));
+            require(initialAccount.equals(original.account()) && active(tab));
             verify(center);
             require(original.equals(cards(center, query)));
         }
@@ -389,7 +411,7 @@ final class MoocBrowser implements Pages {
 
     private void handleNetworkRequest(Route route) {
         var request = route.request();
-        MoocRedirectGuard.Outcome outcome = MoocRedirectGuard.handle(route);
+        MoocRedirectGuard.Outcome outcome = MoocRedirectGuard.handle(route, sink);
         switch (outcome) {
             case FOLLOWED -> { }
             case NOT_MODIFIED -> NOT_MODIFIED.emit(sink, 1);
@@ -496,6 +518,7 @@ final class MoocBrowser implements Pages {
     }
 
     static Directory cards(Page center, Selection query) throws InputFailure {
+        var account = account(center, query);
         var tab = category(center, query.section());
         require(tab.count() == 1 && active(tab));
         boolean primary = query.section().equals("mooc");
@@ -511,10 +534,6 @@ final class MoocBrowser implements Pages {
                     }
                     """)));
         }
-        var labels = accounts(center);
-        require(labels.count() == 1);
-        var account = labels.innerText().strip();
-        require(!account.isBlank());
         var cards = new ArrayList<Card>();
         for (var link : links(center, query.courseHint()).all()) {
             if (primary) require(Boolean.TRUE.equals(link.evaluate("""
@@ -559,9 +578,21 @@ final class MoocBrowser implements Pages {
         return new Directory(account, query.section(), List.copyOf(cards));
     }
 
-    private static Locator accounts(Page page) {
-        return page.locator(".j-userName:visible,.u-userInfo .name:visible,.user-info .nickname:visible,"
+    private static String account(Page page, Selection query) throws InputFailure {
+        var labels = accounts(page, query.section().equals("mooc"));
+        require(labels.count() == 1);
+        var value = labels.innerText().strip();
+        require(!value.isBlank() && query.expectedAccount().orElse(value).equals(value));
+        return value;
+    }
+
+    private static Locator accounts(Page page, boolean primary) {
+        if (!primary) return page.locator(".j-userName:visible,.u-userInfo .name:visible,.user-info .nickname:visible,"
                 + ".m-personInfo .name:visible,.u-navUser .name:visible,.j-nickname:visible,[data-role=account-name]:visible");
+        return page.locator(".j-userName:visible,.u-userInfo .name:visible,.user-info .nickname:visible,"
+                + ".m-personInfo .name:visible,.u-navUser .name:visible,[data-role=account-name]:visible")
+                .and(page.locator(":not(:is([aria-hidden=true], [aria-hidden=true] *, article *, "
+                        + "[role=tabpanel] *, [role=dialog] *, [role=log] *, form *))"));
     }
 
     @Override public MoocSnapshot tasks(Binding binding, Card card) throws InputFailure, InterruptedException {
@@ -620,10 +651,17 @@ final class MoocBrowser implements Pages {
         int size = blocks.count();
         available(size <= 2000);
         if (spoc) require(size == headings(course).count());
-        var names = new LinkedHashSet<String>();
+        var names = new ArrayList<String>();
+        var seen = new HashSet<String>();
+        var repeated = new HashSet<String>();
         for (var block : blocks.all()) {
             var heading = title(block, spoc);
-            require(TASK.matcher(heading).find() && names.add(heading));
+            require(TASK.matcher(heading).find());
+            if (!seen.add(heading)) {
+                require(!spoc);
+                repeated.add(heading);
+            }
+            names.add(heading);
         }
         var ordered = List.copyOf(names);
         var rows = new ArrayList<MoocSnapshot.Row>();
@@ -632,7 +670,9 @@ final class MoocBrowser implements Pages {
             var block = blocks.nth(i);
             String title = title(block, spoc);
             require(ordered.get(i).equals(title));
-            rows.add(row(block, title));
+            var entry = row(block, title);
+            require(!repeated.contains(title) || !entry.id().isBlank());
+            rows.add(entry);
         }
         verifyCourse(binding);
         require(size == blocks.count() && (!spoc || size == headings(course).count()));
@@ -651,7 +691,7 @@ final class MoocBrowser implements Pages {
         verify(course);
         verify(center);
         require(allowed(course.url()) && original.equals(cards(center, query)));
-        var account = accounts(course);
+        var account = accounts(course, !spoc);
         require(spoc && account.count() == 0 || account.count() == 1 && account.innerText().strip().equals(original.account()));
         var title = course.getByText(b.course(), new Page.GetByTextOptions().setExact(true))
                 .filter(new Locator.FilterOptions().setVisible(true));
@@ -696,7 +736,8 @@ final class MoocBrowser implements Pages {
                     while (walker.nextNode()) {
                         const parent = walker.currentNode.parentElement;
                         if (parent.closest('[data-review-id],.j-richTxt,.f-richEditorText,script,style') ||
-                            !parent.checkVisibility()) continue;
+                            parent.closest('[aria-hidden=true],[hidden]') ||
+                            !parent.checkVisibility({opacityProperty:true, visibilityProperty:true})) continue;
                         const text = walker.currentNode.textContent.trim();
                         if (text) lines.push(text);
                     }

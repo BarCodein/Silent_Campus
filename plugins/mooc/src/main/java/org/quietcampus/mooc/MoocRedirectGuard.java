@@ -7,6 +7,7 @@ import com.microsoft.playwright.Route;
 import java.net.URI;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 
 /**
@@ -29,6 +30,10 @@ final class MoocRedirectGuard {
     private MoocRedirectGuard() {}
 
     static Outcome handle(Route route) {
+        return handle(route, (key, value) -> {});
+    }
+
+    static Outcome handle(Route route, BiConsumer<String, Integer> sink) {
         APIResponse response;
         try {
             response = route.fetch(new Route.FetchOptions().setMaxRedirects(0));
@@ -42,9 +47,35 @@ final class MoocRedirectGuard {
         if (status >= 300 && status < 400) {
             Outcome outcome = redirectOutcome(route.request().url(), location);
             closeAndAbort(response, route);
+            if (route.request().isNavigationRequest() && status == 302
+                    && "https://www.icourse163.org/".equals(route.request().url())) {
+                MoocConnector.Signal.HOME_302.emit(sink, 1);
+                describeHomeRedirect(location, sink);
+            }
             return outcome;
         }
         return deliver(route, response, status >= 400 ? Outcome.HTTP_ERROR : Outcome.FOLLOWED);
+    }
+
+    // Only diagnostic hints. An official-looking path never grants permission to follow it.
+    static void describeHomeRedirect(String location, BiConsumer<String, Integer> sink) {
+        if (location == null || location.isBlank()) return;
+        URI target;
+        try {
+            target = URI.create("https://www.icourse163.org/").resolve(location.strip());
+        } catch (IllegalArgumentException invalid) {
+            return;
+        }
+        if (!"https".equalsIgnoreCase(target.getScheme()) || !"www.icourse163.org".equalsIgnoreCase(target.getHost())
+                || target.getRawUserInfo() != null || effectivePort(target) != 443) return;
+        String path = target.getRawPath();
+        if (path.matches("(?i).*(captcha|challenge|verify|securitycheck).*")) {
+            MoocConnector.Signal.CHALLENGE_HINT.emit(sink, 1);
+        } else if ("/member/login.htm".equals(path)) {
+            MoocConnector.Signal.MEMBER_LOGIN_PATH.emit(sink, 1);
+        } else if (LOGIN_HINT.matcher(path.toLowerCase(Locale.ROOT)).find()) {
+            MoocConnector.Signal.OTHER_AUTH_PATH.emit(sink, 1);
+        }
     }
 
     private static Outcome deliver(Route route, APIResponse response, Outcome outcome) {

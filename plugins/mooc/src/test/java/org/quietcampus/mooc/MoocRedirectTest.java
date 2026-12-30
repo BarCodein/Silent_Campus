@@ -26,6 +26,19 @@ import java.util.function.BooleanSupplier;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MoocRedirectTest {
+    @Test void homeRedirectHintsNeverTrustQueryTextOrAnUnverifiedOrigin() {
+        var counts = new HashMap<String, Integer>();
+        for (String location : List.of("/member/login.htm?next=challenge", "/auth/login", "/verify/login",
+                "/home.htm?next=login", "//elsewhere.example/member/login.htm",
+                "https://user@www.icourse163.org/member/login.htm", "http://www.icourse163.org/member/login.htm",
+                "https://www.icourse163.org:8443/member/login.htm", "/%")) {
+            MoocRedirectGuard.describeHomeRedirect(location, (key, n) -> counts.merge(key, n, Integer::sum));
+            assertTrue(MoocRedirectGuard.redirectOutcome("https://www.icourse163.org/", location)
+                    .name().endsWith("_BLOCKED"));
+        }
+        assertEquals(Map.of("MEMBER_LOGIN_PATH", 1, "OTHER_AUTH_PATH", 1, "CHALLENGE_HINT", 1), counts);
+    }
+
     private static void respond(HttpExchange exchange, int status, String location, String body) throws IOException {
         respond(exchange, status, location, body, "text/html; charset=utf-8");
     }

@@ -128,12 +128,55 @@ class MoocDirectoryTest {
 
     @Test void identityAndSelectedPanelAreMandatory() {
         rejected(directory(CARD).replace(ACCOUNT, ""), INVALID_DATA);
+        assertEquals(1, counts.get("IDENTITY_MISSING"));
+        assertFalse(counts.containsKey("LIST_VISIBLE"));
         rejected(directory(CARD).replace("selected=true", "selected=false"), INVALID_DATA);
         rejected(directory(CARD).replace("selected=false", "selected=true"), INVALID_DATA);
         rejected(directory(CARD).replace("id=list", "id=stale"), INVALID_DATA);
         rejected(directory(CARD.replace("距学期结束", "已结束")), INVALID_DATA);
         rejected(directory(CARD) + "<button>登录/注册</button>", LOGIN_REQUIRED);
         assertEquals(1, counts.get("LOGIN_VISIBLE"));
+    }
+
+    @Test void challengeStopsEvenWithVisibleDirectoryButton() {
+        home += "<div>请完成安全验证</div>";
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, this::smoke).reason());
+        assertEquals(List.of(HOME), requests);
+        assertEquals(1, counts.get("CHALLENGE_HINT"));
+        assertFalse(counts.containsKey("DIRECTORY"));
+        assertFalse(counts.containsKey("LOGIN_VISIBLE"));
+    }
+
+    @Test void duplicateTitlesRequireIdsAndPeerDeadlineSurvivesSplitLabels() throws Exception {
+        rows = """
+                <article data-homework-id=1><h4>单元作业</h4><div>提交截止时间：2026/12/01 08:00</div>
+                <span>提交阶段</span><span aria-hidden=true>未提交</span>
+                <div>互评</div><div>截止时间：2026/12/02 08:00</div><p>本人已互评</p></article>
+                <article data-homework-id=2><h4>单元作业</h4><div>提交截止时间：2026/12/01 08:00</div>
+                <p>有效提交次数：0/3</p></article>
+                """;
+        try (var session = open()) {
+            var page = session.pull(BINDING.source(), Optional.empty());
+            assertEquals(3, page.items().size());
+            assertEquals(3, page.items().stream().map(RawItem::key).distinct().count());
+            assertEquals(2, page.items().stream().filter(item -> item.progress() == RawItem.Progress.UNKNOWN
+                    && item.dueAt().orElseThrow().equals(Instant.parse("2026-12-01T00:00:00Z"))).count());
+            var peer = page.items().stream().filter(item -> item.title().endsWith("互评")).findFirst().orElseThrow();
+            assertEquals(Instant.parse("2026-12-02T00:00:00Z"), peer.dueAt().orElseThrow());
+            assertEquals(RawItem.Progress.DONE, peer.progress());
+            rows = rows.replace("data-homework-id=2", "");
+            assertEquals(INVALID_DATA, assertThrows(InputFailure.class,
+                    () -> session.pull(BINDING.source(), page.nextCursor())).reason());
+        }
+    }
+
+    @Test void incidentalNamesAndConflictingIdentitiesStopBeforeCourseMatching() {
+        rejected(directory(CARD).replace(ACCOUNT, "<span class=j-nickname>旁人</span>"
+                + "<article>" + ACCOUNT + "</article><div aria-hidden=true>" + ACCOUNT + "</div>"), INVALID_DATA);
+        assertEquals(1, counts.get("IDENTITY_MISSING"));
+        rejected(directory(CARD) + ACCOUNT.replace("甲", "乙"), INVALID_DATA);
+        assertEquals(1, counts.get("IDENTITY_AMBIGUOUS"));
+        assertFalse(counts.containsKey("LIST_VISIBLE"));
     }
 
     @Test void missingAssetsAndIncompletePagesCannotLookEmpty() {
