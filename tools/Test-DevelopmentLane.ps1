@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][ValidateSet('main','mooc','yuketang')][string]$Lane,
     [switch]$Delivery,
-    [switch]$CheckReport
+    [switch]$CheckReport,
+    [switch]$Preflight
 )
 # This is a working-tree check, not a sandbox or acceptance of a real account.
 Set-StrictMode -Version Latest
@@ -11,13 +12,13 @@ $ErrorActionPreference = 'Stop'
 $Lane = $Lane.ToLowerInvariant()
 $module = if ($Lane -eq 'main') { 'app' } else { "plugins/$Lane" }
 $output = 'target-' + $module.Replace('/', '-')
-$owned = if ($Lane -eq 'main') { @('app/src','desktop/src','core/src') } else { @("$module/src") }
-$entry = @{ main = 'CourseConnectorHost'; mooc = 'MoocConnector'; yuketang = 'YuketangConnector' }[$Lane]
+[string[]]$owned = if ($Lane -eq 'main') { @('app/src','desktop/src','core/src','plugins/dingtalk/src') } else { @("$module/src") }
+$suite = @{ main = 'DingTalkCenterTest'; mooc = 'MoocDirectoryTest'; yuketang = 'YuketangDirectoryTest' }[$Lane]
 $package = $module.Split('/')[-1]
 $report = "$module/target-lane-report/verification.json"
 $shared = @('pom.xml','domain','plugin-api','plugins/teaching','plugins/demo',
-    'plugins/dingtalk/src','storage-sqlite/src','examples/campus-extension/src',
-    ':(glob)**/pom.xml', 'tools/dev.ps1','tools/Test-DevelopmentLane.ps1','.mvn','mvnw.cmd','mvnw')
+    'storage-sqlite/src','examples/campus-extension/src',
+    ':(glob)**/pom.xml', 'tools/dev.ps1','tools/Test-DevelopmentLane.ps1','tools/Test-ImResearch.ps1','.mvn','mvnw.cmd','mvnw')
 
 function Assert-FrozenInputs {
     $changes = @(git --no-optional-locks status --porcelain=v1 --untracked-files=all -- $shared)
@@ -62,19 +63,29 @@ try {
     $commit = git rev-parse --verify HEAD
     if ($LASTEXITCODE) { throw 'No baseline commit.' }
     $digest = Get-LaneDigest
+    if ($Preflight) {
+        if ($CheckReport -or $Delivery) { throw 'Preflight must run alone.' }
+        foreach ($path in $owned) {
+            if (!(Test-Path -LiteralPath $path -PathType Container)) { throw "Missing source root $path" }
+        }
+        Write-Host "LANE_READY lane=$Lane baseline=$commit roots=$($owned.Count) suite=$suite"
+        return
+    }
     if ($CheckReport) {
         $result = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($result.schema -ne 1 -or $result.lane -cne $Lane -or $result.baseline -cne $commit -or
+        if ($result.schema -ne 2 -or $result.lane -cne $Lane -or $result.baseline -cne $commit -or
             $result.sha256 -cne $digest -or $result.status -cne 'PASSED' -or
             $result.ownTests -lt 1 -or $result.contractTests -lt 1 -or
-            ($Delivery -and $result.deliveryChecks -isnot [bool]) -or ($Delivery -and !$result.deliveryChecks)) {
+            ($Lane -eq 'main' -and $result.dingtalkTests -lt 1) -or
+            ($Delivery -and ($result.deliveryChecks -isnot [bool] -or !$result.deliveryChecks -or
+                $result.suite -cne $suite -or $result.requiredSuite -lt 1))) {
             throw 'Missing, incomplete or stale evidence for this lane.'
         }
         Write-Host "LANE_REPORT_OK lane=$Lane ownTests=$($result.ownTests) deliveryChecks=$($result.deliveryChecks)"
         return
     }
     $started = [DateTimeOffset]::UtcNow
-    $record = [ordered]@{schema=1; lane=$Lane; baseline=$commit; sha256=$digest; status='RUNNING'
+    $record = [ordered]@{schema=2; lane=$Lane; baseline=$commit; sha256=$digest; status='RUNNING'; suite=$suite
         started=$started.ToString('o'); deliveryChecks=[bool]$Delivery; realAccess='NOT_TESTED'
         ownTests=0; contractTests=0; requiredSuite=0; elapsedSeconds=0}
     [void][IO.Directory]::CreateDirectory((Split-Path (Join-Path $PWD $report)))
@@ -91,16 +102,18 @@ try {
     }
     $contracts = Get-VerifiedTests "$project/plugin-api"
     $own = Get-VerifiedTests "$project/$module"
+    if ($Lane -eq 'main') {
+        $record['dingtalkTests'] = Get-VerifiedTests "$project/plugins/dingtalk"
+        if (!$record.dingtalkTests) { throw 'The host did not exercise DingTalk.' }
+    }
     if (!$contracts) { throw 'No shared contract tests ran.' }
     if ($Delivery) {
-        $classes = "$project/$module/$output/classes/org/quietcampus/$package"
-        $xml = "$project/$module/$output/surefire-reports/TEST-org.quietcampus.$package.${entry}Test.xml"
-        if (!$own -or !(Test-Path -LiteralPath "$classes/$entry.class" -PathType Leaf) -or
-                !(Test-Path -LiteralPath $xml -PathType Leaf)) {
-            throw "Missing round 2 entry point or test suite for $module."
+        $xml = "$project/$module/$output/surefire-reports/TEST-org.quietcampus.$package.$suite.xml"
+        if (!$own -or !(Test-Path -LiteralPath $xml -PathType Leaf)) {
+            throw "Missing round 3 suite $suite for $module."
         }
         $record.requiredSuite = [int]([xml](Get-Content -LiteralPath $xml -Raw -Encoding UTF8)).testsuite.tests
-        if (!$record.requiredSuite) { throw 'No round 2 acceptance tests ran.' }
+        if (!$record.requiredSuite) { throw 'No round 3 acceptance tests ran.' }
     }
     git diff --check HEAD -- $owned
     if ($LASTEXITCODE -ne 0) { throw 'Module diff check failed.' }

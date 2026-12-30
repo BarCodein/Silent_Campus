@@ -1,6 +1,6 @@
 # 开发任务索引
 
-**第二轮准备就绪，等待用户批准。** 统一入口见[本轮接口与验收](../development/round2/README.md)。[A 主程序](../development/round2/main.md) · [B 中国大学 MOOC](../development/round2/mooc.md) · [C 雨课堂](../development/round2/yuketang.md)。未获明确批准不启动。以下第一轮及更早的安排只供追溯。
+**第三轮准备，待另行批准开工。** [接口与验收](../development/round3/README.md) · [A 钉钉消息中心](../development/round3/main.md) · [B MOOC](../development/round3/mooc.md) · [C 雨课堂](../development/round3/yuketang.md) · [D QQ 与微信](../development/round3/personal-im.md)。第二轮已完成离线联调，[三处真实目录仍不可用](../../app/HANDOFF.md)。下方是历史记录。
 
 **主体与两项教学插件的离线联调已通过。** [联调记录](../../app/HANDOFF.md)包含审查修复、打包复验及实站待验项。可按[演示步骤](../delivery/windows.md#从课程任务进入练习)试用。后续先核对真实账号与课程下的只读清单，再核对题面。[三条开发线](../development/README.md)的任务书、提示词和冻结边界保留作为历史记录，不启动并行工作或旧排程。
 

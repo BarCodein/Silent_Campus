@@ -2,13 +2,12 @@
 
 中文沟通，英文 Java 标识符，源码和文档 UTF-8。以个人日常可用为首要目标。先读 [架构](docs/architecture/p1.md) 和 [任务索引](docs/tasks/README.md)，对照实际源码和当前用户指令。开始及结束时检查 `git status --short`，保留其他对话的修改。
 
-## 当前阶段 · 第二轮准备，等待用户批准
+## 当前阶段 · 第三轮准备，等待用户批准
 
-用户明确批准第二轮开工后，按[本轮任务书](docs/development/round2/README.md)启动。准备、登录预检、旧版提示词、夜间排程、历史交接和长期目标不构成启动授权。Astra A 负责桌面应用与宿主，Astra B 负责 MOOC，用户在原生 DSH 中监督 DPSK C 开发雨课堂。本轮没有专职协调者。以各自任务书的路径和验收表为准，以下旧分工及交接习惯与此冲突时以本节为准。
+第三轮仅在用户另行明确批准开工后按[分工与验收](docs/development/round3/README.md)执行。准备工作、旧排程和过往授权不自动启动。Astra A 负责主程序与钉钉，B 在独立 Astra 对话负责 MOOC/SPOC。用户在两个原生 DSH 中分别监督 DPSK C 雨课堂与 DPSK D QQ/微信研究。无专职协调者，本节和第三轮任务书优先于旧阶段分工。
 
-- 分别使用 `app`、`plugins/mooc`、`plugins/yuketang` 的隔离构建。各自只写授权源码和一个指定 HANDOFF。公共契约、所有 POM、构建工具与旧教学模块冻结，其他模块不接线。每条线只读自己的任务、必要公共资料和经筛选的研究记录。DSH 不读取私有资料或整库上下文。
-- 开始和结束用 `& ./tools/Test-DevelopmentLane.ps1 -Lane main`（B 换成 `mooc`、C 换成 `yuketang`），结束加 `-Delivery`。A 独立期使用已提交的插件快照。离线构建自动生成各线的 `target-lane-report/verification.json`。独立期不改共享 Git 索引、提交或推送，不操作真实账号、模型及外部服务。
-- 只在本线 HANDOFF 写清证据、入口、失败和下一阶段需要的接口。无例行跨对话消息，不派子任务、不唤醒旧对话、不等别人改接口。DPSK 由用户通知完成。A 在同一 HEAD 核对三条线的 `-CheckReport -Delivery` 及高风险代码后再联调。只有 A 可在集成阶段按用户已授权的范围在本机只读验证。不得进入课堂、签到、计次、写入平台、发送真实题面、产生新费用或推送 Git。
+- 仅写本线授权路径与交接，冻结公共契约、POM、工具与旧教学模块。隐私资料、浏览器和本机凭据不进入 DSH。C、D 仅接触筛选过的文件、公开资料和合成数据。A、B、C 在开始和交付时各运行一次 `& ./tools/Test-DevelopmentLane.ps1 -Lane main`（B 用 mooc，C 用 yuketang），交付加 `-Delivery`。D 独立运行 `& ./tools/Test-ImResearch.ps1 -Preflight` 和 `-Delivery`，不触发主工程。
+- 独立开发不改 Git 索引、不切分支、不提交、不例行跨线发消息、不另派任务。B 仅交付一次，C、D 由用户通知。A 在相同 HEAD 核验报告、审查外部操作，按第三轮授权矩阵单独执行受控实站检查，再按路径本地提交。无新增账号范围、计费、签到、入课、作答、平台写入、对外发布及推送授权。
 
 ## 平台开发前先调研、验证再决策
 

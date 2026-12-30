@@ -25,14 +25,14 @@ try {
         $snapshot = Join-Path $PWD ('target-lane-' + [guid]::NewGuid().ToString('N').Substring(0,12))
         [void](New-Item -ItemType Directory -Path $snapshot)
         $pinned = @('pom.xml','domain/pom.xml','domain/src','plugin-api/pom.xml','plugin-api/src',
-            'app/pom.xml','core/pom.xml','desktop/pom.xml','examples/campus-extension/src/main')
-        foreach ($path in 'storage-sqlite','plugins/demo','plugins/dingtalk','plugins/mooc','plugins/yuketang','plugins/teaching') {
+            'app/pom.xml','core/pom.xml','desktop/pom.xml','plugins/dingtalk/pom.xml','examples/campus-extension/src/main')
+        foreach ($path in 'storage-sqlite','plugins/demo','plugins/mooc','plugins/yuketang','plugins/teaching') {
             $pinned += "$path/pom.xml","$path/src"
         }
         & git archive --format=zip "--output=$snapshot/base.zip" HEAD -- @pinned
         if ($LASTEXITCODE) { throw 'Cannot snapshot frozen dependencies.' }
         [IO.Compression.ZipFile]::ExtractToDirectory("$snapshot/base.zip",$snapshot)
-        foreach ($path in 'app','core','desktop') {
+        foreach ($path in 'app','core','desktop','plugins/dingtalk') {
             Copy-Item -LiteralPath "$path/src" -Destination "$snapshot/$path/src" -Recurse
         }
         $goals += @('-f',"$snapshot/pom.xml")
