@@ -23,6 +23,9 @@ import java.util.Optional;
 final class YuketangLiveSession implements CourseConnector.Session {
     private static final int MAX_LOG_BATCHES = 512;
 
+    private record OpenNoticeResult(Optional<RawItem> item, boolean activeRisk) {
+    }
+
     private final CourseConnector.Context context;
     private final YuketangBrowserFactory browserFactory;
     private final YuketangRetryWaiter waiter;
@@ -102,15 +105,15 @@ final class YuketangLiveSession implements CourseConnector.Session {
             Instant observedAt = clock.instant();
             try {
                 YuketangBrowserSession current = ensureBrowser();
-                Optional<RawItem> notice = Optional.empty();
+                OpenNoticeResult notice = new OpenNoticeResult(Optional.empty(), false);
                 if (binding.access().contains(CourseConnector.Access.OPEN_NOTICE)) {
                     notice = readOpenNotice(current, source, binding, observedAt);
                 }
                 checkInterrupted();
-                if (notice.isPresent() && !current.hasIndependentLogEntry()) {
+                if (notice.activeRisk() && !current.hasIndependentLogEntry()) {
                     // Preserve a verified reminder without clicking the active card. The next
                     // poll uses the last completed log cursor, including after a restart.
-                    var alert = List.of(notice.orElseThrow());
+                    var alert = notice.item().map(List::of).orElse(List.of());
                     validateObserved(alert);
                     commitObserved(alert);
                     record(Evidence.Kind.CONNECTOR_CLASSROOM_LOG, Evidence.Outcome.UNKNOWN, 0);
@@ -122,7 +125,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
                 List<RawItem> logs = readClassroomLogs(current, source, binding, observedAt);
                 checkInterrupted();
                 List<RawItem> items = new ArrayList<>();
-                notice.ifPresent(items::add);
+                notice.item().ifPresent(items::add);
                 items.addAll(logs);
                 validateObserved(items);
                 commitObserved(items);
@@ -164,8 +167,8 @@ final class YuketangLiveSession implements CourseConnector.Session {
         }
     }
 
-    private Optional<RawItem> readOpenNotice(YuketangBrowserSession session, SourceKey source,
-                                             CourseConnector.Binding binding, Instant observedAt)
+    private OpenNoticeResult readOpenNotice(YuketangBrowserSession session, SourceKey source,
+                                            CourseConnector.Binding binding, Instant observedAt)
             throws InputFailure, InterruptedException {
         YuketangDirectoryView view;
         diagnostics.enter(YuketangDiagnostics.Stage.DIRECTORY);
@@ -181,7 +184,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
                     failure.reason() == InputFailure.Reason.INVALID_DATA
                             ? Evidence.Outcome.REJECTED : Evidence.Outcome.FAILED, 0);
             record(Evidence.Kind.CONNECTOR_OPEN_NOTICE, Evidence.Outcome.UNKNOWN, 0);
-            return Optional.empty();
+            return new OpenNoticeResult(Optional.empty(), false);
         }
         checkInterrupted();
         if (view.state() == YuketangPageState.LOGIN_REQUIRED) {
@@ -199,7 +202,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
             record(Evidence.Kind.CONNECTOR_OPEN_NOTICE,
                     view.state() == YuketangPageState.UNPUBLISHED
                             ? Evidence.Outcome.UNPUBLISHED : Evidence.Outcome.UNKNOWN, 0);
-            return Optional.empty();
+            return new OpenNoticeResult(Optional.empty(), false);
         }
         String account;
         String deployment;
@@ -209,7 +212,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
         } catch (InputFailure invalid) {
             record(Evidence.Kind.CONNECTOR_DIRECTORY, Evidence.Outcome.REJECTED, 0);
             record(Evidence.Kind.CONNECTOR_OPEN_NOTICE, Evidence.Outcome.UNKNOWN, 0);
-            return Optional.empty();
+            return new OpenNoticeResult(Optional.empty(), false);
         }
         if (!account.equals(context.accountLabel())) {
             record(Evidence.Kind.CONNECTOR_DIRECTORY, Evidence.Outcome.REJECTED, 0);
@@ -223,26 +226,31 @@ final class YuketangLiveSession implements CourseConnector.Session {
         } catch (InputFailure invalid) {
             record(Evidence.Kind.CONNECTOR_DIRECTORY, Evidence.Outcome.REJECTED, 0);
             record(Evidence.Kind.CONNECTOR_OPEN_NOTICE, Evidence.Outcome.UNKNOWN, 0);
-            return Optional.empty();
+            return new OpenNoticeResult(Optional.empty(), false);
         }
         List<YuketangLiveParser.NormalizedCard> matching = cards.stream()
                 .filter(card -> card.title().equals(binding.course())
                         && card.classLabel().equals(binding.group()))
                 .toList();
+        boolean activeRisk = matching.stream().anyMatch(card -> !card.openNotice().isEmpty());
         record(Evidence.Kind.CONNECTOR_DIRECTORY, Evidence.Outcome.OK, cards.size());
         if (matching.size() != 1) {
             record(Evidence.Kind.CONNECTOR_OPEN_NOTICE, Evidence.Outcome.UNKNOWN, 0);
-            return Optional.empty();
+            return new OpenNoticeResult(Optional.empty(), activeRisk);
         }
         YuketangLiveParser.NormalizedCard card = matching.getFirst();
         if (card.openNotice().isEmpty()) {
             record(Evidence.Kind.CONNECTOR_OPEN_NOTICE, Evidence.Outcome.OK, 0);
-            return Optional.empty();
+            return new OpenNoticeResult(Optional.empty(), false);
+        }
+        if (card.noticeKey().isBlank()) {
+            record(Evidence.Kind.CONNECTOR_OPEN_NOTICE, Evidence.Outcome.UNKNOWN, 0);
+            return new OpenNoticeResult(Optional.empty(), true);
         }
         RawItem item = YuketangLiveParser.announcementItem(source,
                 new YuketangLiveParser.DirectoryText(account, deployment), binding, card, observedAt);
         record(Evidence.Kind.CONNECTOR_OPEN_NOTICE, Evidence.Outcome.OK, 1);
-        return Optional.of(item);
+        return new OpenNoticeResult(Optional.of(item), true);
     }
 
     private List<RawItem> readClassroomLogs(YuketangBrowserSession session, SourceKey source,

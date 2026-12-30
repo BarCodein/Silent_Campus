@@ -4,6 +4,7 @@ import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.TimeoutError;
+import com.microsoft.playwright.options.AriaRole;
 import org.quietcampus.api.InputFailure;
 
 import java.util.ArrayList;
@@ -25,18 +26,26 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
     private final Locator panel;
     private final YuketangLogHeaderView header;
     private final YuketangDiagnostics diagnostics;
+    private final double scrollWaitMillis;
     private final Map<String, YuketangLogRowView> seen = new HashMap<>();
     private boolean firstRead = true;
     private boolean finished;
     private boolean closed;
     private int idleAttempts;
+    private boolean headingMode;
 
     PlaywrightYuketangLogStream(Page page, Locator panel, YuketangLogHeaderView header,
                                 YuketangDiagnostics diagnostics) {
+        this(page, panel, header, diagnostics, 1_500.0);
+    }
+
+    PlaywrightYuketangLogStream(Page page, Locator panel, YuketangLogHeaderView header,
+                                YuketangDiagnostics diagnostics, double scrollWaitMillis) {
         this.page = java.util.Objects.requireNonNull(page);
         this.panel = java.util.Objects.requireNonNull(panel);
         this.header = java.util.Objects.requireNonNull(header);
         this.diagnostics = java.util.Objects.requireNonNull(diagnostics);
+        this.scrollWaitMillis = Math.max(1.0, scrollWaitMillis);
     }
 
     @Override
@@ -57,30 +66,14 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
         }
         try {
             if (!firstRead) {
-                panel.evaluate("el => { el.scrollTop = el.scrollHeight; }");
-                page.waitForTimeout(250.0);
+                scrollToEnd();
+                page.waitForTimeout(scrollWaitMillis);
             }
             firstRead = false;
-            List<Locator> rows = visibleRows();
+            List<YuketangLogRowView> rows = readRows();
             List<YuketangLogRowView> newRows = new ArrayList<>();
-            for (Locator row : rows) {
-                String text = PlaywrightPageSupport.safeInnerText(row);
-                List<String> lines = PlaywrightPageSupport.nonBlankLines(text);
-                if (lines.isEmpty()) {
-                    throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
-                }
-                String title = lines.getFirst();
-                // A list row can include answer snippets. Retain only the classroom title.
-                String key = firstNonBlank(
-                        PlaywrightPageSupport.attribute(row, "data-lesson-id"),
-                        PlaywrightPageSupport.attribute(row, "data-log-id"),
-                        PlaywrightPageSupport.attribute(row, "data-id"));
-                if (key.isEmpty()) {
-                    key = "content-" + YuketangLiveKeys.sha256(text).substring(0, 32);
-                }
-                YuketangLogRowView value = new YuketangLogRowView(key,
-                        PlaywrightPageSupport.revision(row), title, "课堂日志");
-                YuketangLogRowView existing = seen.putIfAbsent(key, value);
+            for (YuketangLogRowView value : rows) {
+                YuketangLogRowView existing = seen.putIfAbsent(value.lessonKey(), value);
                 if (existing == null) {
                     newRows.add(value);
                 } else if (!existing.equals(value)) {
@@ -90,7 +83,8 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
             if (!newRows.isEmpty()) {
                 diagnostics.increment(YuketangDiagnostics.Count.ROW_COUNT, newRows.size());
             }
-            boolean endMarker = PlaywrightPageSupport.endMarkerVisible(panel);
+            boolean pendingPanel = PlaywrightPageSupport.logPanelErrorOrLoading(panel);
+            boolean endMarker = !pendingPanel && PlaywrightPageSupport.endMarkerVisible(panel);
             if (endMarker) {
                 finished = true;
                 return new YuketangLogBatchView(YuketangPageState.READY, newRows, true);
@@ -112,8 +106,6 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
                 throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
             }
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
-        } catch (InputFailure failure) {
-            throw failure;
         } catch (RuntimeException failure) {
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
         }
@@ -124,7 +116,25 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
         closed = true;
     }
 
-    private List<Locator> visibleRows() throws InputFailure {
+    private List<YuketangLogRowView> readRows() throws InputFailure {
+        if (PlaywrightPageSupport.anyClassroomFilter(page)) {
+            List<YuketangLogRowView> headingRows = headingRows();
+            if (!headingRows.isEmpty()) {
+                headingMode = true;
+                return headingRows;
+            }
+        }
+        List<YuketangLogRowView> selectorRows = selectorRows();
+        if (!selectorRows.isEmpty()) {
+            headingMode = false;
+            return selectorRows;
+        }
+        List<YuketangLogRowView> headingRows = headingRows();
+        headingMode = !headingRows.isEmpty();
+        return headingRows;
+    }
+
+    private List<YuketangLogRowView> selectorRows() throws InputFailure {
         Locator rows = null;
         for (String selector : ROW_SELECTORS) {
             try {
@@ -140,7 +150,7 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
         if (rows == null) {
             return List.of();
         }
-        List<Locator> result = new ArrayList<>();
+        List<YuketangLogRowView> result = new ArrayList<>();
         try {
             Locator visible = rows.filter(new Locator.FilterOptions().setVisible(true));
             int count = visible.count();
@@ -148,7 +158,23 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
                 throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
             }
             for (int index = 0; index < count; index++) {
-                result.add(visible.nth(index));
+                Locator row = visible.nth(index);
+                String text = PlaywrightPageSupport.safeInnerText(row);
+                List<String> lines = PlaywrightPageSupport.nonBlankLines(text);
+                if (lines.isEmpty()) {
+                    throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+                }
+                String title = lines.getFirst();
+                // A list row can include answer snippets. Retain only the classroom title.
+                String key = firstNonBlank(
+                        PlaywrightPageSupport.attribute(row, "data-lesson-id"),
+                        PlaywrightPageSupport.attribute(row, "data-log-id"),
+                        PlaywrightPageSupport.attribute(row, "data-id"));
+                if (key.isEmpty()) {
+                    key = "content-" + YuketangLiveKeys.sha256(text).substring(0, 32);
+                }
+                result.add(new YuketangLogRowView(key, PlaywrightPageSupport.revision(row),
+                        title, "课堂日志"));
             }
         } catch (InputFailure failure) {
             throw failure;
@@ -156,6 +182,73 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
             throw new IllegalStateException("Incomplete rows");
         }
         return result;
+    }
+
+    private List<YuketangLogRowView> headingRows() throws InputFailure {
+        try {
+            Locator headings = panel.getByRole(AriaRole.HEADING,
+                            new Locator.GetByRoleOptions().setLevel(2))
+                    .filter(new Locator.FilterOptions().setVisible(true));
+            int count = headings.count();
+            if (count == 0) {
+                return List.of();
+            }
+            if (count > 2_000) {
+                throw new IllegalStateException("Incomplete rows");
+            }
+            List<Locator> elements = new ArrayList<>();
+            List<String> titles = new ArrayList<>();
+            for (int index = 0; index < count; index++) {
+                Locator heading = headings.nth(index);
+                if (!heading.isVisible()) {
+                    continue;
+                }
+                String title = PlaywrightPageSupport.safeInnerText(heading).strip();
+                if (title.isEmpty()) {
+                    throw new IllegalStateException("Incomplete rows");
+                }
+                elements.add(heading);
+                titles.add(title);
+            }
+            if (titles.isEmpty()) {
+                return List.of();
+            }
+            List<YuketangLogContext.Row> parsed = YuketangLogContext.parse(
+                    panel.ariaSnapshot(), titles);
+            List<YuketangLogRowView> result = new ArrayList<>();
+            for (int index = 0; index < parsed.size(); index++) {
+                Locator heading = elements.get(index);
+                YuketangLogContext.Row row = parsed.get(index);
+                String key = firstNonBlank(
+                        PlaywrightPageSupport.attribute(heading, "data-lesson-id"),
+                        PlaywrightPageSupport.attribute(heading, "data-log-id"),
+                        PlaywrightPageSupport.attribute(heading, "data-id"),
+                        row.key());
+                result.add(new YuketangLogRowView(key, PlaywrightPageSupport.revision(heading),
+                        row.title(), "课堂日志"));
+            }
+            return List.copyOf(result);
+        } catch (RuntimeException failure) {
+            throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+        }
+    }
+
+    private void scrollToEnd() {
+        if (headingMode) {
+            try {
+                Locator headings = panel.getByRole(AriaRole.HEADING,
+                                new Locator.GetByRoleOptions().setLevel(2))
+                        .filter(new Locator.FilterOptions().setVisible(true));
+                if (headings.count() > 0) {
+                    headings.last().scrollIntoViewIfNeeded(
+                            new Locator.ScrollIntoViewIfNeededOptions().setTimeout(scrollWaitMillis));
+                    return;
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to scrolling the bounded panel container.
+            }
+        }
+        panel.evaluate("el => { el.scrollTop = el.scrollHeight; }");
     }
 
     private static String firstNonBlank(String... values) {

@@ -14,6 +14,15 @@ import java.util.Optional;
 
 /** Pure validation/mapping shared by the live connector and offline page tests. */
 final class YuketangLiveParser {
+    private static final List<String> OPEN_NOTICE_ACTIVE_MARKERS = List.of(
+            "正在上课", "正在直播", "正在授课", "上课中", "直播中", "课程进行中",
+            "课堂进行中", "进入课堂", "加入课堂", "开始上课", "进入直播");
+    private static final List<String> OPEN_NOTICE_DENY_MARKERS = List.of(
+            "未开始", "尚未", "未开课", "未上课", "未直播", "暂未", "待开始",
+            "已结束", "已下课", "课程结束", "直播结束", "签到结束", "结束上课", "已停止",
+            "已取消", "取消", "已完结", "回放", "回看", "回顾", "录播",
+            "预告", "即将", "预约");
+
     private YuketangLiveParser() {
     }
 
@@ -25,6 +34,56 @@ final class YuketangLiveParser {
     }
 
     record HeaderText(String accountLabel, String deployment, String courseTitle, String classLabel) {
+    }
+
+    record HeadingFields(String course, String group) {
+    }
+
+    /**
+     * The log page H1 must contain the full course and class as separate exact visible
+     * lines. A superstring on another line is a conflict, not a guessed match.
+     */
+    static HeadingFields exactLogHeading(List<String> lines, String expectedCourse,
+                                         String expectedGroup) throws InputFailure {
+        if (lines == null || expectedCourse == null || expectedGroup == null) {
+            throw invalid();
+        }
+        List<String> normalized = new ArrayList<>();
+        for (String line : lines) {
+            if (line != null && !line.isBlank()) {
+                normalized.add(visibleText(line, 256));
+            }
+        }
+        int courseIndex = uniqueExactLine(normalized, expectedCourse);
+        int groupIndex = uniqueExactLine(normalized, expectedGroup);
+        if (courseIndex < 0 || groupIndex < 0 || courseIndex == groupIndex) {
+            throw invalid();
+        }
+        for (int index = 0; index < normalized.size(); index++) {
+            String line = normalized.get(index);
+            if (index != groupIndex && !line.equals(expectedCourse)
+                    && line.contains(expectedCourse)) {
+                throw invalid();
+            }
+            if (index != courseIndex && !line.equals(expectedGroup)
+                    && line.contains(expectedGroup)) {
+                throw invalid();
+            }
+        }
+        return new HeadingFields(normalized.get(courseIndex), normalized.get(groupIndex));
+    }
+
+    private static int uniqueExactLine(List<String> lines, String expected) {
+        int found = -1;
+        for (int index = 0; index < lines.size(); index++) {
+            if (lines.get(index).equals(expected)) {
+                if (found >= 0) {
+                    return -1;
+                }
+                found = index;
+            }
+        }
+        return found;
     }
 
     static CourseConnector.Match match(YuketangDirectoryView view, CourseConnector.Selection selection)
@@ -69,12 +128,13 @@ final class YuketangLiveParser {
             String openNotice = visibleAllowEmpty(card.openNotice(), 512);
             String noticeKey;
             long noticeRevision;
-            if (openNotice.isEmpty()) {
+            if (!activeOpenNotice(openNotice)) {
+                openNotice = "";
                 noticeKey = "";
                 noticeRevision = card.noticeRevision();
             } else if (card.noticeKey() == null || card.noticeKey().isBlank()) {
-                noticeKey = "content-" + YuketangLiveKeys.sha256(openNotice).substring(0, 32);
-                noticeRevision = 1L;
+                noticeKey = "";
+                noticeRevision = card.noticeRevision();
             } else {
                 noticeKey = opaqueKey(card.noticeKey());
                 noticeRevision = card.noticeRevision();
@@ -82,6 +142,23 @@ final class YuketangLiveParser {
             cards.add(new NormalizedCard(title, classLabel, noticeKey, noticeRevision, openNotice));
         }
         return List.copyOf(cards);
+    }
+
+    static boolean activeOpenNotice(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        for (String denied : OPEN_NOTICE_DENY_MARKERS) {
+            if (text.contains(denied)) {
+                return false;
+            }
+        }
+        for (String active : OPEN_NOTICE_ACTIVE_MARKERS) {
+            if (text.contains(active)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static DirectoryText directoryText(YuketangDirectoryView view, String expectedAccount)
@@ -140,6 +217,9 @@ final class YuketangLiveParser {
                                     CourseConnector.Binding binding, NormalizedCard card,
                                     Instant observedAt) throws InputFailure {
         if (card.openNotice().isEmpty()) {
+            throw invalid();
+        }
+        if (card.noticeKey().isBlank()) {
             throw invalid();
         }
         String localId = YuketangLiveKeys.announcementLocalId(text.deployment(), text.accountLabel(),

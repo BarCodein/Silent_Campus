@@ -6,8 +6,8 @@ import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.PlaywrightException;
-import com.microsoft.playwright.Request;
 import com.microsoft.playwright.TimeoutError;
+import com.microsoft.playwright.options.AriaRole;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import org.quietcampus.api.CourseConnector;
@@ -20,7 +20,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * Real Playwright transport for the official read-only path. Selectors and visible labels
@@ -28,14 +27,15 @@ import java.util.Set;
  * offline tests use the same production selectors through {@link YuketangPlaywrightPage}.
  */
 final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
-    private static final Set<String> BLOCKED_RESOURCE_TYPES = Set.of("image", "media", "eventsource",
-            "websocket", "beacon", "ping");
     /** Names only; no titles, identities, addresses or request bodies are emitted. */
     private final YuketangDiagnostics diagnostics;
     private final Playwright playwright;
     private final BrowserContext context;
-    private final Page page;
-    private final YuketangPlaywrightPage pageView;
+    private Page page;
+    private YuketangPlaywrightPage pageView;
+    private final Duration timeout;
+    private final double timeoutMillis;
+    private final YuketangRequestGuard requestGuard;
     private boolean closed;
 
     PlaywrightYuketangBrowserSession(Path profile, Duration timeout, YuketangDiagnostics diagnostics) {
@@ -69,41 +69,18 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
             launched = created.chromium().launchPersistentContext(profile, options);
             launched.setDefaultTimeout(timeoutMillis);
             launched.setDefaultNavigationTimeout(timeoutMillis);
-            launched.routeWebSocket("**/*", socket -> {
-                diagnostics.increment(YuketangDiagnostics.Count.BLOCK_SOCKET, 1);
-                socket.close();
-            });
-            launched.route("**/*", route -> {
-                Request request = route.request();
-                if (Thread.currentThread().isInterrupted()
-                        || BLOCKED_RESOURCE_TYPES.contains(request.resourceType())) {
-                    diagnostics.increment(YuketangDiagnostics.Count.BLOCK_RESOURCE, 1);
-                    route.abort();
-                    return;
-                }
-                if (YuketangNavigationPolicy.entryBundle(request.url(), request.method(),
-                        request.resourceType(), request.isNavigationRequest())
-                        || YuketangNavigationPolicy.allowedRequest(request.url(), request.method(),
-                        request.isNavigationRequest())) {
-                    route.resume();
-                } else {
-                    if (!YuketangNavigationPolicy.allowedMethod(request.method())) {
-                        diagnostics.increment(YuketangDiagnostics.Count.BLOCK_METHOD, 1);
-                    } else if (request.isNavigationRequest()) {
-                        diagnostics.increment(YuketangDiagnostics.Count.BLOCK_DOCUMENT, 1);
-                    } else {
-                        diagnostics.increment(YuketangDiagnostics.Count.BLOCK_RESOURCE, 1);
-                    }
-                    route.abort();
-                }
-            });
+            YuketangRequestGuard guard = new YuketangRequestGuard(diagnostics);
+            guard.install(launched);
+            this.requestGuard = guard;
             Page first = launched.pages().isEmpty() ? launched.newPage() : launched.pages().getFirst();
             first.setDefaultTimeout(timeoutMillis);
             first.setDefaultNavigationTimeout(timeoutMillis);
-            this.playwright = created;
-            this.context = launched;
-            this.page = first;
-            this.pageView = new YuketangPlaywrightPage(first, diagnostics);
+        this.playwright = created;
+        this.context = launched;
+        this.page = first;
+        this.pageView = new YuketangPlaywrightPage(first, diagnostics);
+        this.timeout = timeout;
+        this.timeoutMillis = timeoutMillis;
         } catch (RuntimeException failure) {
             if (launched != null) {
                 try {
@@ -125,28 +102,34 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
     public YuketangDirectoryView readDirectory(String courseHint) throws InputFailure, InterruptedException {
         ensureOpen();
         checkInterrupted();
+        long deadlineNanos = System.nanoTime() + timeout.toNanos();
+        int blockedDataAtStart = requestGuard.blockedDataTotal();
         try {
             navigateHome();
             diagnostics.enter(YuketangDiagnostics.Stage.DIRECTORY);
-            // The application renders its tabs after the initial navigation finishes.
-            page.waitForCondition(() -> Thread.currentThread().isInterrupted()
-                            || PlaywrightPageSupport.loginPromptVisible(page)
-                            || PlaywrightPageSupport.firstVisible(page.getByText("我听的课",
-                                    new Page.GetByTextOptions().setExact(true))) != null,
-                    new Page.WaitForConditionOptions().setTimeout(5500));
+            PlaywrightPageSupport.DirectoryTabObservation observation =
+                    PlaywrightPageSupport.awaitStableDirectoryTab(page, remainingMillis(deadlineNanos),
+                            diagnostics, () -> Math.max(0,
+                                    requestGuard.blockedDataTotal() - blockedDataAtStart));
             checkInterrupted();
-            if (PlaywrightPageSupport.loginPromptVisible(page)) {
-                return new YuketangDirectoryView(YuketangPageState.LOGIN_REQUIRED, "", "", List.of());
+            if (observation.state() != PlaywrightPageSupport.DirectoryTabState.READY) {
+                return new YuketangDirectoryView(observation.state()
+                        == PlaywrightPageSupport.DirectoryTabState.LOGIN
+                        ? YuketangPageState.LOGIN_REQUIRED : YuketangPageState.UNAVAILABLE,
+                        "", "", List.of());
+            }
+            if (PlaywrightPageSupport.loginPromptTextVisible(page)) {
+                diagnostics.increment(YuketangDiagnostics.Count.LOGIN_CONFLICT, 1);
+                return new YuketangDirectoryView(YuketangPageState.UNAVAILABLE, "", "", List.of());
             }
             if (!PlaywrightPageSupport.openDirectoryTab(page)) {
-                return new YuketangDirectoryView(PlaywrightPageSupport.loginPromptVisible(page)
-                        ? YuketangPageState.LOGIN_REQUIRED : YuketangPageState.UNAVAILABLE, "", "", List.of());
+                return new YuketangDirectoryView(YuketangPageState.UNAVAILABLE, "", "", List.of());
             }
             checkInterrupted();
             if (!YuketangNavigationPolicy.allowedPageUrl(page.url())) {
                 return new YuketangDirectoryView(YuketangPageState.INVALID, "", "", List.of());
             }
-            return pageView.directoryView(courseHint);
+            return pageView.directoryView(courseHint, remainingMillis(deadlineNanos));
         } catch (PlaywrightException failure) {
             if (failure instanceof TimeoutError) {
                 diagnostics.increment(YuketangDiagnostics.Count.TIMEOUT, 1);
@@ -171,29 +154,59 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
         if (!"classroom".equals(binding.section())) {
             throw new InputFailure(InputFailure.Reason.INVALID_DATA);
         }
+        long deadlineNanos = System.nanoTime() + timeout.toNanos();
+        int blockedDataAtStart = requestGuard.blockedDataTotal();
         try {
             navigateHome();
             diagnostics.enter(YuketangDiagnostics.Stage.DIRECTORY);
-            if (PlaywrightPageSupport.loginPromptVisible(page)) {
-                throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+            PlaywrightPageSupport.DirectoryTabObservation observation =
+                    PlaywrightPageSupport.awaitStableDirectoryTab(page, remainingMillis(deadlineNanos),
+                            diagnostics, () -> Math.max(0,
+                                    requestGuard.blockedDataTotal() - blockedDataAtStart));
+            checkInterrupted();
+            if (observation.state() != PlaywrightPageSupport.DirectoryTabState.READY) {
+                throw new InputFailure(observation.state()
+                        == PlaywrightPageSupport.DirectoryTabState.LOGIN
+                        ? InputFailure.Reason.LOGIN_REQUIRED : InputFailure.Reason.UNAVAILABLE);
+            }
+            if (PlaywrightPageSupport.loginPromptTextVisible(page)) {
+                diagnostics.increment(YuketangDiagnostics.Count.LOGIN_CONFLICT, 1);
+                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
             }
             if (!PlaywrightPageSupport.openDirectoryTab(page)) {
-                if (PlaywrightPageSupport.loginPromptVisible(page)) {
-                    throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
-                }
                 throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
             }
             if (!YuketangNavigationPolicy.allowedPageUrl(page.url())) {
                 throw new InputFailure(InputFailure.Reason.INVALID_DATA);
             }
+            PlaywrightPageSupport.shellVisible(page, diagnostics);
             diagnostics.enter(YuketangDiagnostics.Stage.IDENTITY);
             String account = YuketangLiveParser.visibleText(pageView.accountLabel(), 256);
             String deployment = YuketangLiveParser.visibleText(pageView.deploymentLabel(), 256);
-            if (!expectedAccount.equals(account)) {
+            if (!expectedAccount.equals(account) || deployment.isBlank()) {
                 throw new InputFailure(InputFailure.Reason.INVALID_DATA);
             }
+            if (!pageView.awaitDirectoryReady(remainingMillis(deadlineNanos))) {
+                if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+                    throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+                }
+                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+            }
+            if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+                throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+            }
+            Locator directoryPanel = PlaywrightPageSupport.directoryPanel(page);
+            if (directoryPanel == null) {
+                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+            }
             List<YuketangPlaywrightPage.CardHandle> matching = new ArrayList<>();
-            for (YuketangPlaywrightPage.CardHandle handle : pageView.cardHandles(binding.course())) {
+            List<YuketangPlaywrightPage.CardHandle> handles = pageView.cardHandles(binding.course());
+            if (!handles.isEmpty()) {
+                diagnostics.increment(YuketangDiagnostics.Count.LIST_VISIBLE, 1);
+            } else if (PlaywrightPageSupport.emptyCourseListVisible(directoryPanel)) {
+                diagnostics.increment(YuketangDiagnostics.Count.EMPTY_VISIBLE, 1);
+            }
+            for (YuketangPlaywrightPage.CardHandle handle : handles) {
                 try {
                     String title = YuketangLiveParser.visibleText(handle.view().title(), 256);
                     String classLabel = YuketangLiveParser.visibleText(handle.view().classLabel(), 256);
@@ -217,32 +230,49 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
             }
             diagnostics.enter(YuketangDiagnostics.Stage.DETAIL);
             checkInterrupted();
+            int pagesBefore = context.pages().size();
+            String previousUrl = page.url();
             card.titleLocator().click();
-            page.waitForTimeout(400.0);
+            awaitLearningLogPage(pagesBefore, previousUrl, remainingMillis(deadlineNanos));
             checkInterrupted();
             if (!YuketangNavigationPolicy.allowedPageUrl(page.url())) {
                 throw new InputFailure(InputFailure.Reason.INVALID_DATA);
             }
-            Locator learningLog = page.getByText("学习日志", new Page.GetByTextOptions().setExact(true))
-                    .filter(new Locator.FilterOptions().setVisible(true));
-            if (learningLog.count() != 1) {
+            Locator learningLog = PlaywrightPageSupport.learningLogLink(page);
+            if (learningLog == null) {
                 throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
             }
             checkInterrupted();
             learningLog.click();
-            page.waitForTimeout(300.0);
+            awaitClassroomFilter(remainingMillis(deadlineNanos));
+            checkInterrupted();
             if (!YuketangNavigationPolicy.allowedPageUrl(page.url())) {
                 throw new InputFailure(InputFailure.Reason.INVALID_DATA);
             }
-            String headingCourse = pageView.headingCourse();
-            String headingClass = pageView.headingClass();
+            boolean radioFilter = PlaywrightPageSupport.anyClassroomFilter(page);
             Locator classroom = page.getByText("课堂", new Page.GetByTextOptions().setExact(true))
                     .filter(new Locator.FilterOptions().setVisible(true));
-            boolean entryPresent = classroom.count() == 1;
+            boolean entryPresent = radioFilter || classroom.count() == 1;
+            account = YuketangLiveParser.visibleText(pageView.accountLabel(), 256);
+            deployment = YuketangLiveParser.visibleText(pageView.deploymentLabel(), 256);
+            if (!expectedAccount.equals(account)) {
+                throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+            }
+            YuketangLiveParser.HeadingFields beforeFilter = YuketangLiveParser.exactLogHeading(
+                    pageView.logHeadingLines(), binding.course(), binding.group());
             YuketangLiveParser.logHeader(new YuketangLogHeaderView(YuketangPageState.READY, account,
-                    deployment, headingCourse, headingClass, entryPresent, YuketangTaskAvailability.UNKNOWN),
-                    expectedAccount, binding);
-            if (entryPresent) {
+                    deployment, beforeFilter.course(), beforeFilter.group(), entryPresent,
+                    YuketangTaskAvailability.UNKNOWN), expectedAccount, binding);
+            if (radioFilter) {
+                if (!PlaywrightPageSupport.selectClassroomFilter(page, remainingMillis(deadlineNanos),
+                        diagnostics)) {
+                    if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+                        throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+                    }
+                    throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+                }
+                awaitClassroomPanel(remainingMillis(deadlineNanos));
+            } else if (entryPresent) {
                 if (!YuketangNavigationPolicy.allowedClick("课堂", binding.course())) {
                     throw new InputFailure(InputFailure.Reason.INVALID_DATA);
                 }
@@ -253,18 +283,31 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
                     throw new InputFailure(InputFailure.Reason.INVALID_DATA);
                 }
             }
+            account = YuketangLiveParser.visibleText(pageView.accountLabel(), 256);
+            deployment = YuketangLiveParser.visibleText(pageView.deploymentLabel(), 256);
+            if (!expectedAccount.equals(account)) {
+                throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+            }
+            YuketangLiveParser.HeadingFields heading = YuketangLiveParser.exactLogHeading(
+                    pageView.logHeadingLines(), binding.course(), binding.group());
+            String headingCourse = heading.course();
+            String headingClass = heading.group();
+            YuketangLiveParser.logHeader(new YuketangLogHeaderView(YuketangPageState.READY, account,
+                    deployment, headingCourse, headingClass, entryPresent, YuketangTaskAvailability.UNKNOWN),
+                    expectedAccount, binding);
             Locator panel = pageView.classroomPanel();
             YuketangTaskAvailability tasks = pageView.taskAvailability();
             YuketangLogHeaderView header = new YuketangLogHeaderView(YuketangPageState.READY, account,
                     deployment, headingCourse, headingClass, entryPresent, tasks);
-            return new PlaywrightYuketangLogStream(page, panel, header, diagnostics);
+            return new PlaywrightYuketangLogStream(page, panel, header, diagnostics,
+                    scrollWaitMillis());
         } catch (InputFailure failure) {
             throw failure;
         } catch (PlaywrightException failure) {
             if (failure instanceof TimeoutError) {
                 diagnostics.increment(YuketangDiagnostics.Count.TIMEOUT, 1);
             }
-            if (PlaywrightPageSupport.loginPromptVisible(page)) {
+            if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
                 throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
             }
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
@@ -304,6 +347,82 @@ final class PlaywrightYuketangBrowserSession implements YuketangBrowserSession {
         if (closed) {
             throw new IllegalStateException("Yuketang browser session is closed");
         }
+    }
+
+    private void awaitLearningLogPage(int pagesBefore, String previousUrl, double timeoutMillis)
+            throws InputFailure, InterruptedException {
+        try {
+            page.waitForCondition(() -> Thread.currentThread().isInterrupted()
+                            || context.pages().size() > pagesBefore
+                            || !page.url().equals(previousUrl)
+                            || PlaywrightPageSupport.learningLogVisible(page),
+                    new Page.WaitForConditionOptions().setTimeout(timeoutMillis));
+        } catch (TimeoutError failure) {
+            diagnostics.increment(YuketangDiagnostics.Count.TIMEOUT, 1);
+            if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+                throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+            }
+            throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+        }
+        checkInterrupted();
+        Page coursePage = PlaywrightPageSupport.currentCoursePage(context, page, pagesBefore);
+        if (coursePage != page) {
+            coursePage.setDefaultTimeout(timeoutMillis);
+            coursePage.setDefaultNavigationTimeout(timeoutMillis);
+            page = coursePage;
+            pageView = new YuketangPlaywrightPage(page, diagnostics);
+        }
+        try {
+            page.waitForCondition(() -> Thread.currentThread().isInterrupted()
+                            || PlaywrightPageSupport.learningLogVisible(page),
+                    new Page.WaitForConditionOptions().setTimeout(timeoutMillis));
+        } catch (TimeoutError failure) {
+            diagnostics.increment(YuketangDiagnostics.Count.TIMEOUT, 1);
+            if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+                throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+            }
+            throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+        }
+    }
+
+    private void awaitClassroomFilter(double timeoutMillis) throws InputFailure, InterruptedException {
+        try {
+            page.waitForCondition(() -> Thread.currentThread().isInterrupted()
+                            || PlaywrightPageSupport.anyClassroomFilter(page)
+                            || PlaywrightPageSupport.uniqueVisible(page.getByText("课堂",
+                            new Page.GetByTextOptions().setExact(true))) != null,
+                    new Page.WaitForConditionOptions().setTimeout(timeoutMillis));
+        } catch (TimeoutError failure) {
+            diagnostics.increment(YuketangDiagnostics.Count.TIMEOUT, 1);
+            if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+                throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+            }
+            throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+        }
+    }
+
+    private void awaitClassroomPanel(double timeoutMillis) throws InputFailure, InterruptedException {
+        try {
+            page.waitForCondition(() -> Thread.currentThread().isInterrupted()
+                            || (page.getByRole(AriaRole.TABPANEL).count() > 0
+                            && page.getByRole(AriaRole.TABPANEL).last().isVisible()),
+                    new Page.WaitForConditionOptions().setTimeout(timeoutMillis));
+        } catch (TimeoutError failure) {
+            diagnostics.increment(YuketangDiagnostics.Count.TIMEOUT, 1);
+            if (PlaywrightPageSupport.loginVisible(page, diagnostics)) {
+                throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+            }
+            throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+        }
+    }
+
+    private double scrollWaitMillis() {
+        return Math.min(1_500.0, Math.max(100.0, timeout.toMillis() / 4.0));
+    }
+
+    private double remainingMillis(long deadlineNanos) {
+        long remaining = deadlineNanos - System.nanoTime();
+        return Math.max(1.0, remaining / 1_000_000.0);
     }
 
     private static void checkInterrupted() throws InterruptedException {

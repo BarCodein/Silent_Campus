@@ -6,9 +6,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -22,8 +24,14 @@ public final class DirectorySmoke {
     private static final Duration TIMEOUT = Duration.ofSeconds(20);
     private static final List<String> STAGE_ORDER = List.of("PROFILE", "LAUNCH", "HOME", "DIRECTORY",
             "IDENTITY", "CANDIDATE", "DETAIL", "RECORDS", "CLOSE");
-    private static final List<String> COUNT_ORDER = List.of("BLOCK_DOCUMENT", "BLOCK_METHOD",
-            "BLOCK_RESOURCE", "BLOCK_SOCKET", "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");
+    private static final List<String> COUNT_ORDER = List.of("BLOCK_DOCUMENT", "BLOCK_METHOD", "BLOCK_POST",
+            "BLOCK_RESOURCE", "BLOCK_SCRIPT", "BLOCK_STYLE", "BLOCK_DATA", "BLOCK_DATA_SAME_SITE",
+            "BLOCK_DATA_OTHER_SOURCE", "BLOCK_DATA_GET", "BLOCK_DATA_POST", "BLOCK_DATA_OTHER_METHOD",
+            "BLOCK_OTHER", "BLOCK_SOCKET", "LOAD_FAILED", "LOGIN_VISIBLE", "LOGIN_TRANSIENT",
+            "LOGIN_PERSISTENT", "LOGIN_CONFLICT", "LOGIN_DATA_BLOCKED", "SHELL_VISIBLE",
+            "LIST_VISIBLE", "EMPTY_VISIBLE",
+            "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");
+    private static final Set<String> DIAGNOSTIC_KEYS = diagnosticKeys();
 
     private DirectorySmoke() {
     }
@@ -102,7 +110,11 @@ public final class DirectorySmoke {
         Map<String, Integer> totals = Collections.synchronizedMap(new LinkedHashMap<>());
         AtomicReference<String> lastBusinessStage = new AtomicReference<>("NONE");
         AtomicInteger closeCount = new AtomicInteger();
+        long started = System.nanoTime();
         YuketangConnector connector = YuketangConnector.withDiagnostics((key, value) -> {
+            if (!isDiagnosticKey(key)) {
+                return;
+            }
             totals.merge(key, value, Integer::sum);
             if ("CLOSE".equals(key)) {
                 closeCount.addAndGet(value);
@@ -130,8 +142,14 @@ public final class DirectorySmoke {
         } catch (RuntimeException failure) {
             state = "UNAVAILABLE";
         }
-        System.out.println("YUKETANG_DIRECTORY_SMOKE state=" + state + " cards=" + cards
-                + " lastStage=" + lastBusinessStage.get() + " closed=" + (closeCount.get() > 0 ? 1 : 0));
+        synchronized (totals) {
+            System.out.println("YUKETANG_DIRECTORY_SMOKE state=" + state + " cards=" + cards
+                    + " lastStage=" + lastBusinessStage.get() + " closed=" + (closeCount.get() > 0 ? 1 : 0)
+                    + " login=" + loginOutcome(totals)
+                    + " blockedData=" + blockedDataSource(totals)
+                    + " blockedMethods=" + blockedDataMethods(totals)
+                    + " elapsedMs=" + Math.max(0L, (System.nanoTime() - started) / 1_000_000L));
+        }
         StringBuilder line = new StringBuilder("YUKETANG_DIAGNOSTICS");
         synchronized (totals) {
             for (String key : STAGE_ORDER) {
@@ -158,5 +176,50 @@ public final class DirectorySmoke {
             }
         }
         return null;
+    }
+
+    private static Set<String> diagnosticKeys() {
+        Set<String> keys = new HashSet<>(STAGE_ORDER);
+        keys.addAll(COUNT_ORDER);
+        return Set.copyOf(keys);
+    }
+
+    static boolean isDiagnosticKey(String key) {
+        return key != null && DIAGNOSTIC_KEYS.contains(key);
+    }
+
+    static String loginOutcome(Map<String, Integer> totals) {
+        if (totals.getOrDefault("LOGIN_CONFLICT", 0) > 0) return "CONFLICT";
+        if (totals.getOrDefault("LOGIN_DATA_BLOCKED", 0) > 0) return "DATA_BLOCKED";
+        if (totals.getOrDefault("LOGIN_PERSISTENT", 0) > 0) return "PERSISTENT";
+        if (totals.getOrDefault("LOGIN_TRANSIENT", 0) > 0) return "TRANSIENT";
+        return totals.getOrDefault("LOGIN_VISIBLE", 0) > 0 ? "UNRESOLVED" : "NONE";
+    }
+
+    static String blockedDataSource(Map<String, Integer> totals) {
+        boolean sameSite = totals.getOrDefault("BLOCK_DATA_SAME_SITE", 0) > 0;
+        boolean other = totals.getOrDefault("BLOCK_DATA_OTHER_SOURCE", 0) > 0;
+        if (sameSite && other) return "BOTH";
+        if (sameSite) return "SAME_SITE";
+        return other ? "OTHER_SOURCE" : "NONE";
+    }
+
+    static String blockedDataMethods(Map<String, Integer> totals) {
+        int categories = 0;
+        String only = "NONE";
+        if (totals.getOrDefault("BLOCK_DATA_GET", 0) > 0) {
+            categories++;
+            only = "GET";
+        }
+        if (totals.getOrDefault("BLOCK_DATA_POST", 0) > 0) {
+            categories++;
+            only = "POST";
+        }
+        if (totals.getOrDefault("BLOCK_DATA_OTHER_METHOD", 0) > 0) {
+            categories++;
+            only = "OTHER";
+        }
+        if (categories > 1) return "MIXED";
+        return only;
     }
 }
