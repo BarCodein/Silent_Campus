@@ -26,9 +26,11 @@ final class YuketangLiveSession implements CourseConnector.Session {
     private final CourseConnector.Context context;
     private final YuketangBrowserFactory browserFactory;
     private final YuketangRetryWaiter waiter;
+    private final YuketangDiagnostics diagnostics;
     private final EvidenceJournal evidence = new EvidenceJournal(20_000);
     private final Map<SourceKey, CourseConnector.Binding> bindings = new LinkedHashMap<>();
     private final Map<org.quietcampus.domain.ItemKey, RawItem> observed = new LinkedHashMap<>();
+    private final Map<SourceKey, String> deployments = new LinkedHashMap<>();
     private final Clock clock;
     private final Object lock = new Object();
     private YuketangBrowserSession browser;
@@ -36,9 +38,15 @@ final class YuketangLiveSession implements CourseConnector.Session {
 
     YuketangLiveSession(CourseConnector.Context context, YuketangBrowserFactory browserFactory,
                         YuketangRetryWaiter waiter) {
+        this(context, browserFactory, waiter, YuketangDiagnostics.noop());
+    }
+
+    YuketangLiveSession(CourseConnector.Context context, YuketangBrowserFactory browserFactory,
+                        YuketangRetryWaiter waiter, YuketangDiagnostics diagnostics) {
         this.context = Objects.requireNonNull(context);
         this.browserFactory = Objects.requireNonNull(browserFactory);
         this.waiter = Objects.requireNonNull(waiter);
+        this.diagnostics = Objects.requireNonNull(diagnostics);
         this.clock = context.clock();
         for (CourseConnector.Binding binding : context.bindings()) {
             if (bindings.put(binding.source(), binding) != null) {
@@ -90,6 +98,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
                 }
             }
             checkInterrupted();
+            diagnostics.enter(YuketangDiagnostics.Stage.PROFILE);
             Instant observedAt = clock.instant();
             try {
                 YuketangBrowserSession current = ensureBrowser();
@@ -151,6 +160,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
                     // Closing is idempotent and must not expose browser diagnostics.
                 }
             }
+            diagnostics.enter(YuketangDiagnostics.Stage.CLOSE);
         }
     }
 
@@ -158,6 +168,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
                                              CourseConnector.Binding binding, Instant observedAt)
             throws InputFailure, InterruptedException {
         YuketangDirectoryView view;
+        diagnostics.enter(YuketangDiagnostics.Stage.DIRECTORY);
         try {
             view = YuketangPageReader.directory(session, waiter, binding.course());
         } catch (InputFailure failure) {
@@ -205,6 +216,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
             record(Evidence.Kind.CONNECTOR_OPEN_NOTICE, Evidence.Outcome.UNKNOWN, 0);
             throw new InputFailure(InputFailure.Reason.INVALID_DATA);
         }
+        rememberDeployment(source, deployment);
         List<YuketangLiveParser.NormalizedCard> cards;
         try {
             cards = YuketangLiveParser.normalizedCards(view);
@@ -238,6 +250,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
             throws InputFailure, InterruptedException {
         YuketangLogStream stream = null;
         try {
+            diagnostics.enter(YuketangDiagnostics.Stage.DETAIL);
             stream = session.openClassroomLogs(binding, context.accountLabel());
             if (stream == null) {
                 throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
@@ -256,22 +269,22 @@ final class YuketangLiveSession implements CourseConnector.Session {
             }
             YuketangLiveParser.HeaderText text = YuketangLiveParser.logHeader(header,
                     context.accountLabel(), binding);
+            rememberDeployment(source, text.deployment());
             if (binding.access().contains(CourseConnector.Access.TASKS)) {
                 switch (header.taskAvailability()) {
                     case UNPUBLISHED -> record(Evidence.Kind.CONNECTOR_TASKS,
                             Evidence.Outcome.UNPUBLISHED, 0);
                     case EMPTY_CONFIRMED -> record(Evidence.Kind.CONNECTOR_TASKS,
                             Evidence.Outcome.OK, 0);
-                    case PRESENT, UNKNOWN -> {
-                        record(Evidence.Kind.CONNECTOR_TASKS, Evidence.Outcome.FAILED, 0);
-                        throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
-                    }
+                    case PRESENT, UNKNOWN -> record(Evidence.Kind.CONNECTOR_TASKS,
+                            Evidence.Outcome.UNKNOWN, 0);
                 }
             }
             if (header.state() == YuketangPageState.UNPUBLISHED) {
                 record(Evidence.Kind.CONNECTOR_CLASSROOM_LOG, Evidence.Outcome.UNPUBLISHED, 0);
                 return List.of();
             }
+            diagnostics.enter(YuketangDiagnostics.Stage.RECORDS);
             LinkedHashMap<String, RawItem> unique = new LinkedHashMap<>();
             boolean ended = false;
             int batches = 0;
@@ -337,6 +350,7 @@ final class YuketangLiveSession implements CourseConnector.Session {
             return browser;
         }
         checkInterrupted();
+        diagnostics.enter(YuketangDiagnostics.Stage.LAUNCH);
         YuketangBrowserSession opened = browserFactory.open(context.profile(), context.timeout());
         if (opened == null) {
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
@@ -354,6 +368,15 @@ final class YuketangLiveSession implements CourseConnector.Session {
             } catch (RuntimeException ignored) {
                 // Keep the classified failure only.
             }
+        }
+        diagnostics.enter(YuketangDiagnostics.Stage.CLOSE);
+    }
+
+    private void rememberDeployment(SourceKey source, String deployment) throws InputFailure {
+        String previous = deployments.putIfAbsent(source, deployment);
+        if (previous != null && !previous.equals(deployment)) {
+            record(Evidence.Kind.CONNECTOR_CLASSROOM_LOG, Evidence.Outcome.REJECTED, 0);
+            throw new InputFailure(InputFailure.Reason.INVALID_DATA);
         }
     }
 

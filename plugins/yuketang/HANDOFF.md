@@ -1,5 +1,11 @@
 # DPSK C · 雨课堂交接
 
+## 第三轮 L2 · 课堂目录待修复
+
+A 已在原基线核对 77 项本线测试和 13 项契约。集中验收时把独立目录工具收窄到已核对的专用目录与指定课程、班级。实站只运行主程序统一入口，未使用独立工具再次读取。第 1 次在 DIRECTORY 返回 UNAVAILABLE，11.67 秒，BLOCK_RESOURCE 6，CLOSE 1。匿名核对[官方入口](https://www.yuketang.cn/web)后，仅补充官方静态站点 `fe-static-yuketang.yuketang.cn` 下带版本号的入口脚本 HTTPS GET，并增加异步渲染等待。新增资源边界测试通过。
+
+修正后定向复核 1 次，16.99 秒，DIRECTORY，UNAVAILABLE，BLOCK_METHOD 1，BLOCK_RESOURCE 19，TIMEOUT 1，CLOSE 1。没有证据判定被拦方法为特定的只读请求，不放行。未验证账号与班级，未取日志、作业或课堂事件，无入课、签到、题面读取或平台写入。下一步先在合成环境复现动态登录提示和目录延迟，再逐项核对必要读取方法，保留其他请求默认拒绝。
+
 ## 第二轮 L2 · 2026-12-30
 
 A 接入正式工厂，在登录页和日志页之间再次检查账号显示名、部署、唯一课程与班级。关掉网页后台脚本的独立请求通道和 WebSocket，阻止跨端口及高风险片段跳转。真实浏览器每轮关闭，日志行只存标题和固定说明，重复标识冲突或列表不完整拒绝。带网页组件的整体验收插件 66 项通过。随后增加一条有开课信号且无独立日志入口时的保护。只交付这条公告，课堂日志与任务目录标为未知，不点击卡片、不推进日志恢复点。加测 `YuketangConnectorTest` 共 17 项通过。
@@ -312,3 +318,83 @@ try (CourseConnector.Session session = factory.open(context)) {
 - **最小接口/权限**：C4–C6 不需要修改公共契约或 POM；正式宿主只需显式创建 `YuketangConnector`、调用 `match` 并由用户确认账号、以确认后的 `Binding` 调用 `open`/`pull`，在宿主侧保留提醒回执。下一阶段最小新增权限是 A 在获授权的专用 Chrome profile 下对“我听的课”目录和指定课程“学习日志 → 课堂”页做一次只读核对，以校正本适配器的选择器/文本/请求方法策略；任何入课、签到、作答、保存、发送、提交、模型调用和真实题面读取都不在本轮授权内。
 
 **证据等级汇总**：静态源码审阅；组件离线 JUnit（合成页面快照、注入浏览器/日志流、注入时钟、临时目录 profile 路径）；断网内存 `QuizRehearsal`；未执行真实浏览器/实站只读；真实写入 0；独立平台回执 0；模型调用 0；网络请求 0（测试替身与 Playwright 适配器均未真实启动）。
+
+---
+
+## 第三轮交付（C7–C9，2026-12-30）
+
+**开工 HEAD：`db1baade46f833ff3f61c5917644cc8d84dd0021`。** 本线只修改 `plugins/yuketang/src` 与本文件；未改公共 API、POM、工具、其他模块或研究探针，未提交、暂存、切分支或推送。工作树中其他对话的既有修改全部保留。DSH 未访问真实教学平台、真实会话、个人资料、`.local`、真实 Chrome profile、凭据或用户数据库；未启动真实 profile 浏览器；新增的真实 Chrome 回放只加载合成 HTML，并让测试上下文中止所有请求、关闭所有 WebSocket。未调用模型、未入课、未签到、未作答、未提交、未发送消息。
+
+| 任务 | 状态 | 实际交付与证据 |
+| --- | --- | --- |
+| C7 先定位目录失败 | **PASS（离线诊断、断网 Chrome 选择器回放）；实站原因仍待 A 运行诊断确认** | 新增 `YuketangDiagnostics` 与公开静态工厂方法 `public static YuketangConnector withDiagnostics(java.util.function.BiConsumer<String,Integer> sink)`；默认构造器无输出。新增测试包独立入口 `org.quietcampus.yuketang.DirectorySmoke`：默认无参仅做假页面合成自检，`--directory-only` 只读专用 profile 目录、不打开课程详情。新增 `YuketangDirectoryTest`（7 项）在断网 headless Chrome 中回放生产选择器。 |
+| C8 日志与事件 | **PASS（离线合成页面、断网 Chrome、注入事件流）；实站日志/开课仍待 A** | 修正 TASKS 未知/存在时阻断日志的问题：任务目录不可确认只记录 `CONNECTOR_TASKS/UNKNOWN`，不生成 `QUIZ`/`ASSIGNMENT`，已确认的课堂日志继续返回。增加部署一致的会话级校验；保留 A 的“有开课提示且无独立日志入口只交付公告、不点活跃卡、不推进日志游标”保护。Playwright 日志结束证据改为只认已核对课堂面板内的标记，并滚动真实面板容器，拒绝全页任意“没有更多”。 |
+| C9 验收 | **PASS（合成网页/离线入口）；实站目录、日志总数、开课信号和任务状态未由 DSH 实测** | 断网 Chrome 覆盖分行标题、同名错班、登录失效、部署/账号标签唯一性、错误/隐藏面板、滚动重叠、缺结束、空目录、任务未知、开卡零点击；连接器测试补充部署变化、开课取消、重启稳定键、诊断固定键/回调异常/失败后关闭；原 67 项测试全部保留。 |
+
+### C7 · 诊断协议、原因定位与正式入口
+
+- 诊断公共入口精确签名：
+
+```java
+public static YuketangConnector withDiagnostics(
+        java.util.function.BiConsumer<String, Integer> sink)
+```
+
+  默认 `new YuketangConnector()` 使用无操作诊断；回调异常由 `YuketangDiagnostics` 捕获，不改变授权、读取结果或已记录的成功/失败。回调线程安全地串行调用，输出仅来自两个固定枚举：
+  - 阶段键（进入时发送 `1`）：`PROFILE`、`LAUNCH`、`HOME`、`DIRECTORY`、`IDENTITY`、`CANDIDATE`、`DETAIL`、`RECORDS`、`CLOSE`。
+  - 计数键（只发非负增量）：`BLOCK_DOCUMENT`、`BLOCK_METHOD`、`BLOCK_RESOURCE`、`BLOCK_SOCKET`、`MATCH_COUNT`、`ROW_COUNT`、`TIMEOUT`。
+  - `PROFILE`/`LAUNCH`/`CLOSE` 由连接器与会话生命周期发送；`HOME` 在导航首页前、`DIRECTORY` 在进入目录、`IDENTITY` 在读取唯一账号/部署标签前、`CANDIDATE` 在枚举课程卡片前、`DETAIL` 在确认卡片后进入学习日志前、`RECORDS` 在读日志批次前发送。`MATCH_COUNT` 只累计目标课程标题匹配卡片数，`ROW_COUNT` 只累计目标课程日志批次的唯一新增行数；`BLOCK_*` 由 Playwright 路由计数，`TIMEOUT` 由 Playwright 超时异常计数。所有输出不含地址、请求方法正文、账号、部署、课程名、标题、异常文本或页面快照。
+
+- **对实站目录 UNAVAILABLE 的复核结论（代码分析，非现场结果）**：
+  1. 原 `PlaywrightYuketangBrowserSession` 把 `Context.timeout` 强制夹到最多 20 秒，若宿主给的读取预算更长（或目录加载超过该上限）会在浏览器侧提前超时；已改为遵守宿主 `Selection/Context` 校验范围（1 毫秒至 5 分钟）内的实际 timeout，不再自行夹断。
+  2. 原 `Playwright.create` 只向驱动进程传入 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`，可能丢失 Windows 所需的 `SystemRoot`/`PATH`/临时目录等基础环境；已改为传入最小基础系统变量白名单并保留跳过浏览器下载标志，不传任意密钥或用户配置环境。
+  3. 原“我听的课”只按精确可见文本查找且要求唯一，没有利用 tab 角色；现在先尝试可见的 `role=tab` 精确名称，再退回精确文本唯一匹配，歧义时不点击。
+  4. 原目录失败只有笼统 `UNAVAILABLE`；现在通过上述阶段/阻断计数可区分：卡在 `HOME` 且有 `TIMEOUT` → 加载慢/超时；`LOGIN_REQUIRED` → 登录页；`DIRECTORY` 后无卡片或返回 `UNAVAILABLE` → 没有目录入口/未加载；`IDENTITY` 后 `INVALID_DATA` → 账号/部署标签缺失或不唯一；`BLOCK_DOCUMENT`/`BLOCK_METHOD`/`BLOCK_RESOURCE`/`BLOCK_SOCKET` 计数非零 → 被拦截的导航、非只读请求、静态资源或 WebSocket。未放宽任何已拦截类别。
+  5. 原 `PlaywrightYuketangLogStream` 用全页文本识别“没有更多”，且滚动 `window`；现在通过 `YuketangPlaywrightPage.classroomPanel()` 选出唯一可见课堂面板，只在该面板内找行和结束标记，并滚动该面板元素。
+
+- **测试包独立入口** `org.quietcampus.yuketang.DirectorySmoke`（位于 `plugins/yuketang/src/test/java`，不是主程序 ServiceLoader 入口，仅由 A 审查后在本机运行）：
+  - 无参数：只运行 `ConnectorTestSupport.ScriptedFactory` 假页面的合成自检，不启动浏览器、不读取 profile、不访问网络；成功输出 `YUKETANG_DIRECTORY_SMOKE_OK synthetic=1`；参数错误输出 `YUKETANG_DIRECTORY_SMOKE_ERROR=ARGS` 并退出 2。
+  - `--directory-only`：不接收课程、身份、URL 或 profile 路径命令行参数。以环境变量 `QUIETCAMPUS_YUKETANG_PROFILE`（或系统属性 `quietcampus.yuketang.profile`）取得宿主已经授权的独占专用 profile 绝对路径；缺失/无效/不存在时输出固定 `YUKETANG_DIRECTORY_SMOKE_ERROR=PROFILE_MISSING|PROFILE_INVALID|PROFILE_UNAVAILABLE` 并退出 2。运行后只做 `probeDirectory`（首页 → 我听的课 → 目录卡片提取），不打开卡片、不点课程、不读取详情；输出固定行 `YUKETANG_DIRECTORY_SMOKE state=<枚举> cards=<计数> lastStage=<阶段> closed=<0|1>` 与 `YUKETANG_DIAGNOSTICS <允许键=计数...>`，不输出账号、部署、标题、路径或异常正文。退出码 0 仅表示目录状态 `READY`，不代表已核对到具体课程。
+  - 该真实模式 **未由 DSH 运行**；A 可在设置专用 profile 环境变量后运行独立入口，或直接使用主程序 `CourseDirectoryCheck` 对 `YuketangConnector.withDiagnostics` 的收集器。二者选一，避免重复访问。独立入口需测试类路径和 Playwright/Chrome 运行时（宿主 `-CourseWeb` 环境）；完整正式路径不依赖本测试入口。
+
+### C8 · 日志、开课、任务分离与恢复
+
+- 来源复核仍由 `YuketangLiveParser` 完成：目录/日志页的可见账号必须唯一且等于绑定账号，部署标签必须存在且在同一会话同一来源中保持稳定；日志页主标题必须等于绑定完整课名、班级标签等于绑定班级，否则 `INVALID_DATA`。部署变化时抛出 `INVALID_DATA`、丢弃本次页并保留宿主旧游标；测试 `deploymentChangeIsRejectedAndChangingBackKeepsTheCommittedCursorUsable` 验证恢复原部署后旧游标可重试。
+- `YuketangLiveSession` 保留已确认日志与任务分离：`CONNECTOR_CLASSROOM_LOG`、`CONNECTOR_TASKS`、`CONNECTOR_DIRECTORY`、`CONNECTOR_OPEN_NOTICE` 分别留证。`TASKS` 为 `UNPUBLISHED`/`EMPTY_CONFIRMED` 时留证且不生成独立任务；`PRESENT`/`UNKNOWN` 时也不阻断课堂日志，只留 `CONNECTOR_TASKS/UNKNOWN`，不凭空生成 `QUIZ`/`ASSIGNMENT`。宿主不得把“未返回独立任务项”当成平台确认无作业；需要任务状态的宿主应以 `TASKS` 证据/绑定策略另行核对。测试 `explicitTaskAndLogUnpublishedEvidenceIsNotAFailureOrTaskInvention` 与新场景均覆盖该行为。
+- 开课卡片保护保留：Playwright 适配器对同范围卡片有开课提示时拒绝点击，`YuketangLiveSession` 在 `hasIndependentLogEntry()` 为假时只返回已验证的 `ANNOUNCEMENT`，以输入游标原样返回而不推进日志恢复点；`liveCardNeverNavigatesToLogsOrAdvancesTheirCursor` 继续通过。Playwright 正式适配器默认不声称存在独立日志入口（保守），因此真实页面只要检测到开课提示，本轮只交付公告、不尝试点活跃卡；这是 C8 的安全选择。
+- 日志滚动/结束：`PlaywrightYuketangLogStream` 只在已确认课堂面板内读取 `data-lesson-id`/日志行，滚动该面板元素；结束标记只来自该面板。面板不存在/多个可见候选/无法唯一确定时失败关闭（`UNAVAILABLE`），不使用全页文本。行仍只保留标题和固定 `"课堂日志"` 正文，避免复制可能含答案的列表片段。`ROW_COUNT` 只按唯一新增行计数；同键同修订不同内容或行读取异常会拒绝。
+- 开课公告稳定键/取消/重启：`cancelledNoticeProducesNoNewAnnouncementAndRestartKeepsTheSameKey` 验证提示消失后不产生新公告，重启后同一课程/班级/提示键/修订产生同一 `ItemKey` 和 `revision`；已有事件重放、跨课次、账号切换、失败码附令牌、无回执/冲突、出勤确认和 `YuketangPractice` 重开测试继续通过。真实课堂事件流、本人入课、独立出勤回执和真实题面仍未实现/未验证，真实发现与离线事件回放、出勤证明严格分开。
+
+### C9 · 合成网页与断网 Chrome 覆盖
+
+- 新增 `YuketangDirectoryTest`（7 项）通过 headless Chrome（`channel=chrome`）在本地 `setContent` 合成 HTML 上调用生产 `YuketangPlaywrightPage`、`PlaywrightYuketangLogStream` 和 `PlaywrightPageSupport`；每个测试页面的所有 HTTP(S) 请求 route 均 `abort`，WebSocket route 均关闭，不使用真实 profile、不导航真实站点。测试方法：
+  - `productionSelectorsReadScopedCardsAndWrappedLabels`：卡片标题/班级分行、同标题不同班级、账号/部署唯一、`MATCH_COUNT`、可见 tab 点击；
+  - `loginMissingIdentityEmptyDirectoryAndMissingTabAreDistinct`：登录提示、缺账号标签、重复账号标签、空目录、缺目录页签；
+  - `classroomPanelScrollIsScopedAndPageWideDecoyEndMarkerIsIgnored`：面板内滚动后追加含 3 行重叠的 14 行和结束标记，得到 31 个唯一键，页面级诱饵“没有更多了”不生效；
+  - `missingEndAmbiguousPanelAndEmptyPanelAreHandledExplicitly`：缺少结束标记、两个可见面板、隐藏错误面板、空面板明确结束；
+  - `taskAvailabilityUsesOnlyExplicitVisibleMarkers`：未发布、暂无试卷、存在任务项、未知四种任务状态；
+  - `activeCardExtractionNeverClicksTheLessonEntry`：含开课提示的卡片只提取、不触发卡片点击；
+  - `directorySmokeDefaultEntryRunsOnlyTheSyntheticSelfCheck`：`DirectorySmoke` 默认合成模式与错误参数。
+- 原有 `LessonEventsTest`（18）、`PullInputHistoryTest`（18）、`QuizPreviewTest`（11）、`YuketangSharedSampleTest`（3）、`YuketangConnectorTest`（20）全部保留并通过；总模块测试 77 项，跳过 0。`YuketangConnectorTest` 新增/调整覆盖部署变化、开课取消/重启、诊断固定键与回调异常、TASKS 未知不阻断日志；`DirectorySmoke` 真实模式未在 DSH 执行。
+
+### 第三轮命令、报告与结果
+
+环境：Windows x64，PowerShell 7.6.9（显式调用本地 `pwsh.exe`），JDK 25.0.1，Maven Wrapper 3.9.11，离线 `-o`，模块输出 `target-plugins-yuketang`。Chrome 回放只在合成 HTML/断网 route 下运行；`DirectorySmoke --directory-only` 与真实 profile 均未执行。
+
+| 时间点 | 命令 | 实际结果 |
+| --- | --- | --- |
+| 开工基线 | `& ./tools/Test-DevelopmentLane.ps1 -Lane yuketang` | `LANE_BUILD_OK lane=yuketang module=plugins/yuketang ownTests=67 contractTests=13 deliveryChecks=False`。 |
+| 开发中 | `& ./tools/dev.ps1 test -Module plugins/yuketang -Offline` | `Tests run: 77, Failures: 0, Errors: 0, Skipped: 0`；其中 `YuketangDirectoryTest` 7 项通过（真实 headless Chrome、全部请求中止），公共契约 13 项通过。 |
+| 交付前复验 | `& ./tools/Test-DevelopmentLane.ps1 -Lane yuketang -Delivery` | `LANE_BUILD_OK lane=yuketang module=plugins/yuketang ownTests=77 contractTests=13 deliveryChecks=True`；脚本生成 [target-lane-report/verification.json](target-lane-report/verification.json)。 |
+| 收尾 | `git diff --check HEAD -- plugins/yuketang` | 通过，退出码 0。 |
+| 收尾 | `git status --short` | 仅本线授权路径出现 `plugins/yuketang/src` 新文件/修改与本文件；其他线工作树修改保留。 |
+
+机器报告（未手填、由最后交付命令生成）：`schema=2`、`lane=yuketang`、`baseline=db1baade46f833ff3f61c5917644cc8d84dd0021`、`status=PASSED`、`suite=YuketangDirectoryTest`、`ownTests=77`、`contractTests=13`、`requiredSuite=7`、`deliveryChecks=true`、`realAccess=NOT_TESTED`。
+
+### 第三轮真实协议缺口、失败阶段与待整合
+
+- **真实目录尚未跑通**：DSH 无法读取真实 profile，也没有访问真实站点；`DirectorySmoke --directory-only` 需要 A 用授权专用 profile 本机执行。此前实站 UNAVAILABLE 的确切根因仍未现场确认；上述超时上限、Windows 环境、tab 匹配、阻断统计四项是代码排查结果和修正，不代表已在实站证明。
+- **真实页面待核实**：账号/部署标签选择器、课程卡片标题/班级结构、学习日志/课堂 tab 与面板结构、分页加载等待时间、结束标记文案、任务未发布/暂无文案、`data-*` 属性、静态资源域名和 API 是否使用 POST 均未核对。当前只读策略仍只放行官方同源 GET/HEAD/OPTIONS，阻断的请求只通过诊断计数报告，绝不放宽为泛化放行；A 审查后若需调整，必须针对已核对路径和资源单独验证。
+- **真实日志/事件/题面未验**：未证明真实目录返回具体候选、日志首屏/滚动/唯一记录总数/结束证据、重开、开课信号或独立任务状态；未获取真实题面、未入课、未签到、未握手、未作答、未提交、未调用模型。真实 `DirectorySmoke` 成功时也不代表进入课堂或确认出勤。
+- **跨进程恢复**：仍依赖宿主已提交游标、`ItemKey/revision`、稳定事件键与宿主提醒回执；插件会话内 `observed`、部署记录和课次状态仍是内存。任务目录 `UNKNOWN` 只作为证据记录，不生成任务；宿主需按证据/绑定策略避免把未知当无作业。
+- **下一步最小动作**：A 在审查本线源码后用统一 `CourseDirectoryCheck` 或 `DirectorySmoke --directory-only`（profile 路径仅经环境变量传入）做一次只读目录核对，读取诊断阶段和 `BLOCK_*`/`TIMEOUT` 计数；若仍失败，按阶段定位并在授权范围补验选择器/超时/请求类别，不进入课堂、不签到、不作答、不写平台。

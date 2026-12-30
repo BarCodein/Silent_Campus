@@ -1,0 +1,162 @@
+package org.quietcampus.yuketang;
+
+import org.quietcampus.api.InputFailure;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Controlled local entry. No arguments runs only a scripted synthetic check.
+ * --directory-only reads the host-provided dedicated profile's directory (never a course
+ * detail) and requires the profile path in the environment, not on the command line.
+ * Only an authorized local operator runs the real-data mode.
+ */
+public final class DirectorySmoke {
+    private static final Duration TIMEOUT = Duration.ofSeconds(20);
+    private static final List<String> STAGE_ORDER = List.of("PROFILE", "LAUNCH", "HOME", "DIRECTORY",
+            "IDENTITY", "CANDIDATE", "DETAIL", "RECORDS", "CLOSE");
+    private static final List<String> COUNT_ORDER = List.of("BLOCK_DOCUMENT", "BLOCK_METHOD",
+            "BLOCK_RESOURCE", "BLOCK_SOCKET", "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");
+
+    private DirectorySmoke() {
+    }
+
+    public static void main(String[] args) {
+        int exit = run(args);
+        if (exit != 0) {
+            System.exit(exit);
+        }
+    }
+
+    static int run(String[] args) {
+        if (args == null || args.length == 0) {
+            return synthetic();
+        }
+        if (args.length == 1 && "--directory-only".equals(args[0])) {
+            return directoryOnly();
+        }
+        System.out.println("YUKETANG_DIRECTORY_SMOKE_ERROR=ARGS");
+        return 2;
+    }
+
+    private static int synthetic() {
+        try {
+            ConnectorTestSupport.ScriptedFactory factory = ConnectorTestSupport.factory().directory(
+                    ConnectorTestSupport.directory(ConnectorTestSupport.card("合成课程", "合成班", "", 1, "")));
+            YuketangConnector connector = new YuketangConnector(factory, attempt -> { });
+            Path profile = Path.of(System.getProperty("java.io.tmpdir"),
+                    "quietcampus-yuketang-directory-smoke").toAbsolutePath().normalize();
+            YuketangDirectoryView view = connector.probeDirectory(profile, Duration.ofSeconds(1), "合成");
+            if (view.state() != YuketangPageState.READY || view.cards().size() != 1) {
+                System.out.println("YUKETANG_DIRECTORY_SMOKE_ERROR=SYNTHETIC_STATE");
+                return 1;
+            }
+            System.out.println("YUKETANG_DIRECTORY_SMOKE_OK synthetic=1");
+            return 0;
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            System.out.println("YUKETANG_DIRECTORY_SMOKE_ERROR=SYNTHETIC_INTERRUPTED");
+            return 1;
+        } catch (InputFailure | RuntimeException failure) {
+            System.out.println("YUKETANG_DIRECTORY_SMOKE_ERROR=SYNTHETIC_FAILED");
+            return 1;
+        }
+    }
+
+    private static int directoryOnly() {
+        String profileValue = firstNonBlank(System.getenv("QUIETCAMPUS_YUKETANG_PROFILE"),
+                System.getProperty("quietcampus.yuketang.profile"));
+        if (profileValue == null) {
+            System.out.println("YUKETANG_DIRECTORY_SMOKE_ERROR=PROFILE_MISSING");
+            return 2;
+        }
+        Path profile;
+        try {
+            profile = Path.of(profileValue);
+            var enrolled = Path.of(System.getenv("LOCALAPPDATA"), "QuietCampus", "Yuketang-P0", "Chrome");
+            if (!profile.isAbsolute() || !profile.equals(enrolled) || !profile.normalize().equals(profile)
+                    || !profile.toRealPath().equals(enrolled)) throw new IllegalArgumentException();
+            var segment = profile.getRoot();
+            for (var name : profile) {
+                segment = segment.resolve(name);
+                var attrs = Files.readAttributes(segment, java.nio.file.attribute.BasicFileAttributes.class,
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                if (!attrs.isDirectory() || attrs.isOther() || attrs.isSymbolicLink()) throw new IllegalArgumentException();
+            }
+        } catch (java.io.IOException | RuntimeException invalid) {
+            System.out.println("YUKETANG_DIRECTORY_SMOKE_ERROR=PROFILE_INVALID");
+            return 2;
+        }
+        if (!profile.isAbsolute() || profile.getParent() == null || !Files.isDirectory(profile)) {
+            System.out.println("YUKETANG_DIRECTORY_SMOKE_ERROR=PROFILE_UNAVAILABLE");
+            return 2;
+        }
+
+        Map<String, Integer> totals = Collections.synchronizedMap(new LinkedHashMap<>());
+        AtomicReference<String> lastBusinessStage = new AtomicReference<>("NONE");
+        AtomicInteger closeCount = new AtomicInteger();
+        YuketangConnector connector = YuketangConnector.withDiagnostics((key, value) -> {
+            totals.merge(key, value, Integer::sum);
+            if ("CLOSE".equals(key)) {
+                closeCount.addAndGet(value);
+            } else if (STAGE_ORDER.contains(key)) {
+                lastBusinessStage.set(key);
+            }
+        });
+        String state;
+        int cards = 0;
+        int exit = 1;
+        try {
+            var selection = new org.quietcampus.api.CourseConnector.Selection(profile, "classroom",
+                    "大学物理AII-2026", java.util.Optional.of("计算机专业"), java.util.Optional.empty(),
+                    java.time.Clock.system(java.time.ZoneId.of("Asia/Shanghai")), TIMEOUT);
+            var match = selection.checked(connector.match(selection));
+            if (!selection.courseHint().equals(match.course())) throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+            state = "MATCH_REQUIRES_LOCAL_CONFIRMATION";
+            cards = 1;
+            exit = 0;
+        } catch (InputFailure failure) {
+            state = failure.reason().name();
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            state = "INTERRUPTED";
+        } catch (RuntimeException failure) {
+            state = "UNAVAILABLE";
+        }
+        System.out.println("YUKETANG_DIRECTORY_SMOKE state=" + state + " cards=" + cards
+                + " lastStage=" + lastBusinessStage.get() + " closed=" + (closeCount.get() > 0 ? 1 : 0));
+        StringBuilder line = new StringBuilder("YUKETANG_DIAGNOSTICS");
+        synchronized (totals) {
+            for (String key : STAGE_ORDER) {
+                Integer value = totals.get(key);
+                if (value != null && value > 0) {
+                    line.append(' ').append(key).append('=').append(value);
+                }
+            }
+            for (String key : COUNT_ORDER) {
+                Integer value = totals.get(key);
+                if (value != null && value > 0) {
+                    line.append(' ').append(key).append('=').append(value);
+                }
+            }
+        }
+        System.out.println(line);
+        return exit;
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return null;
+    }
+}

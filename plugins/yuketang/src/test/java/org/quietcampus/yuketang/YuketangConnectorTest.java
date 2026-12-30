@@ -33,6 +33,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class YuketangConnectorTest {
+    @Test void versionedEntryScriptDoesNotEnableOtherCrossOriginRequests() {
+        String js = "https://fe-static-yuketang.yuketang.cn/fe/static/vue/2.2.689/login.js";
+        assertTrue(YuketangNavigationPolicy.entryBundle(js, "GET", "script", false));
+        assertFalse(YuketangNavigationPolicy.entryBundle(js, "POST", "script", false));
+        assertFalse(YuketangNavigationPolicy.entryBundle(js, "GET", "script", true));
+        assertFalse(YuketangNavigationPolicy.entryBundle(js, "GET", "xhr", false));
+        for (String blocked : List.of(js.replace(".cn/", ".cn.example/"), js + "?redirect=1",
+                js.replace("login", "live"), js.replace("2.2.689", ".."), js.replace("https:", "http:"))) {
+            assertFalse(YuketangNavigationPolicy.entryBundle(blocked, "GET", "script", false));
+        }
+    }
     private static final SourceKey SOURCE = ConnectorTestSupport.SOURCE;
     private static final String COURSE = ConnectorTestSupport.COURSE;
     private static final String GROUP = ConnectorTestSupport.GROUP;
@@ -309,11 +320,18 @@ class YuketangConnectorTest {
         for (YuketangTaskAvailability availability : List.of(YuketangTaskAvailability.PRESENT,
                 YuketangTaskAvailability.UNKNOWN)) {
             ConnectorTestSupport.ScriptedFactory factory = ConnectorTestSupport.factory()
-                    .header(ConnectorTestSupport.header(availability));
+                    .header(ConnectorTestSupport.header(availability))
+                    .batches(ConnectorTestSupport.batch(
+                            List.of(ConnectorTestSupport.row("lesson-1", "课堂 1")), true));
             try (YuketangLiveSession session = open(connector(factory), withTasks)) {
-                InputFailure failure = assertThrows(InputFailure.class,
-                        () -> session.pull(SOURCE, Optional.empty()));
-                assertEquals(InputFailure.Reason.UNAVAILABLE, failure.reason());
+                PullInput.Page page = session.pull(SOURCE, Optional.empty());
+                assertEquals(1, page.items().size());
+                assertEquals(RawItem.Kind.LESSON, page.items().getFirst().kind());
+                assertTrue(page.items().stream().noneMatch(item -> item.kind() == RawItem.Kind.QUIZ
+                        || item.kind() == RawItem.Kind.ASSIGNMENT));
+                assertTrue(session.evidence().stream().anyMatch(item ->
+                        item.kind() == Evidence.Kind.CONNECTOR_TASKS
+                                && item.outcome() == Evidence.Outcome.UNKNOWN));
             }
         }
         ConnectorTestSupport.ScriptedFactory ignoredTasks = ConnectorTestSupport.factory()
@@ -727,6 +745,130 @@ class YuketangConnectorTest {
         plugin.pull(syntheticBinding.source(), Optional.empty());
         assertTrue(plugin.locate(quiz).isEmpty());
         assertThrows(InputFailure.class, () -> plugin.read(target));
+    }
+
+    @Test
+    void deploymentChangeIsRejectedAndChangingBackKeepsTheCommittedCursorUsable() throws Exception {
+        ConnectorTestSupport.ScriptedFactory factory = ConnectorTestSupport.factory()
+                .header(ConnectorTestSupport.header())
+                .batches(ConnectorTestSupport.batch(List.of(ConnectorTestSupport.row("lesson-1", "课堂 1")),
+                        true));
+        CourseConnector.Binding binding = ConnectorTestSupport.binding(Set.of(CourseConnector.Access.LOGS));
+        try (YuketangLiveSession session = open(connector(factory), binding)) {
+            PullInput.Page first = session.pull(SOURCE, Optional.empty());
+            Optional<String> cursor = first.nextCursor();
+            factory.header(ConnectorTestSupport.header(YuketangPageState.READY, ACCOUNT, "另一部署",
+                    COURSE, GROUP, true, YuketangTaskAvailability.UNKNOWN));
+            InputFailure failure = assertThrows(InputFailure.class,
+                    () -> session.pull(SOURCE, cursor));
+            assertEquals(InputFailure.Reason.INVALID_DATA, failure.reason());
+            factory.header(ConnectorTestSupport.header());
+            PullInput.Page retry = session.pull(SOURCE, cursor);
+            assertEquals(first.items(), retry.items());
+            assertEquals(cursor, retry.nextCursor());
+        }
+
+        ConnectorTestSupport.ScriptedFactory mixed = ConnectorTestSupport.factory()
+                .directory(ConnectorTestSupport.directory(ConnectorTestSupport.card()))
+                .header(ConnectorTestSupport.header(YuketangPageState.READY, ACCOUNT, "另一部署",
+                        COURSE, GROUP, true, YuketangTaskAvailability.UNKNOWN));
+        CourseConnector.Binding withNotice = ConnectorTestSupport.binding(Set.of(CourseConnector.Access.LOGS,
+                CourseConnector.Access.OPEN_NOTICE));
+        assertPullFailure(mixed, withNotice, InputFailure.Reason.INVALID_DATA);
+    }
+
+    @Test
+    void cancelledNoticeProducesNoNewAnnouncementAndRestartKeepsTheSameKey() throws Exception {
+        ConnectorTestSupport.ScriptedFactory factory = ConnectorTestSupport.factory()
+                .directory(ConnectorTestSupport.directory(
+                        ConnectorTestSupport.card(COURSE, GROUP, "notice-restart", 4, "正在上课")))
+                .header(ConnectorTestSupport.header())
+                .batches(ConnectorTestSupport.batch(List.of(ConnectorTestSupport.row("lesson-1", "课堂 1")),
+                        true));
+        CourseConnector.Binding binding = ConnectorTestSupport.binding(Set.of(CourseConnector.Access.LOGS,
+                CourseConnector.Access.OPEN_NOTICE));
+        RawItem firstAnnouncement;
+        try (YuketangLiveSession session = open(connector(factory), binding)) {
+            PullInput.Page first = session.pull(SOURCE, Optional.empty());
+            firstAnnouncement = first.items().stream()
+                    .filter(item -> item.kind() == RawItem.Kind.ANNOUNCEMENT).findFirst().orElseThrow();
+            factory.directory(ConnectorTestSupport.directory(ConnectorTestSupport.card()));
+            PullInput.Page cancelled = session.pull(SOURCE, Optional.empty());
+            assertTrue(cancelled.items().stream()
+                    .noneMatch(item -> item.kind() == RawItem.Kind.ANNOUNCEMENT));
+        }
+        factory.directory(ConnectorTestSupport.directory(
+                ConnectorTestSupport.card(COURSE, GROUP, "notice-restart", 4, "正在上课")));
+        try (YuketangLiveSession restarted = open(connector(factory), binding)) {
+            PullInput.Page replay = restarted.pull(SOURCE, Optional.empty());
+            RawItem replayAnnouncement = replay.items().stream()
+                    .filter(item -> item.kind() == RawItem.Kind.ANNOUNCEMENT).findFirst().orElseThrow();
+            assertEquals(firstAnnouncement.key(), replayAnnouncement.key());
+            assertEquals(firstAnnouncement.revision(), replayAnnouncement.revision());
+        }
+    }
+
+    @Test
+    void diagnosticsUseOnlyFixedKeysIgnoreCallbackFailureAndShowCloseAfterFailure() throws Exception {
+        Set<String> allowed = Set.of("PROFILE", "LAUNCH", "HOME", "DIRECTORY", "IDENTITY", "CANDIDATE",
+                "DETAIL", "RECORDS", "CLOSE", "BLOCK_DOCUMENT", "BLOCK_METHOD", "BLOCK_RESOURCE",
+                "BLOCK_SOCKET", "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");
+        List<String> keys = new ArrayList<>();
+        Map<String, Integer> values = new LinkedHashMap<>();
+        YuketangDiagnostics diagnostics = new YuketangDiagnostics((key, value) -> {
+            assertTrue(value >= 0);
+            keys.add(key);
+            values.merge(key, value, Integer::sum);
+        });
+        ConnectorTestSupport.ScriptedFactory factory = ConnectorTestSupport.factory()
+                .directory(ConnectorTestSupport.directory(ConnectorTestSupport.card()));
+        YuketangConnector connector = new YuketangConnector(factory, attempt -> { }, diagnostics);
+        assertEquals(COURSE, connector.match(ConnectorTestSupport.selection(profile, Optional.of(GROUP),
+                Optional.of(ACCOUNT))).course());
+        assertTrue(allowed.containsAll(keys));
+        assertTrue(keys.contains("PROFILE"));
+        assertTrue(keys.contains("LAUNCH"));
+        assertEquals("CLOSE", keys.getLast());
+        assertEquals(1, values.get("PROFILE"));
+
+        ConnectorTestSupport.ScriptedFactory throwingFactory = ConnectorTestSupport.factory()
+                .directory(ConnectorTestSupport.directory(ConnectorTestSupport.card()));
+        YuketangConnector throwing = new YuketangConnector(throwingFactory, attempt -> { },
+                new YuketangDiagnostics((key, value) -> {
+                    throw new IllegalStateException("synthetic callback failure");
+                }));
+        assertEquals(COURSE, throwing.match(ConnectorTestSupport.selection(profile, Optional.of(GROUP),
+                Optional.of(ACCOUNT))).course());
+
+        List<String> failureKeys = new ArrayList<>();
+        ConnectorTestSupport.ScriptedFactory pending = ConnectorTestSupport.factory()
+                .directory(ConnectorTestSupport.pendingDirectory());
+        YuketangConnector pendingConnector = new YuketangConnector(pending, attempt -> { },
+                new YuketangDiagnostics((key, value) -> failureKeys.add(key)));
+        InputFailure matchFailure = assertThrows(InputFailure.class,
+                () -> pendingConnector.match(ConnectorTestSupport.selection(profile, Optional.of(GROUP),
+                        Optional.of(ACCOUNT))));
+        assertEquals(InputFailure.Reason.UNAVAILABLE, matchFailure.reason());
+        assertEquals("CLOSE", failureKeys.getLast());
+
+        List<String> pullKeys = new ArrayList<>();
+        YuketangLogHeaderView pendingHeader = ConnectorTestSupport.header(YuketangPageState.PENDING, "", "",
+                "", "", false, YuketangTaskAvailability.UNKNOWN);
+        ConnectorTestSupport.ScriptedFactory pendingPull = ConnectorTestSupport.factory()
+                .header(pendingHeader, pendingHeader, pendingHeader);
+        YuketangConnector pullConnector = new YuketangConnector(pendingPull, attempt -> { },
+                new YuketangDiagnostics((key, value) -> pullKeys.add(key)));
+        CourseConnector.Binding logs = ConnectorTestSupport.binding(Set.of(CourseConnector.Access.LOGS));
+        try (YuketangLiveSession session = (YuketangLiveSession) pullConnector.open(
+                ConnectorTestSupport.context(profile, logs))) {
+            InputFailure pullFailure = assertThrows(InputFailure.class,
+                    () -> session.pull(SOURCE, Optional.empty()));
+            assertEquals(InputFailure.Reason.UNAVAILABLE, pullFailure.reason());
+        }
+        assertTrue(pullKeys.contains("PROFILE"));
+        assertTrue(pullKeys.contains("LAUNCH"));
+        assertTrue(pullKeys.contains("DETAIL"));
+        assertEquals("CLOSE", pullKeys.getLast());
     }
 
     private YuketangConnector connector(ConnectorTestSupport.ScriptedFactory factory) {

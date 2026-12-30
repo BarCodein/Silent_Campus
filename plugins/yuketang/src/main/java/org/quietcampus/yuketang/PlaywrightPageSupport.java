@@ -2,6 +2,7 @@ package org.quietcampus.yuketang;
 
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
+import com.microsoft.playwright.options.AriaRole;
 
 import java.util.List;
 import java.util.Locale;
@@ -136,13 +137,20 @@ final class PlaywrightPageSupport {
 
     static boolean openDirectoryTab(Page page) {
         try {
-            Locator tab = page.getByText("我听的课", new Page.GetByTextOptions().setExact(true));
-            Locator visible = tab.filter(new Locator.FilterOptions().setVisible(true));
-            if (Thread.currentThread().isInterrupted() || visible.count() != 1
+            if (Thread.currentThread().isInterrupted()
                     || !YuketangNavigationPolicy.allowedClick("我听的课", null)) {
                 return false;
             }
-            visible.click();
+            Locator target = uniqueVisible(page.getByRole(AriaRole.TAB,
+                    new Page.GetByRoleOptions().setName("我听的课").setExact(true)));
+            if (target == null) {
+                target = uniqueVisible(page.getByText("我听的课",
+                        new Page.GetByTextOptions().setExact(true)));
+            }
+            if (target == null) {
+                return false;
+            }
+            target.click();
             page.waitForTimeout(300.0);
             return true;
         } catch (RuntimeException failure) {
@@ -163,11 +171,34 @@ final class PlaywrightPageSupport {
         return false;
     }
 
+    /** End evidence must belong to the verified classroom panel, never an unrelated page node. */
+    static boolean endMarkerVisible(Locator scope) {
+        for (String marker : END_MARKERS) {
+            try {
+                if (firstVisible(scope.getByText(marker)) != null) {
+                    return true;
+                }
+            } catch (RuntimeException ignored) {
+                // Continue with the next bounded marker.
+            }
+        }
+        return false;
+    }
+
     static boolean visibleText(Page page, String text) {
         try {
             return firstVisible(page.getByText(text)) != null;
         } catch (RuntimeException ignored) {
             return false;
+        }
+    }
+
+    private static Locator uniqueVisible(Locator locator) {
+        try {
+            Locator visible = locator.filter(new Locator.FilterOptions().setVisible(true));
+            return visible.count() == 1 ? visible.first() : null;
+        } catch (RuntimeException failure) {
+            return null;
         }
     }
 }

@@ -20,6 +20,11 @@ final class YuketangNavigationPolicy {
     private YuketangNavigationPolicy() {
     }
 
+    static boolean entryBundle(String url, String method, String type, boolean document) {
+        return !document && "GET".equals(method) && "script".equals(type) && url != null
+                && url.matches("https://fe-static-yuketang\\.yuketang\\.cn/fe/static/vue/[0-9]+\\.[0-9]+\\.[0-9]+/login\\.js");
+    }
+
     static boolean allowedRequest(String url, String method, boolean navigation) {
         if (url == null || method == null || !ALLOWED_METHODS.contains(method.toUpperCase(Locale.ROOT))) {
             return false;
@@ -55,6 +60,10 @@ final class YuketangNavigationPolicy {
         String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
         return !deniedPath(path) && (path.equals("/web") || path.startsWith("/web/")
                 || path.equals("/login") || path.startsWith("/web/login"));
+    }
+
+    static boolean allowedMethod(String method) {
+        return method != null && ALLOWED_METHODS.contains(method.toUpperCase(Locale.ROOT));
     }
 
     static boolean allowedClick(String visibleLabel, String verifiedCourse) {
