@@ -49,3 +49,9 @@
 - `DirectWindowCheck.Gate` 限定选中的单一私聊，一轮一页、每页一条，保留整轮 130 秒上限。就绪前及授权后尚无完整一秒时不调度。空的完整页允许后续轮询，真正的临时不可用允许一次重试。首次非空或有后续页即停止新请求，保留真实 `CURRENT` 或 `PAGE_LIMIT` 对应的 `MORE`，包含原游标。出现登录失效或坏数据则原样报告。关窗时先取消在途读取，迟到响应不入库。手动验收同时要求恰好一个弹窗、一条记录及成功状态。
 - 这轮仅用合成读取器、临时加密库和内存回调，未运行 `DirectWindowCheck.main`、真实 DWS、个人工作区、JavaFX 或系统提醒。新测试覆盖并发唤醒、主动关闭、超时、失败重试、重开保留 `MORE`、正式六页预算及模拟宿主三次刷新只投递一次。
 - JDK 25 和项目离线依赖下执行 `& ./mvnw.cmd -B -ntp -o '-Dmaven.repo.local=.local/m2' -pl app -am '-Dqc.buildDir=target-app-direct' clean verify`。开发前遇到并行中的 `StudyAssignmentTest` 四项失败，中间一次构建遇到桌面 `CardHint` 尚未编入。未改上游，待接口落盘后原命令复验。14:00 核对报告共 632 项通过，零失败、错误和跳过，其中 core 267、存储 111、桌面 75、钉钉 106、应用 73。新增 `DirectSyncLimitTest` 11 项单独及随应用复验均通过。不包含教学模块或独立窗口套件。
+
+## 12 月 31 日 · 小钉群签到演练
+
+A 单线，详见[证据与待验项](../../docs/research/dingtalk-checkin-night.md)。`GroupCheckIn.evaluate` 仅把独立活动页与新汇总卡匹配且定位新鲜的样本判为可继续。看到卡片或个人记录本身都不够。显式构造 `CheckInRehearsal`，仅 DEMO。每次操作先申请不可释放的窗口占位，再检查最新页面；只以独立结果判定成功。未接入个人工作区。无设备控制、真实定位和写入。
+
+`& ./tools/dev.ps1 verify -Module plugins/dingtalk -Offline` 前后分别 108、117 项，公共契约各 13 项，均通过。新增 9 项含并发、换卡、缓存页、拒绝、过期、账号及回执不匹配。
