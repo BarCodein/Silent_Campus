@@ -1,0 +1,159 @@
+# 02 核心框架交接
+
+## M 重启投影及验收
+
+10:45 执行 `& ./tools/dev.ps1 verify -Module core -Offline` 199 项通过，失败、错误、跳过均为 0。建议 01 在 `PersonalTimeline.project` 只需要分类的循环内用 `MessageDecision decision = processor.project(item, context)`，处理完一批再保存一次状态。相同或旧修订在校验可信映射、同版摘要后只按当前规则重算显示判断。新证据和更高修订仍按正常流程处理。无修改时复用已编码的状态。
+
+只在同一已提交收件箱、配套任务库和处理器状态内使用 `project`。此路径不检查已知任务是否被其他进程改写或删除，也不返回现时任务状态。处理器重建、迁移或需当前任务快照时保留完整 `process` 验证。是否允许即时投递仍须核实当前任务状态、历史水位与送达回执。
+
+在项目根目录完成模块 verify 后可运行以下测量。
+
+```powershell
+& 'C:\Program Files\Java\jdk-25\bin\java.exe' -Xms128m -Xmx512m -cp 'core/target-core/test-classes;core/target-core/classes;plugin-api/target-core/classes;domain/target-core/classes' org.quietcampus.core.ReplayMeasurement
+```
+
+本机 JDK 25 合成内存仓储，2,000 条记录含 1,500 个任务和 500 条回执。两条路径各预热 4 次，再交替先后顺序测 11 对。每次计入状态恢复、重放、分类核对与导出。中位数 `process` 为 37.87 ms、1,500 次任务读取，`project` 为 32.60 ms、0 次任务读取。两者均 0 写入，分类和导出状态相同。JUnit 另用 1,200 条记录断言读写次数及结果，不断言机器速度。上述数字不是实际 SQLite、加密或 UI 的端到端延迟。
+
+## K、L 中文规则与历史提醒
+
+10:41 K 完成，阶段测试 187 项通过。局部否定紧急词不压制后续真正紧急信息，辟谣和签到回执不生成行动。私聊和明确提及保留优先。改期排除废弃旧时间，缺失时刻保持待确认。
+
+10:43 L 完成，`& ./tools/dev.ps1 test -Module core -Offline` 195 项通过。手工完成后重放不写入，重新分类保留完成，撤回及取消后旧修订不会复活。建议 01 在更换规则前按已展示来源分别调用 `processor.suppressHistory(items)` 并将 `exportState()` 与新设置配套保存，再重建处理器。新状态 V2 可读 V1。新规则分类正常显示，规则命中所触发的新即时提醒还要检查 `processor.allowsImmediate(item)`。该方法只做历史和非活跃证据拦截，不替代确认任务状态、时效、已排队租约和送达防重。高于水位的新修订可以重新评估。临期计划仍由 ReminderPlanner 独立重算。
+
+## P6 独立扩展 H–J
+
+10:39 模块 `& ./tools/dev.ps1 verify -Module core -Offline` 183 项全通过，另执行 `& ./examples/campus-extension/build.ps1 -Verify` 两次，均输出 `PASS API 1 | 3 providers | 2 course pulls + replay | 2 verified commands | close + reload`。实际生成 JAR 不在宿主类路径上，验证仅输入、仅输出、双向、重放、错误账号、核实回执、移动文件和重开。见[示例接入及限制](../examples/campus-extension/README.md)。
+
+宿主使用 `try (var extensions = TrustedPluginLoader.open(List.of(trustedJar)))`，先检查 `problems()`，再通过 `catalog().enable(id)` 逐一显式启用。损坏、版本错误、缺失提供者、隐式依赖、重复路径及 ID 均有错误隔离回归。仅运行已审核的本地可信代码，加载即能执行构造器，类加载器不是权限沙箱。关闭前等在途调用结束。不改根 POM、app 或 plugin-api。无真实来源、模型或持久化执行。
+
+## P6 模拟命令和防重
+
+10:33 G 已通过 `& ./tools/dev.ps1 verify -Module core -Offline` 共 178 项。用 `new RuleTrial(clock, settings).compare(item, context, proposed)` 在同一时刻比较 `current()/proposed()/changes()`，不修改线上配置和任务。建议入口 `new SuggestionService(rules)` 默认关闭。显式配置形如 `new SuggestionService(rules, approvedSources, advisor, capacityPerSource)`，只对已授权来源的非私聊通知、作业和行动要求，发送分类枚举及紧急、有截止、截止需核实三个布尔值。顾问只返回固定提示枚举，不可更改原规则判断、权限或任务。调用 `evaluate(item, context)` 取 `local()/status()/hint()`。失败、中断、过时、无授权、超过容量均回退本地。`revoke(source)` 和 `close()` 作废在途结果。按来源记录键和修订号在实例生命周期内去重，不跨进程持久化。仅与内存顾问联调，无模型客户端、外部发送或费用。
+
+10:31 E、F 已联调。`& ./tools/dev.ps1 test -Module core -Offline` 共 168 项通过，包含 40 个并发操作竞争、禁用再启用、过期和撤权、任务版本变化、参数替换、处理中断、写入失败、进程重启、回执不一致等。仅使用合成插件和共享内存防重替身，生产存储由 01 适配。
+
+```java
+var commands = new ActionCommands(catalog, taskStore, journal, clock,
+        Map.of(approvedDemoSource, Set.of("offline.archive")), lookup);
+var grant = commands.authorize(displayedSnapshot, immutableRequest, expiresAt);
+ActionJournal.Entry result = commands.execute(grant);
+// 异常退出后，仅查独立回执，禁止自动重发
+ActionJournal.Entry checked = commands.reconcile(operationId);
+```
+
+- 仅用户逐条确认后才允许宿主授权。四参构造默认拒绝所有操作，带白名单的构造也仅接受开启的 DEMO 输出能力、指定完整来源及动作、目标属于当前 OPEN 且 AGENT_CANDIDATE 的已提交快照。授权不可跨实例，禁用再启用仍失效。`revoke(grant)` 返回是否在派发前撤销成功。最终派发前再次检查授权、过期时间和任务快照，检查与插件调用无法组成跨系统事务。撤权不承诺撤回已派发操作。
+- `ActionJournal` 实现要在同一用户私有存储的一个事务内判断操作号唯一且相同 effectKey 未被占用，并持久化 PENDING，只有首次成功的调用返回 true。按 Entry 全字段原子比较后提交 `expected.transition(next)`。禁止将记录简化为最后一个操作号。操作号绝不复用，同一完整目标和动作跨参数及任务版本防重，只有明确 NOT_SENT 才允许新的操作号。保留未知和处理中状态，不能靠过期、重启或换号释放。仅存操作号、摘要和枚举，摘要仍属私有数据。
+- `lookup` 是 `ActionCommands.ReceiptLookup`，接收 UUID，独立只读返回 `Optional<ActionCommands.Receipt>`，核对操作号、目标、动作、结果。不能用请求现场伪造回执。未确认时保留 PENDING 或 UNKNOWN，独立核实后才能转为终态。本服务不自动完成任务，不启用真实输出。
+
+## 长期目标首组 · 规则、任务与提醒
+
+10:27 A–D 模块离线验收通过。`& ./tools/dev.ps1 verify -Module core -Offline` 共 152 项，失败、错误、跳过均为 0。仅在 core 内用合成数据、内存任务仓储及固定时钟联调。没有联网、平台写入、桌面或 SQLite 端到端验证。
+
+宿主在后台为每位用户、每个任务仓储共用一个处理器。只传已提交的原始记录，接入示例如下。
+
+```java
+var settings = RuleSettings.defaults();
+var rules = new CampusRules(clock, settings);
+var processor = restoredState.map(s -> new TaskProcessor(taskStore, rules, s))
+        .orElseGet(() -> new TaskProcessor(taskStore, rules));
+var result = processor.process(item, context);
+if (result.changed()) refreshTask(result.saved().orElseThrow());
+String checkpoint = processor.exportState();
+var plan = new ReminderPlanner(clock, settings.urgentWindow()).plan(taskStore, focus);
+```
+
+- `restoredState` 是本用户配套的 `Optional<String>`。消息处理和人工决议在同一串行队列中执行，宿主在每次成功处理后保存状态，包括没有改动任务但修订号前进的情况。默认仅内存。导出串含修订、标识摘要、时间、人工决定和证据状态，不含标题、账号或正文原文。编码和校验和不提供保密性，如获准落盘，由 01 加密认证后放入私有存储。若使用偏好分片，注意 04 单值 1024 字节、每空间 128 键的限制，先校验容量再按版本整批替换，禁止截断。状态二进制上限 16 MiB。任务与宿主状态非同一事务，支持丢失一次写入回执后原样重试。版本或证据不配套时保留原任务并上抛冲突，请重新载入匹配状态，不要清空后覆盖。
+- `context` 的 `courseId` 与 `trustedTaskId` 必须是用户范围内已核实的稳定映射，同时齐全才跨插件和账号别名合并。未经映射仅按完整来源键与本地记录键更新，不从标题、课程名、日期猜测。主动撤回与仍有效的证据共存时保留任务并请求确认。多条时间候选按最早时刻提醒，证据保留原顺序。变更来源映射、外部编辑或并发写入不静默覆盖。
+- 用 `processor.deadlineCandidates(task.id())` 展示候选。用户确认时调用 `processor.resolve(displayedSnapshot, chosenDueAt)`，返回最新快照，随后再次导出状态。`Optional.empty()` 明确选择无截止。用户决定和本地完成保留，`LocalTaskActions` 继续只做本地完成切换。
+- `plan(Collection<TaskStore.Snapshot>, focus)` 与 `plan(taskStore, focus)` 可选。每次重算只把未来两小时内（可配置）的活跃任务放入 `urgent()`，到达截止点转入逾期，不推定完成。`briefing()` 的 `OVERDUE/TODAY/TOMORROW/LATER/UNDATED` 均有列表。`deferred()` 是专注时暂缓展示的简报项，不重复发送。宿主按 `nextEvaluation()`、新提交或专注切换重算，主程序负责通知去重。即时消息的 `decision().delivery()` 和任务的时间判断分开。
+
+01 负责应用装配、获准的加密与 SQLite 验证。当前无用户操作或待决策项。
+
+10:18 A 和时间解析已就绪。联调前 `& ./tools/dev.ps1 verify -Module core -Offline` 99 项，阶段 `& ./tools/dev.ps1 test -Module core -Offline` 129 项通过。规则入口 `new CampusRules(clock, RuleSettings.defaults()).evaluate(item, context)`，上下文缺省用 `MessageContext.empty()`。时区取业务时钟。相对时间只锚定真实发送时间，缺年、缺日期或时刻、夏令时歧义不猜测。签到卡缺时效依据时降至简报。所有候选仅供本地决策，无平台操作。
+
+## 第三批联调 · 2026-12-30 北京时间 02:01 已完成
+
+- 01 为每个已授权的 `SourceKey` 保留一个 [SourceRefresh](src/main/java/org/quietcampus/core/SourceRefresh.java) 实例，构造方式为 `new SourceRefresh(scheduler, source, limits)`。首次 `request()` 立即启动，忙时只保留一个后续请求，复用同一只读阶段。补拉期间的新信号仍可合并到下一轮。完成回调在锁外执行。
+- 只有 CURRENT 自动交接，每轮遵守传入的调度限制。其他停止原因或异常原样传给挂起请求。其他调用方已占用该来源、已关闭或调度容量已满时，返回异常阶段，不自动重试。只合并本实例收到的信号，不接管外部任务。
+- `close()` 撤销挂起请求，返回零页 CANCELLED。运行中仅取消该实例所启动的具体轮次，保留调度器及其他来源。已进入提交的事务仍按原有规则完成。旧调度 API 保留，无定时轮询、无新增真实监听。
+- 02 执行 `& ./tools/dev.ps1 verify -Module core -Offline`，基线 83 项，阶段 93 项，最终 **99 项通过，0 失败、0 错误、0 跳过**。新增 16 项覆盖 100 个并发信号合并、连续交接、六类非 CURRENT 结果、存储失败、外部占用、关闭与取消隔离、回调重入和交接失败。02 仅使用内存与合成样本。01 另已确认应用侧 500 个合成信号只追加一次补拉，含 SQLite 临时库。未做真实平台验证。
+- 无待协调或阻塞项。仅修改 `core/`，未暂存、提交或改动自动化。
+
+## 第二批联调 · 2026-12-30 北京时间 01:47 已完成
+
+- 新增无参 [RevisionConflictException](src/main/java/org/quietcampus/core/RevisionConflictException.java)，异常只含固定错误类别。补充 [InboxStore.commit](src/main/java/org/quietcampus/core/InboxStore.java) 契约。04 仅在确认同版冲突且整页已回滚时抛出该异常。已核对 04 当前实现的字段比较、按键核对顺序和回滚异常处理。
+- [SyncService](src/main/java/org/quietcampus/core/SyncService.java) 按完整 `ItemKey` 和 `revision` 校验当前页，只有 `observedAt` 可以改变。任意同版的类型、标题、正文、截止或进度不符都拒绝整页，即使中间夹着更高修订。仅保留当前页每个键和修订的首条引用，不调用 `InboxStore.items`。跨页比较由存储在事务中按键完成，已存更高修订时可忽略旧版。
+- 同页冲突直接提交空记录的 INVALID_DATA。跨页冲突在整页回滚后使用原预期代次另做一次相同的空记录提交。保留原游标与成功时刻，不发成功事件，状态值改变时才发状态事件。调度器不计入成功页，不自动重试。01 可在来源修订正确后正常重开调度。
+- 失败状态写入前再次检查取消、超时和中断。回滚不明、附带其他故障、代次竞争、空记录写入异常均上抛，无递归补写，不覆盖其他调用的新进度。
+- `& ./tools/dev.ps1 verify -Module core -Offline` 联调前 70 项通过，01:45 为 80 项，01:46 最终 83 项，0 失败、0 错误、0 跳过。新增 [13 项修订冲突回归](src/test/java/org/quietcampus/core/RevisionConflictTest.java)，含拒绝扫描历史、失败保留与恢复、回滚后并发写入及取消。02 只使用合成数据和内存替身，具体 SQLite 与应用集成由 04 和 01 验证。无待协调事项。未改自动化，未暂存或提交。
+
+## 第一批联调 · 2026-12-30 北京时间 01:41 已完成
+
+按 01 分配新增 [TaskStore](src/main/java/org/quietcampus/core/TaskStore.java) 和 [LocalTaskActions](src/main/java/org/quietcampus/core/LocalTaskActions.java)。已核对 04 的 `SqliteTaskRepository`、01 的 `DemoWorkspace` 和 `TaskUpdates` 调用，签名一致，无待协调事项。仅改 `core/`，未暂存、提交或改动自动化。
+
+- 仓储在 `org.quietcampus.core`，嵌套 `Snapshot`、`Query`、`Cursor`、`Page`，提供 `find`、`save`、`page`。创建传版本 0，更新传所读版本，已保存版本从 1 开始。直接重试相同内容可复用当前或上一版本。筛选区间左闭右开，指定任一时间边界排除无截止任务。页大小 1 至 200，截止时间升序，无截止排最后，同一时刻按标准 UUID 文本排序。只原样传回同库同查询的游标，任务集变化后从首页重读。
+- 01 在后台线程调用 `new LocalTaskActions(store).setStatus(displayedTask, target)`。传入用户看到的完整任务，成功后用返回值刷新。只支持 OPEN 和 COMPLETED。全字段与目标相同直接返回，不写库。否则全字段须与展示值相同，再按本次读到的版本保存，仅替换本地状态。待确认、已取消状态作为输入或目标均抛 `IllegalArgumentException`。未知来源进度保持原值。
+- 任务不存在或内容冲突时抛 `ConcurrentModificationException`，请刷新后让用户重新判断。写冲突只重读一次，目标所有字段一致才接受，不覆盖其他编辑。读写故障和取消原样抛出。传入的是 `Task` 而非带版本快照，如果展示后任务曾变化又完全恢复原值，接口按当前内容判断。读取到保存之间仍有乐观版本保护。
+- 联调前后运行 `& ./tools/dev.ps1 verify -Module core -Offline`，基线 46 项，01:40 为 67 项，01:41 最终 70 项，0 失败、0 错误、0 跳过。新增 21 项本地状态操作和 3 项仓储值对象测试，覆盖双方同时完成、过期标题/截止/证据顺序与范围、目标状态相同但内容不同、重复请求、缺失、读写失败、取消、提交确认丢失和重开重试。02 仅使用内存替身及合成数据，具体 SQLite 和应用联测分别由 04、01 负责。
+
+## 同步框架
+
+2026-12-30 北京时间 01:33 已完成本轮交接。仅修改 `core/`，保留 `PluginCatalog.discover()`、现有构造器和 `SyncService.pullOnce(SourceKey)`。模块离线测试 46 项全过，无需用户操作。未暂存、提交或切换分支。
+
+### 01 的接线入口
+
+已对照工作树中的 `Main.syncDemo`，演示入口已调用新调度器。后续由 01 连接能力开关、授权来源选择、取消操作和事件刷新。处理调度结果时，建议将 `ExecutionException` 中的 `InterruptedException` 按中断传播，避免统一显示为存储错误。
+
+宿主每套插件实例共用一个 `PluginCatalog`。下例在后台线程执行，`store` 是宿主提供的 `InboxStore`，`source` 是选定的演示 `SourceKey`，`refresh` 是快速投递刷新信号的 `Consumer<SyncEvent>`。长期运行时保留这些对象，在退出时按相反顺序关闭。不要在 JavaFX 线程等待结果、读取数据库或开关插件订阅。
+
+```java
+try (var plugins = PluginCatalog.discover()) {
+    var sync = new SyncService(plugins, store, Clock.systemUTC(), CampusPlugin.Origin.DEMO);
+    var limits = new SyncScheduler.Limits(12, Duration.ofSeconds(45), 3,
+            Duration.ofSeconds(1), Duration.ofSeconds(8));
+    try (var events = sync.subscribe(refresh);
+         var scheduler = new SyncScheduler(sync)) {
+        var round = scheduler.start(source, limits);
+        // 其他线程可调用 scheduler.cancel(source) 停止这一轮。
+        var result = round.toCompletableFuture().get();
+        // 检查 result.stop()，按需重读 store.state(source) 和 store.items(source)。
+    }
+}
+```
+
+- `plugins.capabilities()` 返回以插件 ID 为键的只读快照，分别显示模式、拉取、推送、输出和启用状态。默认只开启 DEMO。LIVE 仍需宿主核对授权范围、隔离数据并显式 `plugins.enable(id)`，用 LIVE 服务拉取。启用本身不访问平台，不调用输出。
+- 推送入口为 `plugins.subscribe(source, mode, onItem, onFailure)`。宿主保存并关闭返回的句柄。跨来源或空记录报告 INVALID_DATA。订阅建立和关闭都可能阻塞。禁用用 `plugins.disable(id)`，会取消该插件的拉取和退避，关闭订阅。再次启用需重新订阅。关闭整个目录后不可再启用。
+- 调度器只启动指定的一轮，不自行轮询。按完整 `SourceKey` 互斥，覆盖同目录下其他调度器和单页入口。重复启动、禁用、调度器已关闭会同步抛出 `IllegalStateException`。其他账号和范围可并行。关闭调度器发出取消并拒绝新工作，宿主应在关闭存储前等已启动的轮次结束。
+- 为限制批量补拉占用的连接和内存，每个调度器默认最多同时保留 8 个来源，包括退避及取消后未退出的轮次。可用 `new SyncScheduler(sync, maxActiveSources)` 调整。满额时同步抛 `RejectedExecutionException`，未启动的来源不入队，请由宿主在其他轮次结束后再发起。
+- `PAGE_COMMITTED` 在成功页提交后发出，状态值改变时再发 `STATUS_CHANGED`，包括失败和恢复。事件仅含来源本机别名、代次和状态等元数据。回调在当前提交线程运行，多个来源可能并发。注销用返回句柄的 `close()`。仅用于视图刷新，不能替代可靠投递。
+
+### 结果与边界
+
+| 结束原因 | 处理建议 |
+| --- | --- |
+| CURRENT | 适配器报告本轮读完，不能据此推断完整历史 |
+| PAGE_LIMIT、TIME_LIMIT、CANCELLED | 以后从最后一次成功提交的游标重开。不会自动将状态改成 CURRENT |
+| RETRY_LIMIT | 仅对 UNAVAILABLE 指数退避。连续失败时等待翻倍至上限，成功后重置等待，重试总额在各页间共享 |
+| LOGIN_REQUIRED、INVALID_DATA | 立即停止。恢复授权或修复数据后重新启动 |
+
+`pages` 只计成功页，`lastCommit` 含本轮最后一次已提交状态，包括失败。空值表示本轮没有提交。外部中断、存储失败和过期写入通过阶段异常传递。循环检测包含本轮起始游标，拒绝循环页的数据并保留上一成功点。已访问的游标集合只在单轮内保留，跨轮次和进程仅靠持久化检查点续读。
+
+达到总时限会中断插件或退避。若插件忽略中断，到期仍会报告 TIME_LIMIT，之前已取消则报告 CANCELLED。迟到响应无法写入。插件实际退出前仍占用来源和并发名额，宿主不能强杀插件线程。可用 `plugins.whenReleased(source).thenRun(...)` 在释放后恢复相应按钮或安排后续工作。它不预留下一轮，插件永不返回时也不会发出释放信号。读库、已开始的提交与其事件通知不会强行打断，可能超过时限。插件需设置自身 I/O 超时，存储应有合理的等待上限。
+
+### 离线验证
+
+`& ./tools/dev.ps1 verify -Module core -Offline`，开发前 7 项通过，01:33 最终 46 项通过，0 失败、0 错误、0 跳过。使用内存替身、合成插件、可推进时钟和真实中断，覆盖短空页、循环、重启、重复投递、范围隔离、取消、退避、启停、写入失败和事件顺序。故障用例产生预期的脱敏观察者警告。02 未运行真实平台、全工程、UI 或 SQLite 集成，均由 01 统一安排。
+
+01:23 新增两个故障用例，先复现再修复，离线复验 32 项全过。观察者在同一次发布中注销后不再接收尚未分发的事件。退避结束但重读进度时取消，未发出的请求不再计为重试。
+
+01:25 加入并发来源容量限制，离线复验 35 项全过。验证了 12 个并发请求经过两套调度器只启动一次、满额拒绝和取消后释放容量。另覆盖在订阅建立过程中禁用再启用、清理迟到句柄和保留其他插件订阅。
+
+01:26 订阅初始化前后检查中断，迟到句柄关闭失败时保留原始中断，缺失订阅句柄按 INVALID_DATA 处理。离线复验 37 项全过。
+
+01:27 故障恢复联测通过，累计 41 项。分别在读取检查点、拉取、提交前、已写入但确认丢失时中断，重建目录和服务，仅保留内存存储。四条路径再经历断网、重试、乱序重放，均从实际保存的游标继续并收敛到最高修订号。确认丢失时不发成功事件，宿主需重读存储。
+
+01:29 为不响应中断的插件补充到期反馈，离线复验 43 项全过。覆盖正常到期和提前关闭调度器两条路径，均验证报告计数、互斥和迟到响应丢弃。
+
+01:31 用公开的来源释放通知验证超时后的安全重入，43 项全过。空闲来源立即完成，无须宿主轮询或等待内部线程。
+
+01:33 增加单页读取检查点时禁用、提交回调中禁用再启用、启动时期限计算失败的回归。旧轮次不被重新激活，启动失败不遗留来源锁或并发占用。任务书内独立事项已完成。
