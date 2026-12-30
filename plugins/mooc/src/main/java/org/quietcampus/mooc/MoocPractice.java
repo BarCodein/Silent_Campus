@@ -26,6 +26,8 @@ public final class MoocPractice implements MoocSource {
         return new Snapshot(binding, List.of(COURSE.term()), course ? 8 : 3, true, List.of(
                 new Row("quiz-7", RawItem.Kind.QUIZ, Stage.SUBMISSION, 2, "基础运算测验", Optional.empty(),
                         Receipt.UNKNOWN, 0, null, Access.ENDED_PASSIVE, Optional.of("preview-a")),
+                new Row("written-3", RawItem.Kind.ASSIGNMENT, Stage.SUBMISSION, 1, "等差数列作业", Optional.empty(),
+                        Receipt.UNKNOWN, null, null, Access.ENDED_PASSIVE, Optional.of("written-a")),
                 new Row("report-2", RawItem.Kind.ASSIGNMENT, Stage.SUBMISSION, 1, "数列观察报告",
                         Optional.of(since.plusSeconds(172800)), course ? Receipt.CONFIRMED : Receipt.OUTSTANDING,
                         null, null, Access.ACTIVE, Optional.empty()),
@@ -35,8 +37,17 @@ public final class MoocPractice implements MoocSource {
     }
 
     @Override public Paper preview(Binding binding, QuizInput.Target target) throws InputFailure {
-        if ((!COURSE.equals(binding) && !CLASS.equals(binding)) || !binding.source().equals(target.item().source())
-                || !target.item().localId().endsWith(".QUIZ.quiz-7.SUBMISSION")
+        if ((!COURSE.equals(binding) && !CLASS.equals(binding)) || !binding.source().equals(target.item().source())) {
+            throw invalid();
+        }
+        String scope = String.join(".", binding.entry().name(), binding.course(), binding.term(), binding.contentTerm());
+        if (target.item().localId().equals(scope + ".ASSIGNMENT.written-3.SUBMISSION")
+                && target.revision() == 1 && "written-a".equals(target.attemptId())) {
+            return new Paper(binding, target, Access.ENDED_PASSIVE, 2, List.of(
+                    new Block("term", QuizInput.Kind.FILL, Material.TEXT, "数列 2、5、8、11 的下一项是？", List.of()),
+                    new Block("explain", QuizInput.Kind.OPEN, Material.TEXT, "说明你怎样从首项求出第十项。", List.of())));
+        }
+        if (!target.item().localId().equals(scope + ".QUIZ.quiz-7.SUBMISSION")
                 || target.revision() != 2 || !"preview-a".equals(target.attemptId())) throw invalid();
         return new Paper(binding, target, Access.ENDED_PASSIVE, 3, List.of(
                 new Block("q9", QuizInput.Kind.SINGLE, Material.TEXT, "二加三等于多少？",

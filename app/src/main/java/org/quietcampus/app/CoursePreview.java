@@ -16,18 +16,20 @@ import java.util.function.Supplier;
 /** Per-selection capability. No link to a live output, credentials, or a model service. */
 final class CoursePreview implements WorkspaceStudy.CourseQuiz {
     private final CourseSources.Provider provider;
+    private final boolean exampleAvailable;
     private final Supplier<CompletionStage<QuizReview>> reader;
     private final Supplier<? extends CompletionStage<?>> recheck;
 
-    CoursePreview(CourseSources.Provider provider, Supplier<CompletionStage<QuizReview>> reader,
+    CoursePreview(CourseSources.Provider provider, boolean exampleAvailable, Supplier<CompletionStage<QuizReview>> reader,
                   Supplier<? extends CompletionStage<?>> recheck) {
         this.provider = provider;
+        this.exampleAvailable = exampleAvailable;
         this.reader = reader;
         this.recheck = recheck;
     }
 
     @Override public boolean canRehearse() { return provider.rehearsal().isPresent(); }
-    @Override public boolean hasExample() { return provider.exampleReply().isPresent(); }
+    @Override public boolean hasExample() { return exampleAvailable && provider.exampleReply().isPresent(); }
     @Override public CompletionStage<QuizReview> read() { return reader.get(); }
 
     @Override public CompletionStage<WorkspaceStudy.Readback> rehearse(String fingerprint,

@@ -1,5 +1,9 @@
 # Astra B · 中国大学 MOOC 与 SPOC 交接
 
+## 后续单线集成
+
+原交付 `c1ec41a`。桌面通过 `PracticeCourses.installed` 显式装配 `MoocPlugin(new MoocPractice(base), ...)`。两个来源各有一份选择测验、一份可回顾的文字作业、一份活动报告及其互评。两侧的本地状态与来源进度互相独立。试填前再次读卷，每次创建独立的 `MoocRehearsal`。见[宿主验收](../../app/HANDOFF.md)及[用户步骤](../../docs/delivery/windows.md#从课程任务进入练习)。Playwright 只用于测试。下文记录独立开发期，实站未接入。
+
 2026-12-30，B1 至 B3 本机合成验收通过。技术基线 `8abcdbe`，开工 HEAD `0ad2ef6`，两者在本模块及公共契约范围内仅相差交接模板。只写本页和 `plugins/mooc/src` 下的 Java 单层包 `org.quietcampus.mooc`。未暂存、提交、推送或接入宿主。见[任务书](../../docs/development/mooc.md)和[共同样例](../../docs/development/README.md)。
 
 ## 依据及取舍

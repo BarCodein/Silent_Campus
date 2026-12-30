@@ -361,7 +361,8 @@ final class PersonalHost implements WorkspaceHost {
                 var source = evidence.key().source();
                 return sync.courses().preview(source).map(provider -> {
                     var selected = sync.selectedInterval(source);
-                    return new CoursePreview(provider, () -> readCourse(task, evidence, selected),
+                    return new CoursePreview(provider, evidence.kind() == RawItem.Kind.QUIZ,
+                            () -> readCourse(task, evidence, selected),
                             () -> submit(() -> validatePreview(task, evidence, selected)));
                 });
             }
