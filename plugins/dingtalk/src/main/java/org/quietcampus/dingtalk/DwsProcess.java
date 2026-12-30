@@ -50,6 +50,10 @@ final class DwsProcess implements DwsHistoryReader.Runner {
         return new DwsEventLease(binding, this::execute);
     }
 
+    DwsDirectory directory() {
+        return new DwsDirectory(this::execute);
+    }
+
     private DwsHistoryReader.Reply execute(java.util.List<String> arguments) throws InputFailure, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         if (!Files.isRegularFile(executable)) throw unavailable();

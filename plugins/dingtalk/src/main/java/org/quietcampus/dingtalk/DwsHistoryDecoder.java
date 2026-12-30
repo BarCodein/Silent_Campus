@@ -168,7 +168,7 @@ final class DwsHistoryDecoder {
         return count;
     }
 
-    private static void checkErrors(Map<?, ?> value, int exit) throws InputFailure {
+    static void checkErrors(Map<?, ?> value, int exit) throws InputFailure {
         Object status = value.get("code");
         boolean errorCode = status != null && !"success".equals(status) && !"ok".equals(status)
                 && !"0".equals(status) && !(status instanceof BigDecimal n && n.signum() == 0);

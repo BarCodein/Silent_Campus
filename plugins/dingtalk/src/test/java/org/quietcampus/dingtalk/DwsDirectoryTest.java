@@ -1,0 +1,126 @@
+package org.quietcampus.dingtalk;
+
+import org.junit.jupiter.api.Test;
+import org.quietcampus.api.InputFailure;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class DwsDirectoryTest {
+    private static final String AUTH = """
+            {"authenticated":true,"corp_id":"org","user_id":"user"}""";
+    private static final String GROUPS = """
+            {"complete":true,"groups":[{"name":"实验小组","conversationId":"class"}]}""";
+    private static final String DIRECT = """
+            {"complete":true,"chats":[{"name":"合成联系人","openConversationId":"direct"}]}""";
+    private static final String SEARCH = """
+            {"data":{"complete":true,"users":[{"openDingTalkId":"peer"}]}}""";
+    private static final String INFO = """
+            {"success":true,"result":{"conversationInfo":{"singleChat":true,"openConversationId":"direct"}}}""";
+
+    private static class Fixture implements DwsDirectory.Reader {
+        final List<String> calls = new ArrayList<>();
+        String auth = AUTH;
+        String groups = GROUPS;
+        String dm = DIRECT;
+        String search = SEARCH;
+        String info = INFO;
+
+        @Override public DwsHistoryReader.Reply read(List<String> args) {
+            String name = args.get(1);
+            calls.add(name);
+            if (!name.equals("status")) assertEquals("org:user", args.get(args.indexOf("--profile") + 1));
+            return new DwsHistoryReader.Reply(0, switch (name) {
+                case "status" -> auth;
+                case "+my-groups" -> groups;
+                case "+chat-list" -> dm;
+                case "+search-user" -> search;
+                case "+conversation-info" -> info;
+                default -> throw new AssertionError("Unexpected endpoint");
+            });
+        }
+    }
+
+    @Test void noReadBeforeLoadAndNoUnselectedLookup() throws Exception {
+        var fixture = new Fixture();
+        var directory = new DwsDirectory(fixture);
+        assertTrue(fixture.calls.isEmpty());
+        var choices = directory.load();
+        assertEquals(2, choices.size());
+        assertFalse(choices.toString().contains("实验"));
+        assertFalse(choices.toString().contains("联系人"));
+        var group = choices.getFirst();
+        var result = directory.resolve(List.of(group));
+        assertEquals(1, result.size());
+        assertEquals("class", result.get(group.id()).targetId());
+        assertFalse(fixture.calls.contains("+search-user"));
+        directory.close();
+        assertThrows(InputFailure.class, () -> directory.resolve(choices));
+        assertThrows(InputFailure.class, directory::load);
+    }
+
+    @Test void resolvesPrivatePeerOnlyAfterVerifyingItsConversation() throws Exception {
+        var fixture = new Fixture();
+        try (var directory = new DwsDirectory(fixture)) {
+            var choices = directory.load();
+            var result = directory.resolve(choices);
+            assertEquals(new DwsBinding("org", "user", DwsBinding.Kind.DIRECT, "peer", "direct"),
+                    result.get(choices.getLast().id()));
+            fixture.info = INFO.replace("direct", "different");
+            assertThrows(InputFailure.class, () -> directory.resolve(choices));
+            fixture.info = INFO;
+            fixture.search = SEARCH.replace("true", "false");
+            assertThrows(InputFailure.class, () -> directory.resolve(choices));
+        }
+    }
+
+    @Test void refusesUnknownTamperedRepeatedAndStaleChoicesBeforeReadingMore() throws Exception {
+        var fixture = new Fixture();
+        try (var directory = new DwsDirectory(fixture)) {
+            var stale = directory.load().getFirst();
+            var original = directory.load().getFirst();
+            int requests = fixture.calls.size();
+            for (var selection : List.of(List.of(stale), List.of(original, original),
+                    List.of(new DwsDirectory.Option(UUID.randomUUID(), original.name(), original.kind())),
+                    List.of(new DwsDirectory.Option(original.id(), "替换", original.kind())),
+                    List.of(new DwsDirectory.Option(original.id(), original.name(), DwsBinding.Kind.DIRECT)))) {
+                assertThrows(InputFailure.class, () -> directory.resolve(selection));
+            }
+            assertThrows(InputFailure.class, () -> directory.resolve(List.of()));
+            assertEquals(requests, fixture.calls.size());
+        }
+    }
+
+    @Test void ambiguousNamesOrChangedMembershipFailClosed() throws Exception {
+        var fixture = new Fixture();
+        try (var directory = new DwsDirectory(fixture)) {
+            var all = directory.load();
+            fixture.groups = GROUPS.replace("class", "other");
+            assertThrows(InputFailure.class, () -> directory.resolve(all));
+            fixture.groups = GROUPS.replace("}]", "},{\"name\":\"实验小组\",\"conversationId\":\"other\"}]");
+            assertThrows(InputFailure.class, () -> directory.resolve(all));
+            fixture.groups = GROUPS;
+            fixture.auth = AUTH.replace("org", "else");
+            assertThrows(InputFailure.class, () -> directory.resolve(all));
+        }
+    }
+
+    @Test void failedReloadInvalidatesPriorOptionsAndDoesNotLeakRawOutput() throws Exception {
+        var fixture = new Fixture();
+        try (var directory = new DwsDirectory(fixture)) {
+            var saved = directory.load();
+            for (String invalid : List.of(DIRECT.replace("true", "false"), "{\"error\":\"私有内容\"}", "broken")) {
+                fixture.dm = invalid;
+                var failure = assertThrows(InputFailure.class, directory::load);
+                assertFalse(failure.toString().contains("私有内容"));
+                assertThrows(InputFailure.class, () -> directory.resolve(saved));
+            }
+            fixture.auth = "{\"authenticated\":false}";
+            assertEquals(InputFailure.Reason.LOGIN_REQUIRED,
+                    assertThrows(InputFailure.class, directory::load).reason());
+        }
+    }
+}
