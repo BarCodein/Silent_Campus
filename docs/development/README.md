@@ -1,6 +1,6 @@
 # QuietCampus · 三条独立开发线
 
-> 此页记录第一轮。[第二轮](round2/README.md)、[第三轮](round3/README.md)、[第四轮](../agents/ACCEPTANCE.md)和[第五轮](../agents/round5/ACCEPTANCE.md)均为历史。最新分工和启动条件见[第六轮协作入口](../agents/round6/README.md)。
+> 此页记录第一轮。[第二轮](round2/README.md)、[第三轮](round3/README.md)、[第四轮](../agents/ACCEPTANCE.md)和[第五轮](../agents/round5/ACCEPTANCE.md)均为历史。最新分工和启动条件见[第七轮协作入口](../agents/round7/README.md)。
 
 **三线阶段已结束。** 用户批准后转入单线集成。主体、MOOC、雨课堂独立交付分别保存在 `7015a9a`、`c1ec41a`、`6815d78`。新教学插件现已纳入默认构建，仅在离线体验中启用。见[联调交接](../../app/HANDOFF.md)和[演示步骤](../delivery/windows.md#从课程任务进入练习)。下文保留从技术基线 `8abcdbe` 开始的历史分工、构建边界和共同验收样例，不作为再次启动或开通实站的指令。
 
