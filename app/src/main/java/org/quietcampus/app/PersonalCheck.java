@@ -15,9 +15,7 @@ public final class PersonalCheck {
     private PersonalCheck() {}
 
     static Path executable() {
-        String configured = System.getenv("QUIETCAMPUS_DWS");
-        if (configured != null && !configured.isBlank()) return Path.of(configured);
-        return Path.of(".local", "dws-p0", "dws.exe").toAbsolutePath().normalize();
+        return DwsLocation.executable();
     }
 
     public static void main(String[] args) {
@@ -27,7 +25,7 @@ public final class PersonalCheck {
             var vault = PersonalVault.currentUser();
             var profile = vault.load().orElseThrow();
             var clock = Clock.systemDefaultZone();
-            try (var db = new PrivateWorkspace(vault.dataFile(), profile.key());
+            try (var db = PrivateWorkspace.openExisting(vault.dataFile(), profile.key());
                  var sync = PersonalSync.live(executable(), profile, db.inbox(), clock)) {
                 var enabled = profile.bindings().keySet().stream().filter(s -> !PersonalHost.paused(db, s)).toList();
                 if (enabled.isEmpty()) throw new IllegalStateException("No enabled sources");
@@ -66,7 +64,7 @@ public final class PersonalCheck {
                     throw new IllegalStateException("Incomplete read");
                 }
             }
-            try (var db = new PrivateWorkspace(vault.dataFile(), profile.key())) {
+            try (var db = PrivateWorkspace.openExisting(vault.dataFile(), profile.key())) {
                 for (var source : profile.bindings().keySet()) {
                     if (!PersonalHost.paused(db, source) && db.inbox().state(source).lastSuccess().isEmpty()) {
                         throw new IllegalStateException("No persisted success");

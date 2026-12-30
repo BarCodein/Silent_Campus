@@ -3,6 +3,7 @@ package org.quietcampus.app;
 import org.quietcampus.dingtalk.DingTalkInput;
 import org.quietcampus.dingtalk.DwsBinding;
 import org.quietcampus.domain.SourceKey;
+import org.quietcampus.storage.PrivateWorkspace;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -82,8 +83,30 @@ final class PersonalVault {
     }
 
     void enroll(Instant since, Map<SourceKey, DwsBinding> bindings) throws IOException, InterruptedException {
+        enroll(since, bindings, Optional.empty());
+    }
+
+    void enroll(Instant since, Map<SourceKey, DwsBinding> bindings, Optional<String> labels)
+            throws IOException, InterruptedException {
+        if (Files.notExists(directory)) {
+            Files.createDirectories(directory.getParent());
+            // Publish the profile and sealed database together. Concurrent initializers cannot replace a winner.
+            Path stage = Files.createTempDirectory(directory.getParent(), ".new-workspace-");
+            var staged = new PersonalVault(stage, protection);
+            staged.initialize(since, bindings, labels);
+            if (Thread.interrupted()) throw new InterruptedException();
+            Files.move(stage, directory);
+            return;
+        }
+        initialize(since, bindings, labels);
+    }
+
+    private void initialize(Instant since, Map<SourceKey, DwsBinding> bindings, Optional<String> labels)
+            throws IOException, InterruptedException {
         Files.createDirectories(directory);
-        if (Files.exists(vault) || Files.exists(dataFile())) throw new IOException("Workspace already enrolled");
+        if (!Files.notExists(vault) || !Files.notExists(dataFile()) || !Files.notExists(preferencesFile())) {
+            throw new IOException("Workspace already enrolled");
+        }
         byte[] key = new byte[KEY_BYTES];
         new SecureRandom().nextBytes(key);
         try {
@@ -119,13 +142,21 @@ final class PersonalVault {
             } finally {
                 Files.deleteIfExists(pending);
             }
+            try (var db = new PrivateWorkspace(dataFile(), profile.key())) {
+                db.putMetadata("workspace.created", since.toString());
+                labels.ifPresent(value -> db.putMetadata("workspace.labels", value));
+                db.health();
+            }
         } finally {
             Arrays.fill(key, (byte) 0);
         }
     }
 
     Optional<Profile> load() throws IOException, InterruptedException {
-        if (Files.notExists(vault) && Files.notExists(dataFile())) return Optional.empty();
+        if (Files.notExists(vault) && Files.notExists(dataFile()) && Files.notExists(preferencesFile())) {
+            return Optional.empty();
+        }
+        if (!Files.isRegularFile(dataFile())) throw new IOException("Existing workspace data missing");
         if (!Files.isRegularFile(vault) || Files.size(vault) > 65536) throw new IOException("Missing or invalid profile");
         byte[] plain = protection.unprotect(Files.readAllBytes(vault));
         try (var data = new DataInputStream(new ByteArrayInputStream(plain))) {

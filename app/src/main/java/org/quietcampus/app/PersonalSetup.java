@@ -27,7 +27,7 @@ public final class PersonalSetup {
             vault.enroll(Clock.systemUTC().instant(), targets);
             var loaded = vault.load().orElseThrow();
             if (!loaded.bindings().equals(targets)) throw new IOException("Profile verification failed");
-            try (var db = new PrivateWorkspace(vault.dataFile(), loaded.key())) {
+            try (var db = PrivateWorkspace.openExisting(vault.dataFile(), loaded.key())) {
                 for (var source : targets.keySet()) db.inbox().state(source);
             }
             System.out.println("PERSONAL_ENROLLED sources=" + targets.size());

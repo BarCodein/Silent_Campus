@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 
 import static org.quietcampus.dingtalk.HistoryReader.*;
 
@@ -30,17 +31,21 @@ final class WorkspaceApplication {
         boolean live = mode == WorkspaceLauncher.Mode.PERSONAL;
         var vault = live ? PersonalVault.currentUser() : practiceVault();
         var saved = vault.load();
+        if (live && saved.isEmpty()) {
+            if (!WorkspaceEnrollment.run(vault, clock)) throw new CancellationException();
+            saved = vault.load();
+        }
         if (!live && saved.isEmpty()) {
             vault.enroll(clock.instant().minusSeconds(60), samples());
             saved = vault.load();
         }
         var profile = saved.orElseThrow(() -> new IllegalStateException("Personal setup required"));
-        var db = new PrivateWorkspace(vault.dataFile(), profile.key());
+        var db = PrivateWorkspace.openExisting(vault.dataFile(), profile.key());
         PersonalSync transport = null;
         PersonalHost host = null;
         try {
             if (live) {
-                transport = PersonalSync.live(PersonalCheck.executable(), profile, db.inbox(), clock);
+                transport = PersonalSync.live(DwsLocation.executable(), profile, db.inbox(), clock);
             } else {
                 if (!profile.bindings().equals(samples())) throw new IllegalStateException("Invalid practice binding");
                 transport = practice(db, clock, profile.since());
