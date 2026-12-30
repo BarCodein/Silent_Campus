@@ -33,6 +33,9 @@ function Read-CourseGit([string[]]$Arguments) {
 }
 
 function Test-CoursePath([string]$Name) {
+    # The desktop integration fixture lives in app's test tree. Resolve this exact exception
+    # before rejecting all other module/package mismatches.
+    if ($Name -ceq 'app/src/test/java/org/quietcampus/desktop/SampleSelection.java') { return $true }
     $modules = '(?:app|core|domain|desktop|plugin-api|storage-sqlite|plugins/(?:demo|dingtalk|teaching))'
     if ($Name -cmatch ('^(' + $modules + ')/src/(main|test)/java/org/quietcampus/([a-z]+)/([a-zA-Z][a-zA-Z0-9_]*)\.java$')) {
         $package = switch ($Matches[1]) {
@@ -46,7 +49,6 @@ function Test-CoursePath([string]$Name) {
         return $Matches[1] -notmatch '(?:^P0|P0Probe|DevelopmentReview|DevelopmentKey)'
     }
     return $Name -cin @(
-        'app/src/test/java/org/quietcampus/desktop/SampleSelection.java',
         'pom.xml','mvnw','mvnw.cmd','.mvn/wrapper/maven-wrapper.properties',
         'tools/dev.ps1','tools/Measure-Java.ps1','docs/delivery/windows.md','docs/delivery/source.md',
         'desktop/src/main/resources/org/quietcampus/desktop/inbox.css',
@@ -94,6 +96,10 @@ function Get-CourseSnapshot([string]$Commit) {
     foreach ($required in 'pom.xml','mvnw','mvnw.cmd','.mvn/wrapper/maven-wrapper.properties','tools/dev.ps1',
         'app/src/main/java/org/quietcampus/app/Main.java','examples/campus-extension/build.ps1','plugins/teaching/pom.xml') {
         if (!$entries.Contains($required)) { throw "Incomplete course snapshot, missing $required" }
+    }
+    if ($entries.Contains('app/src/test/java/org/quietcampus/app/StudyWindowCheck.java') -and
+            !$entries.Contains('app/src/test/java/org/quietcampus/desktop/SampleSelection.java')) {
+        throw 'The study workflow requires the desktop integration fixture.'
     }
     $git = Start-CourseGit @('cat-file','--batch')
     try {
