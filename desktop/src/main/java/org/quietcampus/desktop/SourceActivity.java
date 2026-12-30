@@ -1,0 +1,23 @@
+package org.quietcampus.desktop;
+
+import java.util.Objects;
+
+/** 只对宿主已配置的来源有效。暂停后仍可能有一轮采集中，不表示来源已获新授权。 */
+public record SourceActivity(boolean paused, boolean syncing, boolean canPause, Live live,
+                             SourcePreferences preferences, boolean canConfigure) {
+    public enum Live {
+        OFF("未开启"), CONNECTING("连接中"), LISTENING("实时监听"), POLLING("轮询补拉"), LOGIN_REQUIRED("需登录");
+
+        final String text;
+        Live(String text) { this.text = text; }
+    }
+
+    public SourceActivity(boolean paused, boolean syncing, boolean canPause) {
+        this(paused, syncing, canPause, Live.OFF, SourcePreferences.defaults(), false);
+    }
+
+    public SourceActivity {
+        Objects.requireNonNull(live);
+        Objects.requireNonNull(preferences);
+    }
+}

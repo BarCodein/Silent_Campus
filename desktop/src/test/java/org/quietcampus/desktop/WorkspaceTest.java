@@ -1,0 +1,170 @@
+package org.quietcampus.desktop;
+
+import org.junit.jupiter.api.Test;
+import org.quietcampus.core.MessageDecision;
+import org.quietcampus.core.SourceState;
+import org.quietcampus.domain.ItemKey;
+import org.quietcampus.domain.RawItem;
+import org.quietcampus.domain.SourceKey;
+import org.quietcampus.domain.Task;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class WorkspaceTest {
+    private static final Instant NOW = Instant.parse("2026-01-02T02:00:00Z");
+    private static final SourceKey KEY = new SourceKey("local", "synthetic-account", "sample");
+
+    private static RawItem item(String name) {
+        return new RawItem(new ItemKey(KEY, name), 1, RawItem.Kind.ANNOUNCEMENT, name, "synthetic-body",
+                NOW.minus(Duration.ofDays(3)), Optional.empty(), RawItem.Progress.UNKNOWN);
+    }
+
+    private static Task task(Task.Status status) {
+        return new Task(new UUID(0, 10), "synthetic-task", Optional.empty(), status, Task.Urgency.BRIEFING,
+                Task.Handler.HUMAN, List.of(item("linked").key()));
+    }
+
+    @Test
+    void immutableReadModelAndPrivateDescriptions() {
+        var items = new ArrayList<>(List.of(item("linked")));
+        var rules = new ArrayList<>(List.of("  ", " urgent ", "urgent"));
+        var apps = new HashMap<>(Map.of("private-app", Duration.ofSeconds(1)));
+        var settings = new WorkspaceSettings(true, true, false, 5, rules);
+        var focus = new FocusStats(Optional.empty(), Duration.ZERO, apps);
+        var snapshot = new WorkspaceSnapshot(1, items, List.of(task(Task.Status.OPEN)), Map.of(), settings, focus);
+        items.clear();
+        rules.clear();
+        apps.clear();
+        assertEquals(List.of("urgent"), snapshot.settings().urgentKeywords());
+        assertEquals(1, snapshot.items().size());
+        assertEquals(1, snapshot.focus().applications().size());
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.items().clear());
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.focus().applications().clear());
+        assertFalse(snapshot.toString().contains("synthetic"));
+        assertFalse(settings.toString().contains("urgent"));
+        assertFalse(focus.toString().contains("private-app"));
+        assertFalse(new WorkspaceCommand.Reminder("sensitive", Optional.empty()).toString().contains("sensitive"));
+    }
+
+    @Test
+    void validatesSnapshotAndCommands() {
+        var open = task(Task.Status.OPEN);
+        assertThrows(IllegalArgumentException.class, () ->
+                new WorkspaceSnapshot(0, List.of(), List.of(open, open), Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceCommand.Status(open, Task.Status.CANCELLED));
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceCommand.Deadline(open, NOW));
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceCommand.Focus(-1));
+        assertThrows(IllegalArgumentException.class, () -> new WorkspaceCommand.Reminder(" ", Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () ->
+                new FocusStats(Optional.empty(), Duration.ZERO, Map.of("app", Duration.ofSeconds(-1))));
+        assertThrows(IllegalArgumentException.class, () ->
+                new WorkspaceSettings(true, true, false, 0, List.of()));
+        assertTrue(WorkspaceSettings.defaults().hideTitles());
+        assertFalse(WorkspaceSettings.defaults().closeToTray());
+    }
+
+    @Test
+    void briefingIsIndependentOfTodayAndDoesNotRepeatLinkedSources() {
+        var now = NOW.atZone(ZoneId.of("Asia/Shanghai"));
+        var agenda = new Agenda(List.of(item("linked"), item("older")), List.of(task(Task.Status.OPEN)), Map.of());
+        assertEquals(List.of("synthetic-task", "older").stream().sorted().toList(),
+                agenda.briefing(now, "", false).stream().map(AgendaEntry::title).sorted().toList());
+        assertTrue(agenda.select(now, Agenda.Section.TODAY, "older", false).isEmpty());
+        assertEquals("synthetic-task", agenda.briefing(now, "linked", false).getFirst().title());
+        assertTrue(agenda.briefing(now, "", true).isEmpty());
+        assertTrue(new Agenda(List.of(item("linked")), List.of(task(Task.Status.COMPLETED)), Map.of())
+                .briefing(now, "", false).isEmpty());
+    }
+
+    @Test
+    void countdownUsesEndTimeAfterResumeAndRoundsUp() {
+        var end = Optional.of(NOW.plusSeconds(1500));
+        assertEquals("准备开始", WorkspaceTools.remaining(Optional.empty(), NOW));
+        assertEquals("25:00", WorkspaceTools.remaining(end, NOW));
+        assertEquals("00:01", WorkspaceTools.remaining(end, end.orElseThrow().minusMillis(1)));
+        assertEquals("本轮已结束", WorkspaceTools.remaining(end, end.orElseThrow()));
+        assertEquals("本轮已结束", WorkspaceTools.remaining(end, NOW.plusSeconds(10000)));
+    }
+
+    @Test
+    void mutedClassificationsAreScopedAndCannotLeakThroughBriefingOrToday() {
+        var other = new SourceKey("local", "other", "sample");
+        var first = item("matching");
+        var second = new RawItem(new ItemKey(other, "matching"), 1, RawItem.Kind.MESSAGE, "other title",
+                "", NOW, Optional.empty(), RawItem.Progress.UNKNOWN);
+        var silent = new MessageFlags(true, true, true, MessageDecision.Delivery.SILENT);
+        var urgent = new MessageFlags(true, false, false, MessageDecision.Delivery.URGENT);
+        var flags = new HashMap<>(Map.of(first.key(), silent, second.key(), urgent));
+        var data = new WorkspaceSnapshot(1, List.of(first, second), List.of(), Map.of(), WorkspaceSettings.defaults(),
+                FocusStats.empty(), Map.of(), flags);
+        flags.clear();
+        var agenda = new Agenda(data);
+        var now = NOW.atZone(ZoneId.of("Asia/Shanghai"));
+        assertEquals(2, agenda.select(now, Agenda.Section.RECORDS, "", false).size());
+        assertTrue(agenda.briefing(now, "", false).isEmpty());
+        assertEquals(List.of(second.title()), agenda.select(now, Agenda.Section.TODAY, "", false)
+                .stream().map(AgendaEntry::title).toList());
+        assertTrue(new UrgentNotices.Message(first.key()).summary(data).isEmpty());
+        assertFalse(new UrgentNotices.Message(second.key()).summary(data).orElseThrow().contains(second.title()));
+        assertFalse(silent.toString().contains("true"));
+    }
+
+    @Test
+    void staleActivityCannotEnableRemovedOrUnconfiguredSource() {
+        var stale = new SourceActivity(false, false, true);
+        var empty = new WorkspaceSnapshot(1, List.of(), List.of(), Map.of(), WorkspaceSettings.defaults(),
+                FocusStats.empty(), Map.of(KEY, stale), Map.of());
+        assertTrue(new Agenda(empty).sources().isEmpty());
+        var recordOnly = new WorkspaceSnapshot(2, List.of(item("cached")), List.of(), Map.of(),
+                WorkspaceSettings.defaults(), FocusStats.empty(), Map.of(KEY, stale), Map.of());
+        assertFalse(new Agenda(recordOnly).sources().getFirst().activity().canPause());
+        var current = new SourceState(1, Optional.empty(), SourceState.Status.CURRENT, Optional.of(NOW));
+        var pausing = new SourceHealth(KEY, Optional.of(current), 1, new SourceActivity(true, true, true));
+        assertFalse(pausing.current());
+        assertTrue(pausing.status().contains("等待本轮结束"));
+        assertEquals(Optional.of(NOW), pausing.lastSuccess());
+    }
+
+    @Test
+    void genericTitlesUseOneLineFromLatestEvidenceButSearchWholeText() {
+        var first = new RawItem(new ItemKey(KEY, "1"), 1, RawItem.Kind.MESSAGE, "钉钉互动卡片",
+                "  甲组\n\t  答辩  ", NOW, Optional.empty(), RawItem.Progress.UNKNOWN);
+        var second = new RawItem(new ItemKey(KEY, "2"), 2, RawItem.Kind.MESSAGE, "钉钉消息",
+                "乙组\n答辩\u2028教室" + "调整".repeat(80) + "检索末尾", NOW.plusSeconds(1),
+                Optional.empty(), RawItem.Progress.UNKNOWN);
+        var task = new Task(new UUID(0, 15), "钉钉消息", Optional.empty(), Task.Status.OPEN,
+                Task.Urgency.BRIEFING, Task.Handler.HUMAN, List.of(second.key(), first.key()));
+        var now = NOW.atZone(ZoneId.of("Asia/Shanghai"));
+        var agenda = new Agenda(List.of(first, second), List.of(task), Map.of());
+        assertEquals("甲组 答辩", AgendaEntry.from(first).preview());
+        var preview = agenda.select(now, Agenda.Section.TASKS, "检索末尾", false).getFirst().preview();
+        assertTrue(preview.startsWith("乙组 答辩 教室"));
+        assertTrue(preview.endsWith("…"));
+        assertEquals(1, preview.lines().count());
+        assertFalse(AgendaEntry.from(task, List.of(first)).toString().contains("甲组"));
+        assertTrue(AgendaEntry.from(item("标题明确")).preview().isEmpty());
+    }
+
+    @Test
+    void urgentOriginalWithTaskCannotDoubleNotifyOrResurrectDoneItem() {
+        var item = item("linked");
+        var flags = Map.of(item.key(), new MessageFlags(false, true, false, MessageDecision.Delivery.URGENT));
+        var snapshot = new WorkspaceSnapshot(1, List.of(item), List.of(task(Task.Status.NEEDS_CONFIRMATION)),
+                Map.of(), WorkspaceSettings.defaults(), FocusStats.empty(), Map.of(), flags);
+        assertTrue(new UrgentNotices.Message(item.key()).summary(snapshot).isEmpty());
+        var done = new RawItem(item.key(), 2, item.kind(), item.title(), "", NOW, Optional.empty(), RawItem.Progress.DONE);
+        var changed = new WorkspaceSnapshot(2, List.of(done, item), List.of(), Map.of(), WorkspaceSettings.defaults(),
+                FocusStats.empty(), Map.of(), flags);
+        assertTrue(new UrgentNotices.Message(item.key()).summary(changed).isEmpty());
+    }
+}

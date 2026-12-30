@@ -1,0 +1,746 @@
+package org.quietcampus.desktop;
+
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.css.PseudoClass;
+import javafx.geometry.Pos;
+import javafx.scene.Scene;
+import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.ChoiceBox;
+import javafx.scene.control.ContentDisplay;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import javafx.scene.control.RadioButton;
+import javafx.scene.control.TextField;
+import javafx.scene.control.ToggleGroup;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
+import javafx.stage.Screen;
+import javafx.util.Duration;
+import org.quietcampus.domain.ItemKey;
+import org.quietcampus.domain.SourceKey;
+import org.quietcampus.domain.Task;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+import static org.quietcampus.desktop.Controls.*;
+import static org.quietcampus.desktop.WorkspaceCommand.Kind.*;
+
+final class WorkspaceView {
+    private enum MessageFilter {
+        ALL("全部消息", row -> true),
+        PRIVATE("私聊", row -> row.flags().filter(MessageFlags::privateChat).isPresent()),
+        MENTION("提及我", row -> row.flags().filter(MessageFlags::mentioned).isPresent()),
+        IMPORTANT("重要联系人", row -> row.flags().filter(MessageFlags::importantContact).isPresent()),
+        SILENT("已静默", AgendaEntry::silent);
+
+        final String caption;
+        final Predicate<AgendaEntry> matches;
+
+        MessageFilter(String caption, Predicate<AgendaEntry> matches) {
+            this.caption = caption;
+            this.matches = matches;
+        }
+
+        public String toString() { return caption; }
+    }
+
+    private enum Page {
+        TODAY("今日", WorkspaceIcon.CALENDAR), INBOX("收件箱", WorkspaceIcon.INBOX),
+        TASKS("任务", WorkspaceIcon.TASKS), BRIEFING("简报", WorkspaceIcon.BRIEFING),
+        SOURCES("来源", WorkspaceIcon.SOURCES), FOCUS_TIME("专注", WorkspaceIcon.FOCUS),
+        PREFERENCES("设置", WorkspaceIcon.SETTINGS);
+
+        final String caption;
+        final WorkspaceIcon icon;
+        Page(String caption, WorkspaceIcon icon) {
+            this.caption = caption;
+            this.icon = icon;
+        }
+    }
+
+    private final Clock clock;
+    private final Set<WorkspaceCommand.Kind> available;
+    private final Consumer<WorkspaceCommand> submit;
+    private final BiConsumer<SourceKey, Boolean> pause;
+    private final ChoiceBox<MessageFilter> category = new ChoiceBox<>();
+    private boolean hasFlags;
+    private final BooleanProperty busy = new SimpleBooleanProperty();
+    private final Timeline timer;
+    private final Scene scene;
+    private final BorderPane root = new BorderPane();
+    private final BorderPane split = new BorderPane();
+    private final ListView<AgendaEntry> list = new ListView<>();
+    private final Label heading = label("", "heading");
+    private final Label brand = label("QuietCampus", "brand");
+    private final Label count = label("", "muted");
+    private final Label status = paragraph("", "muted");
+    private final Label feedback = paragraph("", "accent-text");
+    private final Label policy = label("关闭窗口将退出", "small");
+    private final TextField search = new TextField();
+    private final CheckBox deadlines = new CheckBox("只看有截止的事项");
+    private final Button scope = button("", "取消来源筛选", "text-button");
+    private final Button theme = button("深色", "切换明暗主题", "theme");
+    private final Button alerts = button("", "查看待阅紧急提醒", "text-button");
+    private final EnumMap<Page, Button> tabs = new EnumMap<>(Page.class);
+    private final VBox sidebar = new VBox(13);
+    private final Button back = button("‹  返回列表", "返回事项列表，Esc", "text-button", this::back);
+    private final WorkspaceTools tools;
+    private ReadingPane reading;
+    private Agenda agenda;
+    private WorkspaceSnapshot previous;
+    private Page page = Page.TODAY;
+    private Optional<SourceKey> source = Optional.empty();
+    private boolean compact;
+    private boolean detailOpen;
+    private boolean changing;
+    private boolean refreshing;
+    private boolean dark;
+    private ZonedDateTime now;
+    private Place origin;
+    private Runnable firstLink;
+
+    private record Place(Page page, String query, boolean deadlines, Optional<SourceKey> source,
+                         MessageFilter category, UUID task, ItemKey item, double scroll) {}
+
+    WorkspaceView(Clock clock, Set<WorkspaceCommand.Kind> available, Consumer<WorkspaceCommand> submit,
+                  BiConsumer<SourceKey, Boolean> pause, Runnable exit) {
+        this.clock = clock;
+        this.available = available;
+        this.submit = submit;
+        this.pause = pause;
+        now = ZonedDateTime.now(clock);
+        tools = new WorkspaceTools(available, submit, busy, () -> navigate(Page.PREFERENCES));
+        var bounds = Screen.getPrimary().getVisualBounds();
+        scene = new Scene(root, Math.min(1120, bounds.getWidth() * .91), Math.min(760, bounds.getHeight() * .89));
+        scene.getStylesheets().add(getClass().getResource("inbox.css").toExternalForm());
+        var header = new HBox(8, brand, spacer());
+        brand.setGraphic(WorkspaceIcon.CAMPUS.graphic());
+        header.setAlignment(Pos.CENTER_LEFT);
+        theme.setOnAction(event -> {
+            dark = !dark;
+            root.pseudoClassStateChanged(PseudoClass.getPseudoClass("dark"), dark);
+            theme.setText(dark ? "浅色" : "深色");
+        });
+        if (available.contains(REFRESH)) {
+            var refresh = button("刷新", "刷新工作区，F5", "text-button", this::refresh);
+            refresh.setGraphic(WorkspaceIcon.REFRESH.graphic());
+            refresh.disableProperty().bind(busy);
+            header.getChildren().add(refresh);
+        }
+        header.getChildren().addAll(theme, button("退出", "退出 QuietCampus", "text-button", exit));
+        var navigation = new FlowPane(4, 3);
+        for (Page tab : Page.values()) {
+            var button = button(tab.caption, tab.caption + "，Ctrl + " + (tab.ordinal() + 1),
+                    "nav", () -> navigate(tab));
+            button.setGraphic(tab.icon.graphic());
+            tabs.put(tab, button);
+            navigation.getChildren().add(button);
+        }
+        var top = new VBox(8, header, navigation);
+        top.getStyleClass().add("header");
+        root.setTop(top);
+        alerts.setVisible(false);
+        alerts.setGraphic(WorkspaceIcon.BELL.graphic());
+        alerts.managedProperty().bind(alerts.visibleProperty());
+        var footer = new HBox(10, alerts, status, spacer(), policy);
+        footer.setAlignment(Pos.CENTER_LEFT);
+        footer.getStyleClass().add("footer");
+        status.setId("source-summary");
+        feedback.setId("feedback");
+        feedback.getStyleClass().add("notification");
+        feedback.managedProperty().bind(feedback.textProperty().isNotEmpty());
+        feedback.visibleProperty().bind(feedback.managedProperty());
+        root.setBottom(new VBox(feedback, footer));
+        setupList();
+        scene.addEventFilter(KeyEvent.KEY_PRESSED, this::keys);
+        scene.widthProperty().addListener((observable, previous, width) -> resize(width.doubleValue()));
+        resize(scene.getWidth());
+        timer = new Timeline(new KeyFrame(Duration.seconds(1), event -> tick()));
+        timer.setCycleCount(Timeline.INDEFINITE);
+        timer.play();
+    }
+
+    Scene scene() { return scene; }
+    void markOffline() { brand.setText("离线体验"); }
+    void stop() { timer.stop(); }
+    void trayStatus(String text) { policy.setText(text); }
+    void onNotices(Runnable action) { alerts.setOnAction(event -> action.run()); }
+    void noticeCount(int size) {
+        alerts.setText("提醒 " + size);
+        alerts.setVisible(size > 0);
+    }
+
+    private void setupList() {
+        sidebar.getStyleClass().add("sidebar");
+        var title = new HBox(6, heading, spacer(), count);
+        title.setAlignment(Pos.CENTER_LEFT);
+        search.setPromptText("搜索标题、原文或来源     Ctrl + F");
+        search.setAccessibleText("搜索当前列表");
+        var searchBox = new HBox(8, WorkspaceIcon.SEARCH.graphic(), search);
+        searchBox.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(search, Priority.ALWAYS);
+        searchBox.getStyleClass().add("search");
+        search.focusedProperty().addListener((o, old, value) ->
+                searchBox.pseudoClassStateChanged(PseudoClass.getPseudoClass("focused"), value));
+        search.textProperty().addListener((o, old, value) -> filter());
+        deadlines.setOnAction(event -> filter());
+        scope.setOnAction(event -> {
+            source = Optional.empty();
+            filter();
+        });
+        scope.setMinWidth(0);
+        scope.managedProperty().bind(scope.visibleProperty());
+        list.setId("entries");
+        list.setFixedCellSize(104);
+        list.setCellFactory(ignored -> {
+            var cell = new AgendaCell(() -> now, true);
+            cell.setOnMouseClicked(event -> {
+                if (compact && !cell.isEmpty() && event.getButton() == MouseButton.PRIMARY) {
+                    openDetail();
+                }
+            });
+            return cell;
+        });
+        list.getSelectionModel().selectedItemProperty().addListener((o, old, entry) -> {
+            if (!changing) {
+                display(entry);
+            }
+        });
+        list.setMinHeight(0);
+        VBox.setVgrow(list, Priority.ALWAYS);
+        category.getItems().setAll(MessageFilter.values());
+        category.setValue(MessageFilter.ALL);
+        category.setAccessibleText("仅在当前收件箱按本地分类筛选");
+        category.setOnAction(event -> filter());
+        category.managedProperty().bind(category.visibleProperty());
+        sidebar.getChildren().addAll(title, searchBox, new FlowPane(8, 6, deadlines, category), scope, list);
+    }
+
+    void render(WorkspaceSnapshot data, Agenda agenda) {
+        var before = previous;
+        previous = data;
+        var priorTime = now;
+        now = ZonedDateTime.now(clock);
+        tools.update(data, now);
+        if (before != null && before.items().equals(data.items()) && before.tasks().equals(data.tasks())
+                && before.states().equals(data.states()) && before.flags().equals(data.flags())
+                && before.activity().equals(data.activity())
+                && before.deadlineCandidates().equals(data.deadlineCandidates()) && !agenda.timeChanged(priorTime, now)) {
+            return;
+        }
+        this.agenda = agenda;
+        if (refreshing && !busy.get()) {
+            refreshStatus();
+        }
+        hasFlags = !data.flags().isEmpty();
+        status.setText(agenda.summary());
+        status.setGraphic((agenda.sources().isEmpty() || agenda.sources().stream().anyMatch(s -> !s.current())
+                ? WorkspaceIcon.NOTICE : WorkspaceIcon.CHECK).graphic());
+        status.getStyleClass().remove("warning-text");
+        if (agenda.sources().stream().anyMatch(source -> !source.current())) {
+            status.getStyleClass().add("warning-text");
+        }
+        double scroll = reading == null ? 0 : reading.detail().getVvalue();
+        double health = reading == null ? 0 : reading.health().getVvalue();
+        reading = new ReadingPane(agenda, clock.getZone(), selected -> {
+            navigate(Page.INBOX);
+            source = Optional.of(selected.key());
+            filter();
+        }, null, null, this::pauseButton);
+        if (available.contains(REFRESH) && agenda.sources().stream().anyMatch(source ->
+                !source.current() && source.state().isPresent() && !source.activity().paused()
+                        && !source.activity().syncing())) {
+            var retry = button("刷新工作区（F5）", "刷新整个工作区并核对各来源状态", "theme", this::refresh);
+            retry.disableProperty().bind(busy);
+            ((VBox) reading.health().getContent()).getChildren().add(2, retry);
+        }
+        var old = selected();
+        filter();
+        if (old != null && old.sameIdentity(selected())) {
+            reading.detail().setVvalue(scroll);
+        }
+        reading.health().setVvalue(health);
+        layout();
+    }
+
+    private Button pauseButton(SourceHealth source) {
+        boolean paused = source.activity().paused();
+        String title = paused ? "恢复同步" : "暂停同步";
+        var action = button(title, title + "，仅对此来源生效", "theme");
+        action.setGraphic((paused ? WorkspaceIcon.PLAY : WorkspaceIcon.PAUSE).graphic());
+        if (source.activity().syncing()) {
+            action.setDisable(true);
+        } else {
+            action.disableProperty().bind(busy);
+        }
+        action.setOnAction(event -> {
+            if (action.getScene() == scene && agenda.sources().contains(source)) {
+                pause.accept(source.key(), !paused);
+            }
+        });
+        return action;
+    }
+
+    void pauseResult(SourceKey key, boolean paused, boolean success) {
+        boolean updated = success && agenda.sources().stream().anyMatch(source -> source.key().equals(key)
+                && source.activity().paused() == paused && source.state().isPresent());
+        if (updated) {
+            message(paused ? "此来源已暂停同步" : "此来源已恢复同步", false);
+        } else {
+            message("未能确认来源状态，请核对后重试。", true);
+        }
+    }
+
+    void busy(boolean value) {
+        busy.set(value);
+        if (value) {
+            refreshing = false;
+            message("正在处理…", false);
+        }
+    }
+
+    void result(WorkspaceCommand command, boolean success) {
+        if (command instanceof WorkspaceCommand.Status status) {
+            success &= previous.tasks().stream().anyMatch(task -> task.id().equals(status.task().id())
+                    && task.status() == status.target());
+        } else if (command instanceof WorkspaceCommand.Deadline deadline) {
+            success &= previous.tasks().stream().anyMatch(task -> task.id().equals(deadline.task().id())
+                    && task.status() == Task.Status.OPEN && task.dueAt().equals(Optional.of(deadline.dueAt())));
+        } else if (command instanceof WorkspaceCommand.Focus focus) {
+            success &= previous.focus().until().filter(end -> end.isAfter(clock.instant())).isPresent()
+                    == (focus.minutes() > 0);
+        }
+        if (command instanceof WorkspaceCommand.Settings save && success) {
+            tools.saved(save.settings());
+            success = previous.settings().equals(save.settings());
+        }
+        if (!success) {
+            message("操作未确认，已保留当前数据。请核对后重试。", true);
+        } else {
+            switch (command) {
+                case WorkspaceCommand.Refresh ignored -> refreshStatus();
+                case WorkspaceCommand.Status ignored -> message("本地任务状态已保存", false);
+                case WorkspaceCommand.Deadline ignored -> message("本地截止时间已确认", false);
+                case WorkspaceCommand.Settings save -> message("设置已保存    ·    "
+                        + (save.settings().collectUsage() ? "已允许专注期间统计应用时长" : "前台应用统计已关闭"), false);
+                case WorkspaceCommand.Reminder reminder -> message(reminder.snoozeUntil()
+                        .map(time -> "已推迟提醒至 " + TimeLabels.full(time, clock.getZone()))
+                        .orElse("已确认提醒，任务状态保持不变"), false);
+                case WorkspaceCommand.Focus focus -> message(focus.minutes() > 0
+                        ? "已开始 " + focus.minutes() + " 分钟专注" : "本轮专注已结束", false);
+            }
+        }
+    }
+
+    private void refreshStatus() {
+        long running = agenda.sources().stream().filter(source -> source.activity().syncing()).count();
+        refreshing = running > 0;
+        if (refreshing) {
+            message(running + " 个来源正在同步，仍可浏览已有记录。", false);
+        } else if (agenda.sources().stream().anyMatch(s -> !s.current() && !s.activity().paused())) {
+            message("部分来源未同步完成，请在来源页核对。", true);
+        } else {
+            message("工作区已刷新", false);
+        }
+    }
+
+    private void message(String text, boolean warning) {
+        feedback.getStyleClass().remove("warning-text");
+        if (warning) {
+            feedback.getStyleClass().add("warning-text");
+        }
+        feedback.setText(text);
+        feedback.setGraphic((warning ? WorkspaceIcon.NOTICE : busy.get() || refreshing
+                ? WorkspaceIcon.REFRESH : WorkspaceIcon.CHECK).graphic());
+    }
+
+    private void tick() {
+        var next = ZonedDateTime.now(clock);
+        tools.tick(next);
+        if (agenda != null && (!next.toLocalDate().equals(now.toLocalDate())
+                || next.toEpochSecond() / 60 != now.toEpochSecond() / 60)) {
+            boolean changed = agenda.timeChanged(now, next);
+            now = next;
+            if (changed) {
+                filter();
+            }
+        }
+    }
+
+    private void navigate(Page target) {
+        origin = null;
+        if (target != page) {
+            page = target;
+            reset();
+        }
+        detailOpen = false;
+        filter();
+        layout();
+        if (listing()) {
+            list.requestFocus();
+        } else if (page == Page.PREFERENCES) {
+            tools.focusSettings();
+        } else {
+            root.getCenter().requestFocus();
+        }
+    }
+
+    private void reset() {
+        changing = true;
+        search.clear();
+        deadlines.setSelected(false);
+        category.setValue(MessageFilter.ALL);
+        source = Optional.empty();
+        changing = false;
+    }
+
+    private boolean listing() { return page.ordinal() <= Page.BRIEFING.ordinal(); }
+    private AgendaEntry selected() { return list.getSelectionModel().getSelectedItem(); }
+
+    private void filter() {
+        if (changing || !listing()) {
+            return;
+        }
+        var old = selected();
+        var section = switch (page) {
+            case TASKS -> Agenda.Section.TASKS;
+            case INBOX -> Agenda.Section.RECORDS;
+            default -> Agenda.Section.TODAY;
+        };
+        List<AgendaEntry> rows = page == Page.BRIEFING ? agenda.briefing(now, search.getText(), deadlines.isSelected())
+                : agenda.select(now, section, search.getText(), deadlines.isSelected(), source);
+        boolean byCategory = category.getValue() != MessageFilter.ALL;
+        category.setVisible(page == Page.INBOX && (hasFlags || byCategory));
+        if (byCategory && page == Page.INBOX) {
+            rows = rows.stream().filter(category.getValue().matches).toList();
+        }
+        boolean filtered = deadlines.isSelected() || !search.getText().isBlank() || source.isPresent() || byCategory;
+        heading.setText(page.caption);
+        count.setText((page == Page.TODAY ? TimeLabels.day(now) + "    " : "") + rows.size() + " 项");
+        list.setAccessibleText(page.caption + "，" + rows.size() + " 项");
+        scope.setVisible(source.isPresent());
+        scope.setText(source.map(key -> "×  " + agenda.sourceName(key)).orElse(""));
+        list.setPlaceholder(paragraph(page == Page.BRIEFING && !filtered ? "暂无简报"
+                : agenda.empty(section, filtered), "muted"));
+        int index = -1;
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).sameIdentity(old)) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0 && compact && detailOpen) {
+            detailOpen = false;
+            layout();
+        }
+        changing = true;
+        list.setFixedCellSize(rows.stream().anyMatch(row -> !row.preview().isEmpty()) ? 128 : 104);
+        list.getItems().setAll(rows);
+        if (!rows.isEmpty()) {
+            list.getSelectionModel().select(Math.max(0, index));
+            list.scrollTo(Math.max(0, index));
+        }
+        changing = false;
+        display(selected());
+    }
+
+    private void display(AgendaEntry entry) {
+        reading.display(entry, now);
+        firstLink = null;
+        if (entry == null) {
+            var empty = (VBox) reading.detail().getContent();
+            empty.getChildren().clear();
+            empty.getChildren().addAll(paragraph("当前列表没有事项", "heading"),
+                    paragraph(agenda.summary(), "body"),
+                    paragraph("可按 Esc 清除筛选，或查看来源状态与最近成功时间。", "muted"),
+                    button("查看来源状态", "查看来源状态，Ctrl + 5", "theme", () -> navigate(Page.SOURCES)));
+            return;
+        }
+        var content = (VBox) reading.detail().getContent();
+        if (entry.localTask()) {
+            Task task = entry.task().orElseThrow();
+            var actions = new VBox(8);
+            if (task.status() == Task.Status.NEEDS_CONFIRMATION) {
+                confirmation(task, actions);
+            } else if (available.contains(STATUS)
+                    && (task.status() == Task.Status.OPEN || task.status() == Task.Status.COMPLETED)) {
+                boolean open = task.status() == Task.Status.OPEN;
+                String text = open ? "标记完成" : "重新打开";
+                var change = button(text, text + "，仅修改本地任务", "change-status");
+                change.disableProperty().bind(busy);
+                change.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+                    if (event.getClickCount() > 1) {
+                        event.consume();
+                    }
+                });
+                change.setOnAction(event -> {
+                    if (change.getScene() != null) {
+                        submit.accept(new WorkspaceCommand.Status(task, open ? Task.Status.COMPLETED : Task.Status.OPEN));
+                    }
+                });
+                actions.getChildren().addAll(change, paragraph("仅修改本地任务，不影响平台。", "small"));
+            }
+            if (!actions.getChildren().isEmpty()) {
+                content.getChildren().add(4, actions);
+            }
+        }
+        if (compact) {
+            content.getChildren().addFirst(back);
+        }
+        links(entry, content);
+    }
+
+    private void links(AgendaEntry entry, VBox content) {
+        var links = new VBox(6);
+        if (entry.localTask()) {
+            int number = 0;
+            for (var key : entry.evidence()) {
+                number++;
+                var raw = agenda.evidence(key);
+                if (raw.isPresent()) {
+                    link(links, "查看原文 " + number + "  ·  " + raw.get().title(), () -> showRecord(key));
+                }
+            }
+        } else {
+            for (var linked : agenda.linkedTasks(entry.evidence().getFirst())) {
+                var task = linked.task().orElseThrow();
+                link(links, "查看任务  ·  " + task.title(), () -> showTask(task.id()));
+            }
+        }
+        if (!links.getChildren().isEmpty()) {
+            content.getChildren().add(compact ? 5 : 4, links);
+        }
+        if (origin != null) {
+            content.getChildren().addFirst(button("‹  返回上次查看", "返回上次查看，Alt + 左方向键",
+                    "text-button", this::returnToOrigin));
+        }
+    }
+
+    private void link(VBox area, String caption, Runnable open) {
+        Runnable jump = () -> {
+            var row = selected();
+            if (row == null) {
+                return;
+            }
+            var from = new Place(page, search.getText(), deadlines.isSelected(), source, category.getValue(),
+                    row.task().map(Task::id).orElse(null), row.localTask() ? null : row.evidence().getFirst(),
+                    reading.detail().getVvalue());
+            open.run();
+            origin = from;
+            display(selected());
+        };
+        if (firstLink == null) {
+            firstLink = jump;
+        }
+        var action = button(caption.replaceAll("\\s+", " "), caption, "text-button", jump);
+        action.setMinWidth(0);
+        action.setMaxWidth(Double.MAX_VALUE);
+        action.setAlignment(Pos.CENTER_LEFT);
+        area.getChildren().add(action);
+    }
+
+    private void returnToOrigin() {
+        var from = origin;
+        if (from == null) {
+            return;
+        }
+        navigate(from.page());
+        changing = true;
+        search.setText(from.query());
+        deadlines.setSelected(from.deadlines());
+        source = from.source();
+        category.setValue(from.category());
+        changing = false;
+        filter();
+        if (reveal(row -> from.task() == null ? !row.localTask() && row.evidence().getFirst().equals(from.item())
+                : row.task().map(Task::id).filter(from.task()::equals).isPresent())) {
+            reading.detail().setVvalue(from.scroll());
+        } else {
+            message("先前的事项已不在当前列表中。", true);
+        }
+    }
+
+    private void confirmation(Task task, VBox area) {
+        var choices = new TreeSet<Instant>();
+        if (previous.deadlineCandidates().containsKey(task.id())) {
+            choices.addAll(previous.deadlineCandidates().get(task.id()));
+        } else {
+            task.dueAt().ifPresent(choices::add);
+            task.evidence().forEach(key -> agenda.evidence(key).flatMap(item -> item.dueAt()).ifPresent(choices::add));
+        }
+        area.getChildren().add(paragraph("待确认  ·  请对照下方依据核实截止时间。", "warning-text"));
+        if (!available.contains(DEADLINE) || choices.isEmpty()) {
+            area.getChildren().add(paragraph("当前无法确认截止时间，请在原平台核实。", "muted"));
+            return;
+        }
+        var group = new ToggleGroup();
+        for (Instant choice : choices) {
+            var option = new RadioButton(choice.atZone(clock.getZone()).toOffsetDateTime().toString().replace('T', ' '));
+            option.setToggleGroup(group);
+            option.setUserData(choice);
+            area.getChildren().add(option);
+        }
+        var confirm = button("确认本地截止时间", "确认所选截止时间，仅影响本地任务", "change-status");
+        confirm.disableProperty().bind(busy.or(group.selectedToggleProperty().isNull()));
+        confirm.setOnAction(event -> {
+            if (confirm.getScene() != null && group.getSelectedToggle() != null) {
+                submit.accept(new WorkspaceCommand.Deadline(task, (Instant) group.getSelectedToggle().getUserData()));
+            }
+        });
+        area.getChildren().add(confirm);
+    }
+
+    private void resize(double width) {
+        boolean narrow = width < 790;
+        tabs.values().forEach(tab -> tab.setContentDisplay(width < 620 ? ContentDisplay.TEXT_ONLY : ContentDisplay.LEFT));
+        brand.setContentDisplay(width < 460 ? ContentDisplay.TEXT_ONLY : ContentDisplay.LEFT);
+        sidebar.setPrefWidth(narrow ? VBox.USE_COMPUTED_SIZE : Math.min(430, width * .4));
+        if (compact != narrow) {
+            compact = narrow;
+            root.pseudoClassStateChanged(PseudoClass.getPseudoClass("compact"), compact);
+            if (reading != null) {
+                display(selected());
+                layout();
+            }
+        }
+    }
+
+    private void layout() {
+        tabs.forEach((key, tab) -> tab.pseudoClassStateChanged(PseudoClass.getPseudoClass("active"), page == key));
+        if (page == Page.SOURCES) {
+            root.setCenter(reading.health());
+        } else if (page == Page.PREFERENCES) {
+            root.setCenter(tools.settings());
+        } else if (page == Page.FOCUS_TIME) {
+            root.setCenter(tools.focus());
+        } else {
+            if (!compact && split.getLeft() != sidebar) {
+                split.setCenter(null);
+                split.setLeft(sidebar);
+            } else if (compact && split.getLeft() != null) {
+                split.setLeft(null);
+            }
+            split.setCenter(compact && !detailOpen ? sidebar : reading.detail());
+            root.setCenter(split);
+        }
+    }
+
+    void showTask(UUID id) {
+        reset();
+        navigate(Page.TASKS);
+        reveal(row -> row.task().orElseThrow().id().equals(id));
+    }
+
+    void showRecord(ItemKey key) {
+        reset();
+        navigate(Page.INBOX);
+        reveal(row -> row.evidence().getFirst().equals(key));
+    }
+
+    private boolean reveal(Predicate<AgendaEntry> match) {
+        for (var row : list.getItems()) {
+            if (match.test(row)) {
+                list.getSelectionModel().select(row);
+                list.scrollTo(row);
+                openDetail();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void openDetail() {
+        if (selected() != null) {
+            detailOpen = true;
+            layout();
+            reading.detail().requestFocus();
+        }
+    }
+
+    private void back() {
+        detailOpen = false;
+        layout();
+        list.requestFocus();
+    }
+
+    private void refresh() {
+        if (available.contains(REFRESH) && !busy.get()) {
+            submit.accept(new WorkspaceCommand.Refresh());
+        }
+    }
+
+    private void keys(KeyEvent event) {
+        var key = event.getCode();
+        if (listing() && event.isAltDown() && key == KeyCode.LEFT && origin != null) {
+            returnToOrigin();
+        } else if (listing() && event.isShortcutDown() && key == KeyCode.ENTER && firstLink != null) {
+            firstLink.run();
+        } else if (listing() && reading.detail().isFocused() && scrollDetail(key)) {
+            event.consume();
+            return;
+        } else if (event.isShortcutDown() && key.getCode() >= KeyCode.DIGIT1.getCode()
+                && key.getCode() <= KeyCode.DIGIT7.getCode()) {
+            navigate(Page.values()[key.getCode() - KeyCode.DIGIT1.getCode()]);
+        } else if (key == KeyCode.F5) {
+            refresh();
+        } else if (listing() && event.isShortcutDown() && key == KeyCode.F) {
+            back();
+            search.requestFocus();
+            search.selectAll();
+        } else if (listing() && key == KeyCode.ESCAPE) {
+            if (!detailOpen && !reading.detail().isFocusWithin()) {
+                reset();
+                filter();
+            }
+            back();
+        } else if (listing() && key == KeyCode.ENTER && list.isFocused()) {
+            openDetail();
+        } else if (listing() && search.isFocused() && (key == KeyCode.DOWN || key == KeyCode.ENTER)) {
+            list.requestFocus();
+        } else {
+            return;
+        }
+        event.consume();
+    }
+
+    private boolean scrollDetail(KeyCode key) {
+        var pane = reading.detail();
+        double viewport = pane.getViewportBounds().getHeight();
+        double range = pane.getContent().getBoundsInLocal().getHeight() - viewport;
+        double step = range <= 0 ? 1 : viewport * .9 / range;
+        double value = switch (key) {
+            case HOME -> 0;
+            case END -> 1;
+            case PAGE_DOWN -> pane.getVvalue() + step;
+            case PAGE_UP -> pane.getVvalue() - step;
+            default -> Double.NaN;
+        };
+        if (Double.isNaN(value)) {
+            return false;
+        }
+        pane.setVvalue(Math.clamp(value, 0, 1));
+        return true;
+    }
+}

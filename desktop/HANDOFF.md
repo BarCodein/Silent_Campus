@@ -1,0 +1,103 @@
+# 03 桌面前端交接
+
+## 2026-12-30 正式工作区与启动器
+
+桌面由 03 负责。全部验证使用合成样本。未登录、未读取个人数据、未运行真实前台采样，也未向系统托盘添加图标。正式入口与旧演示在不同的 JavaFX 启动流程中运行。
+
+### 给 01 的集成约定
+
+- [WorkspaceLauncher.open](src/main/java/org/quietcampus/desktop/WorkspaceLauncher.java) 接收 `Starter`。选择前不访问工作区，后台调用 `WorkspaceWindow.Handle start(Mode mode) throws Exception`。按 `OFFLINE`、`PERSONAL` 创建隔离的宿主并返回窗口句柄。加载失败时由宿主清理未移交的资源，启动器显示通用错误并可重试。返回的 `CompletionStage<Void>` 在取消或选中的窗口关闭后完成。加载时退出会中断启动线程，宿主需响应中断。不要在此调用独立启动 JavaFX 的旧演示。
+- [WorkspaceWindow.open](src/main/java/org/quietcampus/desktop/WorkspaceWindow.java) 接收 `WorkspaceSnapshot initial, Clock clock, WorkspaceHost host`。句柄提供 `ready()`、`closed()`、`publish(snapshot)`、`restore()`、`close()` 和 `notifyUrgent`。避免在 FX 线程阻塞等待。主动退出会在后台执行一次宿主 `close()`，仅隐藏到托盘时不会执行。
+- [WorkspaceSnapshot](src/main/java/org/quietcampus/desktop/WorkspaceSnapshot.java) 支持四、六、八、九参构造。依次为 `revision, items, tasks, states`，追加 `settings, focus`，追加 `activity, flags`，最后可追加 `deadlineCandidates`。每次推送或命令回执都按提交顺序使用更高版本的完整快照。读取失败可异常完成以保留上次快照。单个来源失败仍须带上允许读取的缓存及真实状态，删除的范围不会从旧版本补回。候选可用 `TaskProcessor.deadlineCandidates(id)`，若该任务没有候选映射，才回退到当前任务和原始记录的结构化截止。界面不猜测日期。
+- [WorkspaceHost](src/main/java/org/quietcampus/desktop/WorkspaceHost.java) 默认只读，`capabilities()` 声明可用命令。后台调用 `execute(WorkspaceCommand)`，宿主复核权限、任务身份和版本，负责持久化、异步刷新与重试。刷新、完成和重开、截止确认、提醒、专注、设置对应 `Refresh, Status, Deadline, Reminder, Focus, Settings`。已配置来源还可传 `SourceActivity(paused, syncing, canPause)`，宿主实现 `setPaused(SourceKey, boolean)`。暂停不等于清空记录。无来源、未初始化、失效、断连、同步中及已同步为空均有独立说明。
+- `MessageFlags(privateChat, mentioned, importantContact, delivery)` 只传可信分类和规则最终分级。无需联系人名单。先推送工作区，再 `notifyUrgent(eventId, UUID)` 或 `notifyUrgent(eventId, ItemKey)`。非任务消息须有 URGENT 标记，静默消息只保留在收件箱。弹窗关闭不等于确认，确认不改变任务进度，`Reminder.snoozeUntil()` 为空表示确认。去重和延期由宿主持久化并在到期后重投。窗口在内存中按目标合并并保留最近 1024 个处理结果。
+- [WorkspaceSettings](src/main/java/org/quietcampus/desktop/WorkspaceSettings.java) 保留五、九参，十参末尾为 `collectUsage`，旧构造及默认值均关闭统计。只在已保存同意且专注计时有效时由宿主创建 [ForegroundApps](src/main/java/org/quietcampus/desktop/ForegroundApps.java) 并调用 `start(Consumer<String>)`。一个实例限一次，撤销、专注结束、窗口退出时 `close()`。约每秒回调小写可执行文件名，空串须中断归属。首帧前、子进程不可用或关闭后 `available()` 为假。Windows 使用单个按需启动的系统 PowerShell 子进程，只读取前台模块基本名，不读取标题、路径、命令行或键盘内容。宿主负责将名称映射为本地别名、按时段累计并回传 `FocusStats`，不可用时仍可计时。
+
+### 日常操作与复验
+
+1. 在启动器选择“离线体验”使用合成数据，或选择“个人工作区”加载宿主已经配置的来源。选择失败可重试或退出。离线窗口左上角有明确标识。
+2. Ctrl + 1 至 7 依次打开今日、收件箱、任务、简报、来源、专注、设置。F5 调用宿主刷新。Ctrl + F 搜索，向下键进入列表，Enter 阅读，Esc 返回或清除筛选。收件箱可按私聊、提及、重要联系人、静默分类筛选。
+3. 详情中 Page Up、Page Down、Home、End 翻页。Ctrl + Enter 打开第一条关联项，也可直接点击其他关联项。Alt + 左方向键返回前次阅读位置并恢复筛选。冲突任务需主动选择候选时间才可确认。完成和重开只修改本地状态。
+4. 紧急提醒默认隐藏标题，私聊始终仅显示通用提示。可打开任务或原文、稍后提醒、确认已读。关闭弹窗后可从底栏重开。默认关闭退出；开启托盘并成功安装后，关闭会留在后台，托盘可恢复或明确退出。无托盘时底栏提示关闭退出，顶部“退出”始终可用。
+5. 在专注页选择时长，点“管理统计权限”进入设置。只有勾选“专注期间统计前台应用使用时间”并保存后才授权。取消勾选并保存可随时停止统计。自定义关键词每行一个。后台设置改变时保留草稿，需核对最新设置再保存。
+
+普通模块验证会清理本模块构建目录。随后单独运行可见窗口验收并保留合成截图。每组窗口测试独立初始化 JavaFX，须使用不同测试进程。
+
+```powershell
+& ./tools/dev.ps1 verify -Module desktop -Offline
+$previousArgs = $env:MAVEN_ARGS
+try {
+    $env:MAVEN_ARGS = '-Dtest=WorkspaceLaunchChecks,WorkspaceChecks,InboxViewChecks -DreuseForks=false -Dsurefire.failIfNoSpecifiedTests=false -Dglass.win.uiScale=1.25 -Dqc.checkImages=true'
+    & ./tools/dev.ps1 test -Module desktop -Offline
+} finally {
+    $env:MAVEN_ARGS = $previousArgs
+}
+```
+
+截图只取测试进程的合成 JavaFX 场景，保存在忽略目录 `desktop/target-desktop/ui-checks/`。可查看 `launcher.png`、`workspace.png`、`workspace-dark.png`、`workspace-compact.png`、`workspace-links.png`、`workspace-sources.png` 和 `workspace-focus.png`。不加入版本管理。窗口测试覆盖 4,002 条合成记录、窄屏长文、跨日搜索、同号不同来源、静默与重复投递、异步结果乱序、暂停失败重试、设置冲突、显式统计授权与撤销、启动器重试及托盘替身。系统 PowerShell 管道仅使用固定合成返回值验证，真实桌面采样、原生托盘和个人宿主端到端由 01 根据授权另行联测。
+
+## 旧演示与夜间验收记录
+
+2026-12-30 北京时间 02:01。03 已完成桌面第一批开发、本地任务保存与刷新联调。只修改 `desktop/`，未暂存、提交或切换分支。使用离线模拟快照，无账号、真实平台请求或外部模型调用。
+
+## 供 01 集成
+
+六参入口的 `changeStatus` 可直接传实现 [TaskCommands](src/main/java/org/quietcampus/desktop/TaskCommands.java) 的对象。01 的 `TaskUpdates` 已实现该接口，需传对象本身，包装成 `updates::apply` 会丢失刷新能力。旧版普通 `BiFunction` 仍仅支持保存。收件箱 → 本地任务右上角的按钮以“刷新本地任务”开头，成功后显示“已刷新本地任务”与总数。
+
+[InboxWindow](src/main/java/org/quietcampus/desktop/InboxWindow.java) 保留原三参数 `showDemo(items, state, smoke)`。四参数 `showDemo(items, tasks, states, clock)` 和五参数版本（末尾加 `boolean smoke`）也只读。01 的 `Main` 已接入六参数版本。
+
+```java
+InboxWindow.showDemo(items, tasks, states, clock, smoke, changeStatus);
+```
+
+- 在 JavaFX 启动前调用一次。传入已读取的 `List<RawItem>`、`List<Task>`、`Map<SourceKey, SourceState>` 及带显示时区的 `Clock`。未同步或已同步为空的来源也应保留状态。缺失状态显示为未知。
+- `changeStatus` 的类型为 `BiFunction<Task, Task.Status, CompletionStage<Task>>`。在工作线程传给宿主原始任务和目标状态。仅允许 `OPEN ↔ COMPLETED`，保留其余字段。宿主负责持久化，返回保存后的任务。当前绑定为 `workspace.changes()`，无其他待接回调。
+- 按 UUID 防止重复提交。只有回执和预期任务完全一致才更新界面。失败保留原状态并按任务提示，遇到并发修改可按 F5 重读。关闭窗口后忽略迟到回执，已经接受的写入交给宿主完成。原始平台进度始终独立。
+- `TaskCommands.reload()` 异步返回完整的本地任务列表，每个 ID 一条。刷新与保存互斥，刷新中不重复排队。成功时重新建立任务和原文的关联，保留当前搜索、截止筛选和选中身份。选中任务消失时回到首条匹配项，窄屏退出原详情。失败、空返回值、重复 ID 均保留旧列表与冲突提示。成功返回零条才清空任务列表，刷新按钮仍可用。
+- 窗口每 30 秒按时钟检查跨日与截止变化，不轮询数据库。刷新只读取本地任务。来源记录和同步状态仍是启动快照，需重启后读取。主题和筛选只保留在当前窗口。
+
+## 操作
+
+在仓库根目录运行 `& ./tools/dev.ps1 demo -Offline`。窗口始终标明“模拟数据”。
+
+| 操作 | 方式 |
+| --- | --- |
+| 今日、收件箱、来源状态 | Ctrl+1、Ctrl+2、Ctrl+3 |
+| 搜索与筛选 | Ctrl+F 聚焦。空格分隔多个条件，同时匹配标题、正文、来源、类型、状态或优先级。可叠加“仅看有截止时间”。Esc 或“清空”恢复 |
+| 浏览与阅读 | 搜索框按 Enter 或 ↓ 进入列表。↑ ↓ 选择，Home / End 到首尾，Enter 阅读，Esc 返回。低于 800 逻辑像素时，点击条目或按 Enter 单独打开详情 |
+| 本地完成或重开 | 在“今日”或“收件箱 → 本地任务”打开详情，点击“标记完成”。也可在阅读区按 Tab 聚焦按钮，按空格执行。提示中的“查看任务”可跳到刚才的任务，点击“重新打开”恢复 |
+| 刷新本地任务 | 其他窗口保存后，在“收件箱 → 本地任务”点击“刷新本地任务”，或在窗口内按 F5。刷新期间可切换选择、调整搜索，回执按此时的选择与筛选显示 |
+| 来源核对 | 底栏显示整体状态。多来源时，在状态页点击“查看此来源的记录”按完整来源键筛选。Esc 清除限制 |
+| 明暗主题 | Ctrl+D 或右上角按钮 |
+
+今日优先展示紧急任务、今日截止和近期过期事项。还包含待确认、两天内即将截止的事项、无截止的待办及当日采集的简报。原始记录随可见任务展示。来源的截止更早时仍独立列出，提示核对差异。完成本地任务后，同截止的依据不会重新出现在今日待办中。收件箱保留全部来源原文和单独的本地任务列表，原文按采集时间倒序。采集时间和截止时间分别标注。已过截止不代表已完成。
+
+## 离线验收
+
+| 时间 | 结果 |
+| --- | --- |
+| 01:17、01:52 | 首轮修改前后 `& ./tools/dev.ps1 verify -Module desktop -Offline` 均通过。01:52 desktop 30 项、core 83 项，无失败或跳过 |
+| 01:24、01:30、01:47、01:53 | `& ./tools/dev.ps1 ui-smoke -Offline` 验证了原入口、带任务快照的入口、带异步回调的入口。最后一次在键盘焦点和采集时间显示调整后复验通过。窗口校验来源 3 → 2 → 3 条及选中项，切换本地任务后返回原文并关闭，输出 `UI_SMOKE_OK items=3 filtered=2` |
+| 01:29、01:44 | 过程中的两次 ui-smoke 分别遇到 storage-sqlite 迁移测试和 app 跨页修订冲突测试未通过。上游修改后已复验通过，未在 desktop 绕过任何测试 |
+| 01:33–01:51 | 在 100%、125%、150%、175%、200% 输出缩放分阶段检查合成窗口。修复跨日简报消失时误切详情、操作按钮上 Esc 误清空筛选。最后一次 125% 通过 17 项窗口测试及 30 项普通测试 |
+| 01:43 由 01 验证 | 01 在独立模拟库运行 `& ./tools/dev.ps1 task-smoke -Offline`，通过两次启动的保存、重开、来源不变检查。见[主对话记录](../docs/tasks/01-night.md) |
+| 01:55–01:59 | 刷新联调前模块验证通过。新增异步刷新互斥、无效结果、空列表、关闭、冲突后重试与选择保持验证。125% 缩放下 39 项普通测试和 21 项合成窗口测试通过。检查了 380×480 窄屏刷新入口、空任务后重新填充和 940×630 下按新顺序保持选中身份 |
+| 02:00–02:01 | 刷新联调后 `& ./tools/dev.ps1 ui-smoke -Offline` 输出 `UI_SMOKE_OK items=3 filtered=2` 并自动退出。200% 缩放下 39 项普通与 21 项窗口测试均通过。最后 `& ./tools/dev.ps1 verify -Module desktop -Offline` 通过，desktop 39 项、core 99 项，零失败和跳过 |
+
+窗口检查覆盖 380×480 窄布局、横跨 800 像素的缩放切换、中文长标题和长正文、明暗主题、键盘焦点、4,000 条合成记录与重复修订、来源失败、同名范围隔离。使用伪回调检查任务切换、重复点击、乱序返回、异常与重试、关闭后的迟到回执。未做真实账号或真人体验测试。
+
+需要显示环境的测试使用以下命令显式运行。普通模块构建不启动 JavaFX。可附加 `-Dqc.checkImages=true` 将本测试生成的场景图放到忽略目录 `desktop/target-desktop/ui-checks/`，不截取其他窗口。
+
+```powershell
+$previousArgs = $env:MAVEN_ARGS
+try {
+    $env:MAVEN_ARGS = '-Dtest=InboxViewChecks,AgendaTest,TaskActionsTest -Dsurefire.failIfNoSpecifiedTests=false -Dglass.win.uiScale=1.25'
+    & ./tools/dev.ps1 test -Module desktop -Offline
+} finally {
+    $env:MAVEN_ARGS = $previousArgs
+}
+```
+
+## 待协调
+
+01 已在[窗口与重启验收](../docs/tasks/01-night.md)记录独立连接改标题后通过按钮和 F5 重读，筛选、选中项、来源记录和同步进度均保留。暂无技术阻塞或需本人操作的事项。请 01 在集中体验时一并收集今日优先顺序、简报阅读和本地完成提示的反馈。
