@@ -499,12 +499,16 @@ final class WorkspaceView {
         }
     }
 
-    private void addAssessments(VBox panel, SourceHealth course, WorkspaceSnapshot data) {
-        var records = data.items().stream()
-                .filter(item -> item.key().source().equals(course.key()))
+    static java.util.List<RawItem> assessmentRecords(WorkspaceSnapshot data, SourceKey source) {
+        return data.items().stream()
+                .filter(item -> item.key().source().equals(source))
                 .filter(item -> item.kind() == RawItem.Kind.QUIZ || item.kind() == RawItem.Kind.ASSIGNMENT)
                 .sorted(java.util.Comparator.comparing((RawItem item) -> item.dueAt().orElse(Instant.MAX))
                         .thenComparing(RawItem::title)).toList();
+    }
+
+    private void addAssessments(VBox panel, SourceHealth course, WorkspaceSnapshot data) {
+        var records = assessmentRecords(data, course.key());
         var activity = course.activity();
         String note = activity.paused() ? "同步已暂停" : activity.syncing() ? "正在同步"
                 : course.current() ? "" : "同步未完成";

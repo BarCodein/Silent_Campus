@@ -71,13 +71,26 @@ final class LiveCoursePort implements PullInput, QuizDiscovery, AutoCloseable {
         return bindings.containsKey(slot) ? State.ENABLED : State.AVAILABLE;
     }
 
-    Match match(Slot slot) throws InterruptedException, InputFailure {
+    boolean supportsOwnerArrival() {
+        return factory instanceof PublicMooc mooc && mooc.arrive() != null && state(Slot.PUBLIC) == State.AVAILABLE;
+    }
+
+    Match match(Slot slot, DirectoryHint hint, java.util.function.Predicate<String> confirm)
+            throws InterruptedException, InputFailure {
         return serial(() -> {
             requireNew(slot);
+            if (confirm != null && (slot != Slot.PUBLIC || !supportsOwnerArrival())) throw new InputFailure(INVALID_DATA);
             release();
             if (invalid) throw new InputFailure(UNAVAILABLE);
+            if (confirm != null) {
+                var selection = new Selection(profile, slot.section, slot.course, slot.group, account(), clock, ARRIVAL_LIMIT);
+                var assisted = ((PublicMooc) factory).arrive().apply(hint, confirm);
+                return slot.checked(selection, assisted.match(selection));
+            }
             var query = slot.selection(profile, account(), clock);
-            return slot.checked(query, factory.match(query));
+            var directory = slot == Slot.PUBLIC && factory instanceof PublicMooc mooc
+                    ? mooc.create().apply(hint) : factory;
+            return slot.checked(query, directory.match(query));
         });
     }
 

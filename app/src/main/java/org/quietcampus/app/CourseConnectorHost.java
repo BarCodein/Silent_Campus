@@ -22,6 +22,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.Predicate;
+import java.util.function.Function;
 
 import static org.quietcampus.api.CourseConnector.*;
 import static org.quietcampus.api.InputFailure.Reason.*;
@@ -29,6 +33,43 @@ import static org.quietcampus.api.InputFailure.Reason.*;
 /** Explicit shortlist for this workspace. No caller-supplied path, URL, credentials or plugin names. */
 final class CourseConnectorHost implements AutoCloseable {
     static final Duration LIMIT = Duration.ofSeconds(75);
+    static final Duration ARRIVAL_LIMIT = Duration.ofMinutes(5);
+
+    // Each lookup owns its diagnostic sink. A late browser callback cannot label a later request.
+    record PublicMooc(Function<BiConsumer<String, Integer>, CourseConnector> create,
+                      BiFunction<BiConsumer<String, Integer>, Predicate<String>, CourseConnector> arrive)
+            implements CourseConnector {
+        PublicMooc(Function<BiConsumer<String, Integer>, CourseConnector> create) { this(create, null); }
+        @Override public String id() { return "mooc"; }
+        @Override public Match match(Selection query) throws InputFailure, InterruptedException {
+            return create.apply((key, n) -> {}).match(query);
+        }
+        @Override public Session open(Context context) throws InputFailure {
+            return create.apply((key, n) -> {}).open(context);
+        }
+    }
+
+    static final class DirectoryHint implements BiConsumer<String, Integer> {
+        private volatile WorkspaceCourses.Problem problem;
+
+        @Override public void accept(String signal, Integer count) {
+            if (signal == null || count == null || count <= 0) return;
+            switch (signal) {
+                case "HOME_302" -> problem = WorkspaceCourses.Problem.HOME_REDIRECT;
+                case "SHELL_VISIBLE", "DIRECTORY", "CANDIDATE" -> problem = null;
+                case "IDENTITY_MISSING", "IDENTITY_AMBIGUOUS" -> problem = WorkspaceCourses.Problem.OWNER_UNVERIFIED;
+                case "TERM_MISSING" -> problem = WorkspaceCourses.Problem.TERM_UNVERIFIED;
+            }
+        }
+
+        WorkspaceCourses.Result<WorkspaceCourses.Candidate> explain(
+                WorkspaceCourses.Result<WorkspaceCourses.Candidate> result) {
+            var hint = problem;
+            var reason = result.problem().orElse(null);
+            return hint != null && (reason == WorkspaceCourses.Problem.UNAVAILABLE
+                    || reason == WorkspaceCourses.Problem.MISMATCH) ? WorkspaceCourses.Result.failed(hint) : result;
+        }
+    }
 
     enum Slot {
         PUBLIC("mooc", "mooc", "中国大学 MOOC", "近代物理", null),
@@ -183,12 +224,27 @@ final class CourseConnectorHost implements AutoCloseable {
     }
 
     WorkspaceCourses.Candidate find(String section, UUID request) throws InputFailure, InterruptedException {
+        return find(section, request, new DirectoryHint());
+    }
+
+    WorkspaceCourses.Candidate find(String section, UUID request, DirectoryHint hint)
+            throws InputFailure, InterruptedException {
+        return find(section, request, hint, null);
+    }
+
+    boolean supportsOwnerArrival() {
+        var port = ports.get(Slot.PUBLIC.platform);
+        return !closed && port != null && port.supportsOwnerArrival();
+    }
+
+    WorkspaceCourses.Candidate find(String section, UUID request, DirectoryHint hint, Predicate<String> confirm)
+            throws InputFailure, InterruptedException {
         var slot = java.util.Arrays.stream(Slot.values()).filter(s -> s.section.equals(section)).findFirst()
                 .orElseThrow(() -> new InputFailure(INVALID_DATA));
         if (!includeSpoc && slot == Slot.CLASS) throw new InputFailure(INVALID_DATA);
         if (closed) throw new InterruptedException();
         var port = ports.get(slot.platform);
-        var match = port.match(slot);
+        var match = port.match(slot, hint, confirm);
         Instant now = clock.instant();
         pending.values().removeIf(old -> !now.isBefore(old.until()) || old.slot() == slot);
         if (pending.putIfAbsent(request, new Pending(slot, match, now.plusSeconds(120))) != null) {

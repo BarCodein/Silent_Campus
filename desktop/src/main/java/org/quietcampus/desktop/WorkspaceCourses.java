@@ -15,7 +15,10 @@ public interface WorkspaceCourses {
     record Candidate(UUID ticket, String course, String group) {
         @Override public String toString() { return "Candidate[private]"; }
     }
-    enum Problem { LOGIN_REQUIRED, UNAVAILABLE, MISMATCH, CANCELLED, NO_PREVIEW }
+    enum Problem {
+        LOGIN_REQUIRED, UNAVAILABLE, MISMATCH, CANCELLED, NO_PREVIEW,
+        HOME_REDIRECT, OWNER_UNVERIFIED, TERM_UNVERIFIED
+    }
 
     /** A lookup or preview returns either one value or a display-safe reason. */
     record Result<T>(Optional<T> value, Optional<Problem> problem) {
@@ -32,6 +35,12 @@ public interface WorkspaceCourses {
     /** Nonblocking, immutable, no browser or file I/O. */
     List<Option> options();
     CompletionStage<Result<Candidate>> find(String id, UUID request);
+    default boolean supportsOwnerArrival() { return false; }
+    /** Only for an explicit public MOOC directory lookup. The connector prompts on a worker thread. */
+    default CompletionStage<Result<Candidate>> findWithOwner(UUID request,
+                                                             java.util.function.Predicate<String> confirm) {
+        return java.util.concurrent.CompletableFuture.completedStage(Result.failed(Problem.UNAVAILABLE));
+    }
     CompletionStage<Result<Boolean>> confirm(UUID ticket, String expectedAccount);
     boolean canPreview(RawItem selected);
     CompletionStage<Result<String>> preview(Task task, RawItem selected, UUID request);

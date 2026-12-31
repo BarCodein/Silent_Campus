@@ -3,7 +3,9 @@ package org.quietcampus.app;
 import javafx.application.Platform;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 import org.junit.jupiter.api.Test;
@@ -12,7 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -44,17 +46,52 @@ class Round12WindowCheck {
             click("practice-run");
             until("deduplication", root -> contains(root, "本次新增完成 0 项"));
             var teacher = CourseConnectorHostTest.weeklyCourse(NOW.instant().plusSeconds(7200));
-            var second = StudyWindowCheck.personal(folder.resolve("courses"), NOW, List.of(teacher));
+            var redirect = new AtomicBoolean(true);
+            var connector = new CourseConnectorHost.PublicMooc(sink -> {
+                if (!redirect.compareAndSet(true, false)) return teacher;
+                var blocked = new StudyWindowCheck.SyntheticCourses("mooc");
+                blocked.failure = org.quietcampus.api.InputFailure.Reason.UNAVAILABLE;
+                sink.accept("HOME_302", 1);
+                return blocked;
+            }, (sink, confirm) -> {
+                if (!confirm.test("HOME_READY") || !confirm.test("DIRECTORY_READY")) {
+                    throw new java.util.concurrent.CancellationException();
+                }
+                return teacher;
+            });
+            var rootDir = folder.resolve("courses");
+            var second = StudyWindowCheck.personal(rootDir, NOW, List.of(connector));
             title = "QuietCampus";
             var courses = second.open();
             try {
                 courses.ready().toCompletableFuture().get(15, TimeUnit.SECONDS);
-                var api = second.courses().orElseThrow();
-                var identity = api.find("mooc", UUID.randomUUID()).toCompletableFuture()
-                        .get(5, TimeUnit.SECONDS).value().orElseThrow();
-                assertTrue(api.confirm(identity.ticket(), "合成账号").toCompletableFuture()
-                        .get(5, TimeUnit.SECONDS).value().orElseThrow());
                 click("来源");
+                openCourse();
+                until("redirect", root -> contains(root, "尚未判断登录状态"));
+                closeCourse();
+                openGuided();
+                click("owner-home");
+                until("cancel at directory", root -> root.lookup("#owner-directory") != null);
+                closeCourse();
+                openCourse();
+                until("review", root -> root.lookup("#course-account") != null);
+                closeCourse();
+                openGuided();
+                click("owner-home");
+                click("owner-directory");
+                until("manual review only", root -> contains(root, "本人核对已通过"));
+                until("confirm", root -> {
+                    if (!(root.lookup("#course-account") instanceof TextField name)) return false;
+                    var confirm = (Button) root.lookup("#confirm-course");
+                    name.setText("合成账号");
+                    assertTrue(confirm.isDisabled());
+                    ((CheckBox) root.lookup("#agree-course")).fire();
+                    assertFalse(confirm.isDisabled());
+                    confirm.fire();
+                    return true;
+                });
+                until("first sync", root -> contains(root, "2 项测验与作业，1 项进度未知"));
+                closeCourse();
                 click("mooc-assessments-toggle");
                 until("visible records", root -> contains(root, "第一周单元测验") && contains(root, "第一周作业")
                         && contains(root, "18:00 · 进度未知") && contains(root, "18:00 · 待完成"));
@@ -64,6 +101,18 @@ class Round12WindowCheck {
             } finally {
                 courses.close();
                 courses.closed().toCompletableFuture().get(10, TimeUnit.SECONDS);
+            }
+            var reopened = StudyWindowCheck.personal(rootDir, NOW, List.of(connector)).open();
+            try {
+                reopened.ready().toCompletableFuture().get(15, TimeUnit.SECONDS);
+                click("来源");
+                click("mooc-assessments-toggle");
+                until("reopened", root -> contains(root, "第一周单元测验") && contains(root, "第一周作业")
+                        && root.lookup("#mooc-assessments-toggle") instanceof Button b
+                        && b.getText().contains("测验 1 项 · 作业 1 项"));
+            } finally {
+                reopened.close();
+                reopened.closed().toCompletableFuture().get(10, TimeUnit.SECONDS);
             }
         } finally {
             demo.close();
@@ -77,6 +126,23 @@ class Round12WindowCheck {
     }
 
     private String title = "QuietCampus · 离线体验";
+
+    private void openGuided() throws Exception {
+        click("manage-courses");
+        title = "QuietCampus · 教学来源";
+        click("owner-mooc");
+    }
+
+    private void openCourse() throws Exception {
+        click("manage-courses");
+        title = "QuietCampus · 教学来源";
+        click("find-mooc");
+    }
+
+    private void closeCourse() throws Exception {
+        click("close-course");
+        title = "QuietCampus";
+    }
 
     private void click(String button) throws Exception {
         until(button, root -> {

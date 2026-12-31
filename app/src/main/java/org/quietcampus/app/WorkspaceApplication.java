@@ -72,7 +72,8 @@ final class WorkspaceApplication {
             var loader = WorkspaceApplication.class.getClassLoader();
             Class.forName("com.microsoft.playwright.Playwright", false, loader);
             Class.forName("com.microsoft.playwright.impl.driver.Driver", false, loader);
-            return List.of(new org.quietcampus.mooc.MoocConnector(),
+            return List.of(new CourseConnectorHost.PublicMooc(org.quietcampus.mooc.MoocConnector::withDiagnostics,
+                            org.quietcampus.mooc.MoocConnector::withOwnerArrival),
                     new org.quietcampus.yuketang.YuketangConnector());
         } catch (ClassNotFoundException | LinkageError missing) {
             return List.of();

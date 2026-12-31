@@ -453,8 +453,20 @@ final class PersonalHost implements WorkspaceHost {
 
         @Override public List<Option> options() { return teaching.options(); }
 
+        @Override public boolean supportsOwnerArrival() { return teaching.supportsOwnerArrival(); }
+
+        @Override public CompletionStage<Result<Candidate>> findWithOwner(UUID request,
+                                                                          java.util.function.Predicate<String> confirm) {
+            if (confirm == null || !supportsOwnerArrival()) return WorkspaceCourses.super.findWithOwner(request, confirm);
+            var hint = new CourseConnectorHost.DirectoryHint();
+            return requests.start(request, Optional.empty(), CourseConnectorHost.ARRIVAL_LIMIT,
+                    () -> teaching.find("mooc", request, hint, confirm)).thenApply(hint::explain);
+        }
+
         @Override public CompletionStage<Result<Candidate>> find(String id, UUID request) {
-            return requests.start(request, Optional.empty(), () -> teaching.find(id, request));
+            var hint = new CourseConnectorHost.DirectoryHint();
+            return requests.start(request, Optional.empty(), () -> teaching.find(id, request, hint))
+                    .thenApply(hint::explain);
         }
 
         @Override public CompletionStage<Result<Boolean>> confirm(UUID ticket, String expectedAccount) {

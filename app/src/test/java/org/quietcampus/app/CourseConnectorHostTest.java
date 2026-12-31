@@ -142,6 +142,72 @@ class CourseConnectorHostTest {
         return frame.tasks().stream().filter(t -> t.evidence().equals(List.of(item.key()))).findFirst().orElseThrow();
     }
 
+    @Test void publicLookupExplainsOnlyTheCurrentAttemptAndNeverOverridesLoginOrSuccess() throws Exception {
+        var signals = new java.util.concurrent.ConcurrentLinkedQueue<>(List.of(
+                "HOME_302", "IDENTITY_MISSING", "TERM_MISSING", "unknown", "HOME_302", "TERM_MISSING"));
+        var observed = new CourseConnectorHost.PublicMooc(sink -> {
+            sink.accept(signals.remove(), 1);
+            sink.accept("CLOSE", 1);
+            return mooc;
+        });
+        try (var host = start(List.of(observed, lesson))) {
+            screen.settled();
+            var courses = host.courses().orElseThrow();
+            mooc.failure = InputFailure.Reason.INVALID_DATA;
+            for (var expected : List.of(HOME_REDIRECT, OWNER_UNVERIFIED, TERM_UNVERIFIED, MISMATCH)) {
+                assertEquals(expected, get(courses.find("mooc", UUID.randomUUID())).problem().orElseThrow());
+            }
+            mooc.failure = InputFailure.Reason.LOGIN_REQUIRED;
+            assertEquals(LOGIN_REQUIRED, get(courses.find("mooc", UUID.randomUUID())).problem().orElseThrow());
+            mooc.failure = null;
+            var ticket = get(courses.find("mooc", UUID.randomUUID())).value().orElseThrow().ticket();
+            courses.cancel(ticket);
+            assertEquals(MISMATCH, get(courses.confirm(ticket, mooc.account)).problem().orElseThrow());
+            assertTrue(signals.isEmpty());
+            assertNull(mooc.opened);
+        }
+    }
+
+    @Test void guidedDirectoryIsExplicitAndIsNeverReusedForSyncOrRestart() throws Exception {
+        var arrivals = new AtomicInteger();
+        var assisted = new SyntheticCourses("mooc") {
+            @Override public Match match(Selection query) throws InputFailure, InterruptedException {
+                assertEquals("mooc", query.section());
+                assertEquals(java.time.Duration.ofMinutes(5), query.timeout());
+                return super.match(query);
+            }
+        };
+        var observed = new CourseConnectorHost.PublicMooc(sink -> mooc, (sink, prompt) -> {
+            arrivals.incrementAndGet();
+            assertTrue(prompt.test("HOME_READY"));
+            assertTrue(prompt.test("DIRECTORY_READY"));
+            return assisted;
+        });
+        try (var host = start(List.of(observed, lesson))) {
+            screen.settled();
+            var courses = host.courses().orElseThrow();
+            assertTrue(courses.supportsOwnerArrival());
+            var prompts = new java.util.ArrayList<String>();
+            var result = get(courses.findWithOwner(UUID.randomUUID(), prompts::add));
+            assertEquals(List.of("HOME_READY", "DIRECTORY_READY"), prompts);
+            assertNull(mooc.opened);
+            assertTrue(get(courses.confirm(result.value().orElseThrow().ticket(), mooc.account)).value().orElseThrow());
+            screen.settled();
+            assertFalse(courses.supportsOwnerArrival());
+            assertEquals(UNAVAILABLE, get(courses.findWithOwner(UUID.randomUUID(), prompts::add)).problem().orElseThrow());
+            assertEquals(CourseConnectorHost.LIMIT, mooc.opened.timeout());
+            assertNull(assisted.opened);
+        }
+        mooc.opened = null;
+        try (var restarted = start(List.of(observed, lesson))) {
+            screen.settled();
+            assertFalse(restarted.courses().orElseThrow().supportsOwnerArrival());
+            assertNotNull(mooc.opened);
+            assertNull(assisted.opened);
+            assertEquals(1, arrivals.get());
+        }
+    }
+
     @Test void publicCourseConfirmsNicknameButKeepsOwnerFingerprintAfterRestart() throws Exception {
         String label = "合成账号 · " + "af".repeat(16);
         mooc.account = label;

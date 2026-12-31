@@ -37,7 +37,12 @@ final class CourseRequests {
         };
     }
 
-    synchronized <T> CompletionStage<Result<T>> start(UUID id, Optional<SourceKey> source, Read<T> action) {
+    <T> CompletionStage<Result<T>> start(UUID id, Optional<SourceKey> source, Read<T> action) {
+        return start(id, source, CourseConnectorHost.LIMIT, action);
+    }
+
+    synchronized <T> CompletionStage<Result<T>> start(UUID id, Optional<SourceKey> source,
+                                                      java.time.Duration timeout, Read<T> action) {
         if (closed || pending.size() >= 2 || pending.containsKey(id)) {
             return CompletableFuture.completedStage(Result.failed(Problem.UNAVAILABLE));
         }
@@ -60,7 +65,7 @@ final class CourseRequests {
         });
         var request = new Running(source, work, () -> receipt.complete(Result.failed(Problem.CANCELLED)));
         pending.put(id, request);
-        receipt.orTimeout(CourseConnectorHost.LIMIT.toSeconds() + 1, TimeUnit.SECONDS)
+        receipt.orTimeout(timeout.toSeconds() + 1, TimeUnit.SECONDS)
                 .whenComplete((value, error) -> {
                     pending.remove(id, request);
                     if (error != null) {
