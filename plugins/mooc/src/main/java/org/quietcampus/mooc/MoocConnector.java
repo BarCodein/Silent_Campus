@@ -24,6 +24,7 @@ import static org.quietcampus.api.InputFailure.Reason.*;
 public final class MoocConnector implements CourseConnector {
     private static final Set<Path> BUSY = ConcurrentHashMap.newKeySet();
     private final Supplier<Pages> factory;
+    private final Supplier<Pages> boundLists;
     private final BiConsumer<String, Integer> sink;
     private final AtomicBoolean arrivalUsed;
 
@@ -51,6 +52,17 @@ public final class MoocConnector implements CourseConnector {
         return new MoocConnector(() -> new MoocBrowser(), java.util.Objects.requireNonNull(sink));
     }
 
+    /** Opt in only for pulls of an enrolled public course. Directory search, SPOC and
+     * question access keep their existing single-hop transport. */
+    public static MoocConnector forWorkspace(BiConsumer<String, Integer> sink) {
+        return forWorkspace(sink, null);
+    }
+
+    static MoocConnector forWorkspace(BiConsumer<String, Integer> sink, MoocBrowser.Replay replay) {
+        return new MoocConnector(() -> new MoocBrowser(replay), java.util.Objects.requireNonNull(sink),
+                () -> MoocBrowser.restore(replay));
+    }
+
     /** Explicit, single-use directory lookup only. Confirmation runs on the read
      * worker, first HOME_READY and then DIRECTORY_READY. Never used for pulls. */
     public static MoocConnector withOwnerArrival(BiConsumer<String, Integer> sink, Predicate<String> confirm) {
@@ -59,6 +71,7 @@ public final class MoocConnector implements CourseConnector {
 
     private MoocConnector(BiConsumer<String, Integer> sink, Predicate<String> confirm) {
         this.arrivalUsed = new AtomicBoolean();
+        this.boundLists = null;
         this.factory = () -> new MoocBrowser(null, (stage, ignored) -> confirm.test(stage));
         this.sink = sink;
     }
@@ -72,7 +85,12 @@ public final class MoocConnector implements CourseConnector {
     }
 
     MoocConnector(Supplier<Pages> factory, BiConsumer<String, Integer> sink) {
+        this(factory, sink, null);
+    }
+
+    private MoocConnector(Supplier<Pages> factory, BiConsumer<String, Integer> sink, Supplier<Pages> boundLists) {
         this.factory = factory;
+        this.boundLists = boundLists;
         this.sink = sink;
         this.arrivalUsed = null;
     }
@@ -181,6 +199,11 @@ public final class MoocConnector implements CourseConnector {
         }
 
         <T> T run(Path profile, Duration limit, Action<T> action) throws InputFailure, InterruptedException {
+            return run(profile, limit, factory, action);
+        }
+
+        <T> T run(Path profile, Duration limit, Supplier<Pages> create, Action<T> action)
+                throws InputFailure, InterruptedException {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             Signal.PROFILE.emit(sink, 1);
             var finished = new CountDownLatch(1);
@@ -188,7 +211,7 @@ public final class MoocConnector implements CourseConnector {
             var job = new FutureTask<T>(() -> {
                 available(BUSY.add(profile));
                 try {
-                    var pages = factory.get();
+                    var pages = create.get();
                     try (AutoCloseable cleanup = () -> {
                         pages.close();
                         Signal.CLOSE.emit(sink, 1);
@@ -269,7 +292,12 @@ public final class MoocConnector implements CourseConnector {
 
         @Override public Page pull(SourceKey key, Optional<String> cursor) throws InputFailure, InterruptedException {
             var b = binding(key);
-            return call.run(context.profile(), context.timeout(), pages ->
+            boolean enrolled = boundLists != null && b.section().equals("mooc")
+                    && key.equals(new SourceKey("mooc", "courses", "mooc"))
+                    && b.course().contains("近代物理")
+                    && b.group().matches(".+ · 开课 [A-Za-z0-9_-]{20}")
+                    && context.accountLabel().matches(".+ · [0-9a-f]{32}");
+            return call.run(context.profile(), context.timeout(), enrolled ? boundLists : factory, pages ->
                     refresh(pages, b).page(context, b, cursor));
         }
 

@@ -6,6 +6,7 @@ import com.microsoft.playwright.Route;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.quietcampus.api.CourseConnector.Selection;
+import org.quietcampus.api.CourseConnector;
 import org.quietcampus.api.InputFailure;
 import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
@@ -44,6 +45,7 @@ class MoocOwnerListTest {
     private String record = RECORD;
     private String html = HEADER + rows();
     private String address = LIST;
+    private String home = "<button>我的课程</button>";
     private String cancel = "";
     private String directory = DIRECTORY;
 
@@ -68,7 +70,7 @@ class MoocOwnerListTest {
         String url = route.request().url();
         requests.add(url);
         String body;
-        if (url.equals(HOME)) body = "<button>我的课程</button>";
+        if (url.equals(HOME)) body = home;
         else if (url.equals(CENTER)) body = directory;
         else if (url.equals(PANEL)) body = "{\"code\":0,\"result\":{\"list\":[" + record + "]}}";
         else if (url.equals(address)) body = html;
@@ -159,6 +161,55 @@ class MoocOwnerListTest {
         assertThrows(InputFailure.class, () -> read(first));
         html = duplicate;
         assertThrows(InputFailure.class, () -> read(first));
+    }
+
+    private CourseConnector.Session background(MoocOwnerList.Result prior) throws InputFailure {
+        var match = prior.match();
+        var binding = new CourseConnector.Binding(SOURCE, "mooc", match.course(), match.group(),
+                Set.of(CourseConnector.Access.TASKS, CourseConnector.Access.PREVIEW));
+        var connector = MoocConnector.forWorkspace((key, n) -> signals.add(key + "=" + n), this::serve);
+        home = "<button onclick=\"window.open('" + CENTER + "#/home/course')\">我的课程</button>";
+        requests.clear();
+        prompts.clear();
+        return connector.open(new CourseConnector.Context(profile, match.accountLabel(), List.of(binding),
+                selection(prior).clock(), Duration.ofSeconds(30)));
+    }
+
+    @Test void backgroundRefreshReusesTheImportedCursorAndSkipsContent() throws Exception {
+        var prior = read(null);
+        html = "<title>合成近代物理_中国大学MOOC</title><span>合成近代物理</span>" + html;
+        try (var session = background(prior)) {
+            var next = session.pull(SOURCE, prior.page().nextCursor());
+            assertEquals(prior.page(), next);
+            assertEquals(List.of(HOME, CENTER, PANEL, LIST), requests);
+            requests.clear();
+            html = html.replaceFirst("2026/12/01 08:00", "2026/12/09 13:00");
+            var changed = session.pull(SOURCE, next.nextCursor());
+            assertEquals(12, changed.items().size());
+            assertEquals(1, changed.items().stream().filter(item -> item.revision() == 2).count());
+            assertEquals(List.of(HOME, CENTER, PANEL, LIST), requests);
+            assertTrue(prompts.isEmpty());
+        }
+    }
+
+    @Test void backgroundRefreshStopsBeforeTheListOnWrongIdentityTermOrLogin() throws Exception {
+        var prior = read(null);
+        try (var session = background(prior)) {
+            directory = DIRECTORY.replace("id:1", "id:3");
+            assertThrows(InputFailure.class, () -> session.pull(SOURCE, prior.page().nextCursor()));
+            assertEquals(List.of(HOME, CENTER, PANEL), requests);
+            requests.clear();
+            directory = DIRECTORY;
+            record = RECORD.replace("\"id\":7", "\"id\":8");
+            assertThrows(InputFailure.class, () -> session.pull(SOURCE, prior.page().nextCursor()));
+            assertEquals(List.of(HOME, CENTER, PANEL), requests);
+            requests.clear();
+            home = "<button>登录/注册</button>";
+            var error = assertThrows(InputFailure.class, () -> session.pull(SOURCE, prior.page().nextCursor()));
+            assertEquals(InputFailure.Reason.LOGIN_REQUIRED, error.reason());
+            assertEquals(List.of(HOME), requests);
+            assertTrue(prompts.isEmpty());
+        }
     }
 
     @Test void revisionsAndPeerReviewUseTheOriginalStableIds() throws Exception {

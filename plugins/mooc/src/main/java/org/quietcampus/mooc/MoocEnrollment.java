@@ -35,9 +35,9 @@ final class MoocEnrollment implements AutoCloseable {
             return url.equals(SITE + "mooc/learn/" + slug + "/content?tid=" + termId);
         }
 
-        boolean assessment(String url) {
-            return url.equals(SITE + "mooc/learn/" + slug + "/assessments?tid=" + termId);
-        }
+        String assessmentUrl() { return SITE + "mooc/learn/" + slug + "/assessments?tid=" + termId; }
+
+        boolean assessment(String url) { return assessmentUrl().equals(url); }
 
         @Override public String toString() { return "Offering[redacted]"; }
     }
@@ -47,7 +47,7 @@ final class MoocEnrollment implements AutoCloseable {
         context.onResponse(listener);
     }
 
-    // The user confirms being signed in before any listener is installed.
+    // Install only after reaching the signed-in homepage, before opening the directory.
     static MoocEnrollment afterHome(BrowserContext context) throws InputFailure {
         var pages = context.pages().stream().filter(page -> page.url().equals(SITE)
                 || page.url().equals(SITE + "index.htm")).toList();

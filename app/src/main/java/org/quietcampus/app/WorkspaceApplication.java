@@ -72,7 +72,7 @@ final class WorkspaceApplication {
             var loader = WorkspaceApplication.class.getClassLoader();
             Class.forName("com.microsoft.playwright.Playwright", false, loader);
             Class.forName("com.microsoft.playwright.impl.driver.Driver", false, loader);
-            return List.of(new CourseConnectorHost.PublicMooc(org.quietcampus.mooc.MoocConnector::withDiagnostics,
+            return List.of(new CourseConnectorHost.PublicMooc(org.quietcampus.mooc.MoocConnector::forWorkspace,
                             org.quietcampus.mooc.MoocConnector::withOwnerArrival,
                             (selection, source, cursor, diagnostics, confirm) -> {
                                 var read = org.quietcampus.mooc.MoocOwnerList.read(

@@ -56,6 +56,9 @@ final class MoocBrowser implements Pages {
     private final Replay replay;
     private final BiPredicate<String, BrowserContext> arrival;
     private final boolean includeOwnerList;
+    private final boolean restoring;
+    private Page homePage;
+
     private MoocEnrollment directoryLoad;
     private MoocEnrollment.Offering offering;
     private BooleanSupplier cancelled = () -> false;
@@ -77,10 +80,15 @@ final class MoocBrowser implements Pages {
         return new MoocBrowser(replay, Objects.requireNonNull(arrival), true);
     }
 
+    static MoocBrowser restore(Replay replay) {
+        return new MoocBrowser(replay, null, true);
+    }
+
     private MoocBrowser(Replay replay, BiPredicate<String, BrowserContext> arrival, boolean includeOwnerList) {
         this.replay = replay;
         this.arrival = arrival;
         this.includeOwnerList = includeOwnerList;
+        this.restoring = includeOwnerList && arrival == null;
     }
 
     @Override public void cancellation(BooleanSupplier cancelled) { this.cancelled = cancelled; }
@@ -307,13 +315,13 @@ final class MoocBrowser implements Pages {
         driver = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
         check();
         var options = browserOptions(query, replay != null);
-        if (arrival != null) {
+        if (arrival != null || restoring) {
             require(publicCourse());
-            options.setHeadless(replay != null).setOffline(replay != null);
+            options.setHeadless(restoring || replay != null).setOffline(replay != null);
         }
         browser = driver.chromium().launchPersistentContext(query.profile(), options);
         browser.setDefaultTimeout(Math.min(25000, query.timeout().toMillis()));
-        if (arrival != null) {
+        if (arrival != null || restoring) {
             if (replay != null) browser.route("**/*", replay);
             return ownerDirectory();
         }
@@ -417,6 +425,76 @@ final class MoocBrowser implements Pages {
         return original;
     }
 
+    // Use the official homepage for an existing, independently verified enrollment.
+    // Never create a binding, handle authentication, visit course content or enter a task.
+    private void restoreHome() throws InputFailure, InterruptedException {
+        require(publicCourse() && query.courseHint().contains("近代物理")
+                && query.expectedAccount().isPresent() && query.groupHint().isPresent());
+        check();
+        homePage = browser.newPage();
+        homePage.navigate(HOME, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+        var mine = named(homePage, AriaRole.BUTTON, "我的课程");
+        homePage.waitForCondition(() -> challenge(homePage) || mine.isVisible() || login(homePage)
+                || !(HOME.equals(homePage.url()) || (HOME + "index.htm").equals(homePage.url())));
+        check();
+        require(HOME.equals(homePage.url()) || (HOME + "index.htm").equals(homePage.url()));
+        require(!challenge(homePage));
+        if (!mine.isVisible() || login(homePage)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        require(mine.count() == 1 && MoocIdentity.ownerMarker(homePage, query.expectedAccount().orElseThrow()) >= 0);
+        visible(SHELL_VISIBLE);
+    }
+
+    private void restoreDirectory() throws InputFailure, InterruptedException {
+        check();
+        named(homePage, AriaRole.BUTTON, "我的课程").click();
+        browser.waitForCondition(() -> browser.pages().stream().anyMatch(this::ownedCenter));
+        var centers = browser.pages().stream().filter(this::ownedCenter).toList();
+        require(centers.size() == 1);
+        var page = centers.getFirst();
+        page.waitForCondition(() -> challenge(page) || loginVisible(page)
+                || links(page, query.courseHint()).count() > 0);
+        check();
+        require(!challenge(page) && ownedCenter(page));
+        if (loginVisible(page)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        visible(LIST_VISIBLE);
+    }
+
+    private Page restoreList(Binding binding) throws InputFailure, InterruptedException {
+        check();
+        require(query.groupHint().orElseThrow().equals(offering.group())
+                && query.courseHint().equals(binding.course())
+                && original.account().equals(query.expectedAccount().orElseThrow()));
+        var destination = offering.assessmentUrl();
+        var page = browser.newPage();
+        page.navigate(destination, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+        require(offering.assessment(page.url()));
+        page.waitForCondition(() -> !offering.assessment(page.url()) || challenge(page) || loginVisible(page)
+                || assessmentLabels(page) == 2 && (page.getByText("截止时间").first().isVisible()
+                || page.getByText("老师还没有发布测试和作业", new Page.GetByTextOptions().setExact(true)).isVisible()));
+        check();
+        require(offering.assessment(page.url()) && !challenge(page));
+        if (loginVisible(page)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        // Account for deferred rendering without depending on third-party analytics.
+        page.waitForCondition(new BooleanSupplier() {
+            private int previous = -1;
+            private long since;
+
+            @Override public boolean getAsBoolean() {
+                if (!running() || !offering.assessment(page.url()) || challenge(page) || loginVisible(page)) return true;
+                int count = blocks(page, false).count();
+                if (count != previous) {
+                    previous = count;
+                    since = System.nanoTime();
+                }
+                return System.nanoTime() - since >= 800_000_000L;
+            }
+        });
+        check();
+        require(offering.assessment(page.url()) && !challenge(page));
+        if (loginVisible(page)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        return page;
+    }
+
     private void confirmArrival(String stage) throws InputFailure, InterruptedException {
         check();
         boolean confirmed = arrival.test(stage, browser);
@@ -438,12 +516,14 @@ final class MoocBrowser implements Pages {
     private Directory ownerDirectory() throws InputFailure, InterruptedException {
         check();
         Signal.HOME.emit(sink, 1);
-        confirmArrival("HOME_READY");
+        if (restoring) restoreHome();
+        else confirmArrival("HOME_READY");
         browser.waitForCondition(() -> browser.pages().stream().anyMatch(p ->
                 p.url().equals(HOME) || p.url().equals(HOME + "index.htm")));
         directoryLoad = MoocEnrollment.afterHome(browser);
         DIRECTORY.emit(sink, 1);
-        confirmArrival("DIRECTORY_READY");
+        if (restoring) restoreDirectory();
+        else confirmArrival("DIRECTORY_READY");
         if (!includeOwnerList) isolateOwnerWindow();
         // The owner can open a new tab while the worker waits for confirmation.
         // Let Playwright dispatch the pending navigation and directory response.
@@ -970,13 +1050,14 @@ final class MoocBrowser implements Pages {
     private MoocSnapshot ownerTasks(Binding binding) throws InputFailure, InterruptedException {
         require(offering != null && offering.group().equals(binding.group()) && binding.section().equals("mooc"));
         var before = Set.copyOf(browser.pages());
-        confirmArrival("LIST_READY");
+        Page requested = restoring ? restoreList(binding) : null;
+        if (!restoring) confirmArrival("LIST_READY");
         isolateOwnerWindow();
         check();
         var added = browser.pages().stream().filter(page -> !before.contains(page)).toList();
         require(added.size() == 1 && browser.pages().stream().filter(this::ownedCenter).toList().equals(List.of(center)));
         course = added.getFirst();
-        require(course.opener() == center && offering.assessment(course.url()));
+        require((restoring ? course == requested : course.opener() == center) && offering.assessment(course.url()));
         course.route("**/*", Route::abort);
         center.route("**/*", Route::abort);
         assessmentDocument = course.url();

@@ -1,5 +1,21 @@
 # 中国大学 MOOC 与 SPOC 交接
 
+## 已绑定公开课的后台清单同步
+
+在带网页组件的个人工作区，用户从「来源 → 管理教学来源 → 本人打开并读取清单」确认导入。之后工作区使用 `MoocConnector.forWorkspace`，已启用的近代物理公开课由原调度器调用 `Session.pull`。启动和定时刷新都走同一入口。在来源页检查上次成功时间和清单数量。暂停后不再安排拉取。
+
+- 现场先复现同一课名显示两次被拒的问题。修复后用户在应用确认导入，本机显示 12 项，进度均未知。旧辅助工具曾用浏览器标题复核，正式清单现在也对重复标题做整段匹配。
+- 一次独立进程实验在退出应用后从本地加密库恢复 12 项和原游标。使用已有专用 Chrome 会话，官网自行恢复登录。程序在首页选择「我的课程」，再按第十三轮验证的选课记录核对本人、唯一目标和开课期，直接读取对应的折叠清单。新进程无人工交互，测验 6、作业 6、截止 12，游标一致。未写入清单或修改绑定，专用浏览器已释放。此实验验证了读取路径，正式应用连续轮询和会话过期后的实站表现仍待验。
+- 网络范围有变化。仅工作区指定的已绑定清单走浏览器原生加载，官网可能进行正常登录跳转及资源请求，不再由逐跳拦截器代发这些页面的请求。仅在登录后的首页安装目录读取器，程序不读取登录凭据，不操作登录或验证控件。账号、课期和清单仍须匹配，读取前断开该上下文的网络并复读。首次自动找课、SPOC、题面读取不使用这条路径。登录失效时仍需本人操作。
+- 与 [第十四轮记录](../../docs/agents/round14/agent-b/REPORT.md) 中的旧入口区分。定向测试用 PowerShell 运行以下命令，使用断网临时浏览器及合成库，真实窗口须另行授权。
+
+```powershell
+$env:MAVEN_ARGS='-Dtest=MoocOwnerListTest#background*+repeatedCourseCaptionNeedsTheSameCourseInTheDocumentTitle,MoocConnectorTest,MoocDirectoryTest#matchedEnrollmentAllowsOnlyItsExactCourseAndTerm+explicitOwnerArrivalUsesOnlyDirectoryAndDoesNotBecomeAPull+unreviewedRedirectIsBlockedBeforeAnyOtherSection,CourseConnectorHostTest -Dsurefire.failIfNoSpecifiedTests=false'
+& ./tools/dev.ps1 test -Module app -CourseWeb -Offline
+```
+
+插件 18 项、主程序 22 项通过，失败和跳过均为 0。包含原游标重放、改期只升一项修订、错账号、换期及登录失效时不打开清单。
+
 ## 第五轮 · 公开课入口和跳转
 
 D52-r2 由 B 复核，插件 75 项、公共契约 13 项通过，另做 6 项增量复验。浏览器在读取官方页面及其允许资源时均先检查响应。可疑跳转停在下一次请求之前。独立回环测试中，脚本重定向的禁止目标收到请求数从 1 降到 0。一次短暂的登录提示不足以判定掉线。详见[交付](../../docs/agents/round5/agent-d/REPORT.md)和[B 现场记录](../../docs/agents/round5/agent-b/REPORT.md)。
