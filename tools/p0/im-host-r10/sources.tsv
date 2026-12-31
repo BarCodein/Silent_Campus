@@ -1,0 +1,16 @@
+file	gitBlob	url
+watcher.py	67e1d4fb52d1d107c6e22ab54d22b93f6acbb359	https://github.com/PepsiColaya/wechat-notifier/blob/d9b9ae2e3d6e669bcb275798414dc951c92e711d/watcher.py
+inbox/InboxNotificationListenerService.kt	1fad8233fbb1afed0dbca65adaf25fec0a7e8d68	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/main/java/com/local/unifiedinbox/collector/InboxNotificationListenerService.kt
+inbox/BootReceiver.kt	9ca8923248ca8f419c8cc075d60f6bc40c4c95fe	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/main/java/com/local/unifiedinbox/boot/BootReceiver.kt
+inbox/Rule.kt	04bc246ec8459fdaa4a9d22db567048fe2f3f0c7	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/main/java/com/local/unifiedinbox/model/Rule.kt
+inbox/Messages.kt	e00ddf3ffe3e3e1e1e13f1234baa85f46d9b1980	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/main/java/com/local/unifiedinbox/model/Messages.kt
+inbox/RuleEngine.kt	a00d9fe4133da21ef46e36e855ef09114d56a4a0	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/main/java/com/local/unifiedinbox/rules/RuleEngine.kt
+inbox/MessageKeys.kt	82e2f42758a3129d92635a9141427f5026a95491	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/main/java/com/local/unifiedinbox/rules/MessageKeys.kt
+inbox/NotificationParser.kt	19d859e4faedcd537d56d788fe0bbde679ac88c9	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/main/java/com/local/unifiedinbox/collector/NotificationParser.kt
+inbox/MessageKeysTest.kt	c49d320f3d3d34f5dc6392b31f07a31e47281d79	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/test/java/com/local/unifiedinbox/rules/MessageKeysTest.kt
+inbox/RuleEngineTest.kt	8c148fe4ea8db486262d9fe27ec617484b37f5d6	https://github.com/North-latitude/wechat-qq-inbox/blob/161893d8af7e97e94fe1ad72f02ab5d21213d0a0/android/app/src/test/java/com/local/unifiedinbox/rules/RuleEngineTest.kt
+qq/codec.ts	5bc1f0acdcbf5010437ac6c2ff852a90ad8a436f	https://github.com/tencent-connect/qqbot-nodejs/blob/04a64a9b3d287c342df66510529af62dea333fe6/src/protocol/gateway/codec.ts
+qq/constants.ts	d677e6b8e85c73ed74090b97856f3e22e3152833	https://github.com/tencent-connect/qqbot-nodejs/blob/04a64a9b3d287c342df66510529af62dea333fe6/src/protocol/gateway/constants.ts
+qq/event-dispatcher.ts	7a54fa6bbc5c683a4aa279ab0a32ca428cae7802	https://github.com/tencent-connect/qqbot-nodejs/blob/04a64a9b3d287c342df66510529af62dea333fe6/src/protocol/gateway/event-dispatcher.ts
+qq/mention-gate.ts	1b72ab5ed265248b94aa2b308e3ef2b91a16041d	https://github.com/tencent-connect/qqbot-nodejs/blob/04a64a9b3d287c342df66510529af62dea333fe6/src/middleware/mention-gate.ts
+qq/types.ts	c21b5419a6b1abe9b484f9f5cddcd815c4c93d5c	https://github.com/tencent-connect/qqbot-nodejs/blob/04a64a9b3d287c342df66510529af62dea333fe6/src/middleware/types.ts
