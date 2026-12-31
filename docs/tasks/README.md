@@ -1,5 +1,7 @@
 # 开发任务索引
 
+**[第十一轮验收](../agents/round11/agent-a/REPORT.md)**　已归档。MOOC 新版清单入口离线通过，真实读取待验。微信与 QQ 暂缓接入。[硬笔样张](../research/paper-r11.md)供选型。按[影响范围验收](../agents/round11/ACCEPTANCE.md)。
+
 **[第十轮验收](../agents/round10/agent-a/REPORT.md)**　已归档。MOOC 窗口时序与期次复核离线通过。微信、QQ 按用户选择先验证纯电脑安卓模拟器，未装机。手写两款共十二档及断连统计[见样张研究](../research/paper-r10.md)。
 
 **[第九轮验收](../agents/round9/agent-a/REPORT.md)**　[本轮已关闭](../agents/round9/README.md)。MOOC 已修复地址和嵌套卡片的识别，自动认证与完整期次待实测。微信仅核对一个窗口的控件，未发测试消息。QQ 和微信均只在合成场景验证过弹窗。硬笔字体对照及运笔实验已出样，正式渲染未变。
