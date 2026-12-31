@@ -1,5 +1,7 @@
 # 开发任务索引
 
+**[第十四轮验收](../agents/round14/agent-a/REPORT.md)**　已归档。MOOC 本人同窗导入已通过合成联测，自动恢复仍受阻，实站绑定待本人确认。[笔画对照](../research/pen-mix-r14.md) · [吞吐与缓存](../research/pen-speed-r14.md) · [Holograph 复现与目录隔离事件](../research/holograph-r14.md)
+
 **[第十三轮验收](../agents/round13/agent-a/REPORT.md)**　已归档。MOOC 本人辅助已核清同期开课、12 项清单及截止，自动恢复和正式实站绑定待验。合成题面与模拟回执已联调。[手写数学公式对照](../research/formula-r13.md)仅供选型。
 
 **[第十二轮验收](../agents/round12/agent-a/REPORT.md)**　已归档。MOOC 本人辅助读取 10 条，真实全量仍待验证。离线名单、解答适配和批量执行通过。[手写生成模型对照](../research/handwriting-r12.md)仅供选型。
