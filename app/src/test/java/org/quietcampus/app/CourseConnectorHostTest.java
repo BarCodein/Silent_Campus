@@ -361,6 +361,9 @@ class CourseConnectorHostTest {
             var data = screen.settled();
             var item = data.items().stream().filter(MoocDelegation::eligible).findFirst().orElseThrow();
             assertEquals(WorkspaceCourses.Exercise.ELIGIBLE, api.exercise(item));
+            var third = data.items().stream().filter(BoundExerciseCheck::thirdWeek).findFirst().orElseThrow();
+            assertEquals(WorkspaceCourses.Exercise.UNAVAILABLE, api.exercise(third));
+            assertFalse(get(api.enrollExercise(third)));
             assertFalse(get(api.enrollExercise(data.items().stream()
                     .filter(i -> i.kind() == RawItem.Kind.ASSIGNMENT).findFirst().orElseThrow())));
             assertEquals(0, runs.get());

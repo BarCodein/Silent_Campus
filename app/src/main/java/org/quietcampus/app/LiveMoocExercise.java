@@ -26,13 +26,15 @@ final class LiveMoocExercise implements MoocDelegation.Session {
         Clock clock = context.clock();
         var solver = new DeepSeekStudy();
         var queue = new MoocDelegation(db, clock, solver::solveExercise, diagnostics);
-        MoocDelegation.Open open = () -> new LiveMoocExercise(MoocExercise.open(context, selected, diagnostics));
-        if (reconcile) return queue.reconcile(selected, open);
+        if (reconcile) return queue.reconcile(selected,
+                () -> new LiveMoocExercise(MoocExercise.open(context, selected, diagnostics)));
         if (permit == null || !solver.exerciseAvailable()) {
             diagnostics.accept("MODEL_UNAVAILABLE", 1);
             return new MoocDelegation.Decision(MoocDelegation.Result.MANUAL, false);
         }
-        return queue.run(selected, permit, active, open);
+        return queue.run(selected, permit, active, () -> new LiveMoocExercise(permit.thirdWeekAttempt()
+                ? MoocExercise.openThirdWeekAttempt(context, selected, diagnostics)
+                : MoocExercise.open(context, selected, diagnostics)));
     }
 
     @Override public String id() { return exercise.id(); }

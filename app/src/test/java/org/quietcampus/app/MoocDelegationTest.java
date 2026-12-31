@@ -33,6 +33,36 @@ final class MoocDelegationTest {
     @TempDir Path root;
     private int sends;
 
+    @Test void thirdWeekLookupIsNotAnExecutionPermit() throws Exception {
+        assertFalse(BoundExerciseCheck.thirdWeek(quiz));
+        for (String title : List.of("第三周单元测试", "第３周：单元测验", "第 3 周 单元测试")) {
+            var item = named(quiz.key(), RawItem.Kind.QUIZ, title);
+            assertTrue(BoundExerciseCheck.thirdWeek(item));
+            assertFalse(MoocDelegation.eligible(item));
+        }
+        var spoc = new ItemKey(CourseConnectorHost.Slot.CLASS.source, "other");
+        assertFalse(BoundExerciseCheck.thirdWeek(named(spoc, RawItem.Kind.QUIZ, "第三周单元测试")));
+        assertFalse(BoundExerciseCheck.thirdWeek(named(quiz.key(), RawItem.Kind.ASSIGNMENT, "第三周单元测试")));
+        assertFalse(BoundExerciseCheck.thirdWeek(named(quiz.key(), RawItem.Kind.QUIZ, "第三周单元测试补考")));
+        try (var db = create()) {
+            var history = queue(db);
+            assertTrue(history.previous(quiz).isEmpty());
+            var item = named(quiz.key(), RawItem.Kind.QUIZ, "第三周单元测试");
+            assertEquals(MANUAL, history.run(item, null, () -> true, () -> fail()).result());
+            assertEquals(MANUAL, history.run(item, permit, () -> true, () -> fail()).result());
+            var specific = MoocDelegation.Permit.forThirdWeek(item, permit.until());
+            assertEquals(MANUAL, history.run(quiz, specific, () -> true, () -> fail()).result());
+            assertThrows(IllegalArgumentException.class, () -> MoocDelegation.Permit.forThirdWeek(quiz, permit.until()));
+            assertTrue(history.previous(item).isEmpty());
+            assertEquals(0, sends);
+        }
+    }
+
+    private RawItem named(ItemKey key, RawItem.Kind kind, String title) {
+        return new RawItem(key, quiz.revision(), kind, title, quiz.body(),
+                quiz.observedAt(), quiz.dueAt(), quiz.progress());
+    }
+
     private PrivateWorkspace create() throws Exception {
         java.nio.file.Files.writeString(root.resolve("reviews-v1.json"),
                 "{\"version\":1,\"count\":0,\"microYuan\":0,\"uncertain\":0}");
@@ -57,6 +87,41 @@ final class MoocDelegationTest {
             };
         });
         return new MoocDelegation(db, clock, model::solveExercise, (label, count) -> {});
+    }
+
+    @Test void thirdWeekStopsAtAnUnverifiedPaperAndDoesNotReopenAfterRestart() throws Exception {
+        var item = new RawItem(new ItemKey(quiz.key().source(), "other-week"), 2, RawItem.Kind.QUIZ,
+                "第三周单元测试", "课程", clock.instant(), quiz.dueAt(), RawItem.Progress.UNKNOWN);
+        var specific = MoocDelegation.Permit.forThirdWeek(item, permit.until());
+        try (var db = create()) {
+            db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
+                    SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
+            var history = queue(db);
+            var page = new Page(); // returns a target belonging to the previous week
+            assertEquals(MANUAL, history.run(item, specific, () -> true, () -> page).result());
+            assertEquals(1, page.starts);
+            assertEquals(0, sends);
+            assertEquals(0, page.writes);
+            assertTrue(history.previous(quiz).isEmpty());
+        }
+        try (var db = PrivateWorkspace.openExisting(root.resolve("demo.qc"), key)) {
+            var history = queue(db);
+            assertEquals(Optional.of(MANUAL), history.previous(item));
+            assertEquals(MANUAL, history.run(item, specific, () -> true, () -> fail()).result());
+        }
+    }
+
+    @Test void detailsOnlySessionCannotConsumeAnAttemptEvenWhenAnExecutionPermitExists() throws Exception {
+        try (var db = create()) {
+            var history = queue(db);
+            var page = new Page();
+            page.readOnly = true;
+            assertEquals(MANUAL, history.run(quiz, permit, () -> true, () -> page).result());
+            assertTrue(history.previous(quiz).isEmpty());
+            assertEquals(0, page.starts);
+            assertEquals(0, sends);
+            assertEquals(0, page.writes);
+        }
     }
 
     @Test void oneUseAndUnknownSurviveRestartAndOnlyIndependentReceiptReportsOnce() throws Exception {
@@ -106,7 +171,7 @@ final class MoocDelegationTest {
 
     private final class Page implements MoocDelegation.Session {
         private final Target target = new Target(quiz.key(), quiz.revision(), "attempt-private");
-        private boolean verified, change;
+        private boolean verified, change, readOnly;
         private int starts, reads, writes;
         private String prompt = "一加一等于多少";
         private UUID staged;
@@ -122,7 +187,7 @@ final class MoocDelegationTest {
             return new Sheet(target, List.of(new Question("private-question", Kind.SINGLE, prompt,
                     change && reads++ > 0 ? List.of(b, a) : List.of(a, b))));
         }
-        public Set<String> supportedActions() { return Set.of(MoocDelegation.SUBMIT); }
+        public Set<String> supportedActions() { return readOnly ? Set.of() : Set.of(MoocDelegation.SUBMIT); }
         public void stage(UUID operation, QuizDraft draft, Runnable guard) {
             guard.run();
             staged = operation;

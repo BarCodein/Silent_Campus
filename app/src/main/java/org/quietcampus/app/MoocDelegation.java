@@ -34,7 +34,14 @@ final class MoocDelegation {
 
     enum Result { MANUAL, CHECK_PLATFORM, COMPLETED }
     record Decision(Result result, boolean newReport) {}
-    record Permit(ItemKey item, long revision, Instant until) {
+    record Permit(ItemKey item, long revision, Instant until, boolean thirdWeekAttempt) {
+        Permit(ItemKey item, long revision, Instant until) {
+            this(item, revision, until, false);
+        }
+        static Permit forThirdWeek(RawItem selected, Instant until) {
+            if (!thirdWeek(selected)) throw new IllegalArgumentException("Wrong exercise");
+            return new Permit(selected.key(), selected.revision(), until, true);
+        }
         @Override public String toString() { return "Permit[private]"; }
     }
     interface Session extends QuizDiscovery, ActionOutput, AutoCloseable {
@@ -67,9 +74,16 @@ final class MoocDelegation {
 
     // Scope of the pilot. The adapter must independently verify owner, offering, item and no-score status.
     static boolean eligible(RawItem item) {
+        return publicQuiz(item) && item.title().matches("第\\s*[二2２]\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
+    }
+
+    static boolean thirdWeek(RawItem item) {
+        return publicQuiz(item) && item.title().matches("(?U)第\\s*[三3３]\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
+    }
+
+    private static boolean publicQuiz(RawItem item) {
         return item.kind() == RawItem.Kind.QUIZ && item.key().source().equals(CourseConnectorHost.Slot.PUBLIC.source)
-                && item.revision() > 0 && item.dueAt().isPresent()
-                && item.title().matches("第\\s*[二2２]\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
+                && item.revision() > 0 && item.dueAt().isPresent();
     }
 
     private static UUID id(String label, RawItem item) {
@@ -113,7 +127,8 @@ final class MoocDelegation {
 
     Decision run(RawItem item, Permit permit, BooleanSupplier active, Open open) {
         var manual = new Decision(Result.MANUAL, false);
-        if (permit == null || !eligible(item)) return manual;
+        if (permit == null || !(permit.thirdWeekAttempt() ? thirdWeek(item) : eligible(item))
+                || !clock.instant().isAfter(item.dueAt().orElseThrow())) return manual;
         var pending = entry(item);
         var existing = journal.find(pending.operationId());
         if (existing.isPresent()) return new Decision(outcome(existing.get(), pending), false);
@@ -123,21 +138,29 @@ final class MoocDelegation {
         } catch (SecurityException stale) {
             return manual;
         }
-        // Consume the exact permit before opening an attempt, even if the VM dies before solving.
-        if (!journal.reserve(pending)) return new Decision(Result.CHECK_PLATFORM, false);
         var request = new ActionOutput.Request(pending.operationId(), item.key(), SUBMIT, Map.of());
+        boolean reserved = false;
         var status = NOT_SENT;
         try (var session = open.open()) {
             if (!"mooc".equals(session.id()) || session.origin() != CampusPlugin.Origin.LIVE) {
                 throw new SecurityException("Unexpected exercise provider");
             }
+            // Opening list details is read-only. A status reader must never use up an attempt.
+            if (!session.supportedActions().contains(SUBMIT)) {
+                diagnostics.accept("DETAILS_ONLY", 1);
+                return manual;
+            }
             try (var catalog = new PluginCatalog(List.of(session))) {
                 catalog.enable("mooc");
                 guard.run();
+                // Reserve once, before begin can click through, including after a delayed open.
+                if (!journal.reserve(pending)) return new Decision(Result.CHECK_PLATFORM, false);
+                reserved = true;
                 session.begin(guard);
                 diagnostics.accept("ATTEMPT_STARTED", 1);
                 guard.run();
                 var target = QuizDiscovery.checked(session, item).orElseThrow();
+                diagnostics.accept("TARGET_VERIFIED", 1);
                 var original = catalog.readQuiz(target, CampusPlugin.Origin.LIVE);
                 diagnostics.accept("QUESTIONS", original.questions().size());
                 for (var q : original.questions()) {
@@ -147,6 +170,7 @@ final class MoocDelegation {
                     }
                 }
                 if (original.questions().isEmpty()) throw new IllegalStateException("Empty sheet");
+                diagnostics.accept("PLAIN_QUESTIONS", original.questions().size());
                 var exchange = new QuizExchange(original, UUID.randomUUID());
                 guard.run();
                 var answer = solver.solve(exchange, MAX_MICRO_YUAN, guard);
@@ -156,7 +180,8 @@ final class MoocDelegation {
                     throw new IllegalStateException("Attempt changed");
                 }
                 var draft = exchange.draft(answer, catalog.readQuiz(target, CampusPlugin.Origin.LIVE));
-                if (draft.values().isEmpty() || draft.values().stream().anyMatch(v -> !(v instanceof QuizDraft.Select))
+                if (draft.values().size() != original.questions().size()
+                        || draft.values().stream().anyMatch(v -> !(v instanceof QuizDraft.Select))
                         || !session.supportedActions().contains(SUBMIT)) {
                     throw new IllegalStateException("Cannot submit a partial or unsupported sheet");
                 }
@@ -175,12 +200,13 @@ final class MoocDelegation {
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            return new Decision(Result.CHECK_PLATFORM, false);
+            return reserved ? new Decision(Result.CHECK_PLATFORM, false) : manual;
         } catch (StudyAssistant.Failure failure) {
             diagnostics.accept("MODEL_STOP_" + failure.reason().name(), 1);
         } catch (InputFailure | RuntimeException | LinkageError failure) {
-            diagnostics.accept("EXERCISE_STOP", 1);
+            diagnostics.accept(reserved ? "EXERCISE_STOP" : "DETAIL_STOP", 1);
         }
+        if (!reserved) return manual;
         var saved = journal.transition(pending, status);
         return new Decision(outcome(saved, pending), saved.status() == CONFIRMED);
     }
@@ -198,7 +224,7 @@ final class MoocDelegation {
 
     // Separate read-only route. Never re-enters begin, solver, stage or execute.
     Decision reconcile(RawItem item, Open open) throws InputFailure, InterruptedException {
-        if (!eligible(item) || !current(item)) return new Decision(Result.MANUAL, false);
+        if ((!eligible(item) && !thirdWeek(item)) || !current(item)) return new Decision(Result.MANUAL, false);
         var expected = entry(item);
         var saved = journal.find(expected.operationId()).orElseThrow();
         if (!saved.binding().equals(expected.binding()) || !saved.effectKey().equals(expected.effectKey())

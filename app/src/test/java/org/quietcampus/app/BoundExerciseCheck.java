@@ -7,16 +7,22 @@ import org.quietcampus.storage.PrivateWorkspace;
 import java.time.Clock;
 import java.time.Duration;
 
-/** Manually invoked, one named exercise only. No sync, credential export or automatic retry. */
+/** List details only. This entry point has no execution permit or solver. */
 public final class BoundExerciseCheck {
     private BoundExerciseCheck() {}
 
-    public static void main(String[] args) {
-        if (args.length != 1 || !"--status-only".equals(args[0])) return;
-        run(null);
+    static boolean thirdWeek(RawItem item) {
+        return MoocDelegation.thirdWeek(item);
     }
 
-    static void run(java.time.Instant consentEnd) {
+    public static void main(String[] args) {
+        if (args.length != 1) return;
+        java.util.function.Predicate<RawItem> target = switch (args[0]) {
+            case "--week3-status-only" -> BoundExerciseCheck::thirdWeek;
+            case "--status-only" -> MoocDelegation::eligible;
+            default -> null;
+        };
+        if (target == null) return;
         try {
             var vault = PersonalVault.currentUser();
             var clock = Clock.systemDefaultZone();
@@ -30,7 +36,7 @@ public final class BoundExerciseCheck {
                 CourseConnectorHost.checkProfile(profile);
                 var match = slot.checked(slot.selection(profile, java.util.Optional.empty(), clock),
                         new CourseConnector.Match(fields[0], fields[1], fields[2]));
-                var items = db.inbox().items(slot.source).stream().filter(MoocDelegation::eligible).toList();
+                var items = db.inbox().items(slot.source).stream().filter(target).toList();
                 System.out.println("BOUND_TARGETS=" + items.size());
                 if (items.size() != 1) throw new IllegalStateException();
                 var context = new CourseConnector.Context(profile, match.accountLabel(),
@@ -40,17 +46,6 @@ public final class BoundExerciseCheck {
                         System.out.println(name + "=" + count);
                     }
                 };
-                if (consentEnd != null) {
-                    var item = items.getFirst();
-                    if (!consentEnd.isAfter(clock.instant()) || consentEnd.isAfter(clock.instant().plusSeconds(900))) {
-                        throw new IllegalArgumentException();
-                    }
-                    var permit = new MoocDelegation.Permit(item.key(), item.revision(), consentEnd);
-                    var result = LiveMoocExercise.run(db, context, item, permit,
-                            () -> clock.instant().isBefore(consentEnd), diagnostics, false);
-                    System.out.println("DECISION=" + result.result());
-                    return;
-                }
                 try (var session = org.quietcampus.mooc.MoocExercise.open(context, items.getFirst(), diagnostics)) {
                     if (session == null) throw new IllegalStateException();
                     System.out.println("STATUS_OPEN=1");

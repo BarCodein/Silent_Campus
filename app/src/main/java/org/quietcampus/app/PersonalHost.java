@@ -454,6 +454,7 @@ final class PersonalHost implements WorkspaceHost {
         private volatile UUID ownerRequest;
         private record ExerciseRow(RawItem item, Exercise status) {}
         private volatile ExerciseRow exerciseRow;
+        private volatile ExerciseRow thirdWeekHistory;
         private volatile UUID exerciseRequest;
         private final MoocDelegation history = new MoocDelegation(db, clock,
                 new DeepSeekStudy()::solveExercise, (label, count) -> {});
@@ -476,6 +477,17 @@ final class PersonalHost implements WorkspaceHost {
 
         void observeExercise(List<RawItem> items) {
             if (exerciseRequest != null) return;
+            // An external one-shot run can leave a result, never a reusable enrollment.
+            var third = items.stream().filter(MoocDelegation::thirdWeek).limit(2).toList();
+            var priorThird = thirdWeekHistory;
+            if (third.size() != 1 || !teaching.hasPublicExercise()) {
+                thirdWeekHistory = null;
+            } else if (priorThird == null || !priorThird.item().equals(third.getFirst())) {
+                var selected = third.getFirst();
+                var status = history.previous(selected).map(result -> Exercise.valueOf(result.name()))
+                        .orElse(Exercise.UNAVAILABLE);
+                thirdWeekHistory = new ExerciseRow(selected, status);
+            }
             var matches = items.stream().filter(MoocDelegation::eligible).limit(2).toList();
             if (matches.size() != 1 || !teaching.hasPublicExercise()) {
                 exerciseRow = null;
@@ -490,6 +502,8 @@ final class PersonalHost implements WorkspaceHost {
         }
 
         @Override public Exercise exercise(RawItem item) {
+            var third = thirdWeekHistory;
+            if (third != null && third.item().equals(item)) return third.status();
             var row = exerciseRow;
             return row != null && row.item().equals(item) ? row.status() : Exercise.UNAVAILABLE;
         }
@@ -648,6 +662,7 @@ final class PersonalHost implements WorkspaceHost {
                     if (ownerRequest != null) cancel(ownerRequest);
                     exerciseRequest = null;
                     exerciseRow = null;
+                    thirdWeekHistory = null;
                 }
                 requests.cancelSource(source);
             }
