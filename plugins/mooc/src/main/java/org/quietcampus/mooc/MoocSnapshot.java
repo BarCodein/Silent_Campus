@@ -191,10 +191,11 @@ record MoocSnapshot(String term, List<Row> rows, boolean explicitEmpty) {
                     unknown ? UNKNOWN : yes ? DONE : no ? OPEN : UNKNOWN, i, batch);
             boolean reviewed = lines.contains("已互评") || lines.contains("本人已互评");
             boolean pending = lines.contains("未互评") || lines.contains("本人未互评");
-            if (dates.containsKey(true) || reviewed || pending) {
+            boolean reviewUnknown = binding.section().equals("mooc") && lines.contains("互评结果未知");
+            if (dates.containsKey(true) || reviewed || pending || reviewUnknown) {
                 require(!quiz && !(reviewed && pending));
                 add(result, binding, identity, kind, title + " · 互评", "互评", now, dates.get(true),
-                        reviewed ? DONE : pending ? OPEN : UNKNOWN, i, "");
+                        reviewUnknown ? UNKNOWN : reviewed ? DONE : pending ? OPEN : UNKNOWN, i, "");
             }
         }
         return result;

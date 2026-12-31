@@ -55,6 +55,7 @@ final class MoocBrowser implements Pages {
             Collections.newSetFromMap(new IdentityHashMap<>()));
     private final Replay replay;
     private final BiPredicate<String, BrowserContext> arrival;
+    private final boolean includeOwnerList;
     private MoocEnrollment directoryLoad;
     private MoocEnrollment.Offering offering;
     private BooleanSupplier cancelled = () -> false;
@@ -69,8 +70,17 @@ final class MoocBrowser implements Pages {
     MoocBrowser(Replay replay) { this(replay, null); }
 
     MoocBrowser(Replay replay, BiPredicate<String, BrowserContext> arrival) {
+        this(replay, arrival, false);
+    }
+
+    static MoocBrowser ownerList(Replay replay, BiPredicate<String, BrowserContext> arrival) {
+        return new MoocBrowser(replay, Objects.requireNonNull(arrival), true);
+    }
+
+    private MoocBrowser(Replay replay, BiPredicate<String, BrowserContext> arrival, boolean includeOwnerList) {
         this.replay = replay;
         this.arrival = arrival;
+        this.includeOwnerList = includeOwnerList;
     }
 
     @Override public void cancellation(BooleanSupplier cancelled) { this.cancelled = cancelled; }
@@ -407,28 +417,46 @@ final class MoocBrowser implements Pages {
         return original;
     }
 
+    private void confirmArrival(String stage) throws InputFailure, InterruptedException {
+        check();
+        boolean confirmed = arrival.test(stage, browser);
+        check();
+        if (!confirmed && includeOwnerList) throw new InterruptedException();
+        available(confirmed);
+    }
+
+    private void isolateOwnerWindow() {
+        browser.setOffline(true);
+        browser.route("**/*", Route::abort);
+        browser.routeWebSocket("**/*", socket -> socket.close());
+    }
+
+    private boolean ownedCenter(Page page) {
+        return page.url().startsWith(HOME + "home.htm?userId=") && homeAddress(page.url());
+    }
+
     private Directory ownerDirectory() throws InputFailure, InterruptedException {
         check();
         Signal.HOME.emit(sink, 1);
-        available(arrival.test("HOME_READY", browser));
-        check();
+        confirmArrival("HOME_READY");
         browser.waitForCondition(() -> browser.pages().stream().anyMatch(p ->
                 p.url().equals(HOME) || p.url().equals(HOME + "index.htm")));
         directoryLoad = MoocEnrollment.afterHome(browser);
         DIRECTORY.emit(sink, 1);
-        available(arrival.test("DIRECTORY_READY", browser));
-        check();
-        browser.setOffline(true);
-        browser.route("**/*", Route::abort);
-        browser.routeWebSocket("**/*", socket -> socket.close());
-        var centers = browser.pages().stream().filter(p -> p.url().startsWith(HOME + "home.htm?userId=")
-                && homeAddress(p.url())).toList();
+        confirmArrival("DIRECTORY_READY");
+        if (!includeOwnerList) isolateOwnerWindow();
+        // The owner can open a new tab while the worker waits for confirmation.
+        // Let Playwright dispatch the pending navigation and directory response.
+        browser.waitForCondition(() -> browser.pages().stream().anyMatch(this::ownedCenter),
+                new BrowserContext.WaitForConditionOptions().setTimeout(4000));
+        var centers = browser.pages().stream().filter(this::ownedCenter).toList();
         require(centers.size() == 1);
         center = centers.getFirst();
-        require(Boolean.FALSE.equals(center.evaluate("navigator.onLine")));
+        if (!includeOwnerList) require(Boolean.FALSE.equals(center.evaluate("navigator.onLine")));
         verify(center);
         IDENTITY.emit(sink, 1);
         original = initialDirectory();
+        if (includeOwnerList) require(offering != null);
         verify(center);
         require(original.equals(currentDirectory()));
         verify(center);
@@ -816,6 +844,7 @@ final class MoocBrowser implements Pages {
         verify(center);
         require(original.equals(currentDirectory()));
         DETAIL.emit(sink, 1);
+        if (includeOwnerList) return ownerTasks(binding);
         if (card.link().isEmpty()) {
             require(publicCourse());
             var target = links(center, card.name()).filter(new Locator.FilterOptions().setHasNotText(
@@ -938,15 +967,46 @@ final class MoocBrowser implements Pages {
         return new MoocSnapshot(expectedCourse, rows, false);
     }
 
+    private MoocSnapshot ownerTasks(Binding binding) throws InputFailure, InterruptedException {
+        require(offering != null && offering.group().equals(binding.group()) && binding.section().equals("mooc"));
+        var before = Set.copyOf(browser.pages());
+        confirmArrival("LIST_READY");
+        isolateOwnerWindow();
+        check();
+        var added = browser.pages().stream().filter(page -> !before.contains(page)).toList();
+        require(added.size() == 1 && browser.pages().stream().filter(this::ownedCenter).toList().equals(List.of(center)));
+        course = added.getFirst();
+        require(course.opener() == center && offering.assessment(course.url()));
+        course.route("**/*", Route::abort);
+        center.route("**/*", Route::abort);
+        assessmentDocument = course.url();
+        expectedCourse = offering.group();
+        RECORDS.emit(sink, 1);
+        verifyCourse(binding);
+        var empty = course.getByText("老师还没有发布测试和作业", new Page.GetByTextOptions().setExact(true));
+        if (!empty.isVisible()) return weekly(binding, empty);
+        requireEmptyList();
+        verifyCourse(binding);
+        require(empty.isVisible());
+        requireEmptyList();
+        ROW_COUNT.emit(sink, 0);
+        return new MoocSnapshot(expectedCourse, List.of(), true);
+    }
+
+    private void requireEmptyList() throws InputFailure {
+        available(MoocAssessmentRows.layout(course).size() == 0
+                && course.getByText("截止时间").filter(new Locator.FilterOptions().setVisible(true)).count() == 0);
+    }
+
     private MoocSnapshot weekly(Binding binding, Locator empty)
             throws InputFailure, InterruptedException {
         var layout = MoocAssessmentRows.layout(course);
         int size = layout.size();
         check();
-        try (var first = MoocAssessmentRows.observe(course, layout)) {
+        try (var first = MoocAssessmentRows.observe(course, layout, includeOwnerList)) {
             first.verify(size);
             verifyCourse(binding);
-            try (var second = MoocAssessmentRows.observe(course, layout)) {
+            try (var second = MoocAssessmentRows.observe(course, layout, includeOwnerList)) {
                 require(first.compare(second).all());
                 var rows = second.toRows(size);
                 verifyCourse(binding);
@@ -958,12 +1018,27 @@ final class MoocBrowser implements Pages {
         }
     }
 
+    static int assessmentLabels(Page page) {
+        return page.getByText("测验与作业", new Page.GetByTextOptions().setExact(true))
+                .filter(new Locator.FilterOptions().setVisible(true)).count();
+    }
+
     private void verifyCourse(Binding b) throws InputFailure, InterruptedException {
         verify(course);
         verify(center);
         require(assessmentDocument == null ? allowed(course.url()) : assessmentDocument.equals(course.url()));
         require(original.equals(currentDirectory()));
-        if (spoc) {
+        if (includeOwnerList) {
+            require(Boolean.FALSE.equals(course.evaluate("navigator.onLine"))
+                    && Boolean.FALSE.equals(center.evaluate("navigator.onLine")));
+            require(MoocIdentity.ownerMarker(course, original.account()) == 1);
+            // On the exact assessments URL the sidebar and page title may be plain text.
+            require(assessmentLabels(course) == 2 && course.getByText("源课程").count() == 0);
+            // An expanded task is outside a list read. Never inspect the detail body.
+            require(course.locator("article [aria-expanded=true]:visible,[role=article] [aria-expanded=true]:visible,"
+                    + "[role=article][aria-expanded=true]:visible,article[aria-expanded=true]:visible,"
+                    + "[data-review-id]:visible,article form:visible,[role=article] form:visible").count() == 0);
+        } else if (spoc) {
             var labels = legacyAccounts(course);
             require(labels.count() == 0 || labels.count() == 1 && labels.innerText().strip().equals(original.account()));
         } else {

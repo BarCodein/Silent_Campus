@@ -214,18 +214,7 @@ final class MoocAssistedList {
         stage = "OWNER";
         require(page.url().equals(address) && Boolean.FALSE.equals(page.evaluate("navigator.onLine")));
         // Compare the authenticated list owner to the already verified center. No account data is reported.
-        int marker = ((Number) page.evaluate("""
-                async tag => {
-                    if (window.webUser == null) return 0;
-                    const id = window.webUser?.id;
-                    if (!(typeof id === 'string' || Number.isSafeInteger(id)) || !/^[1-9][0-9]{0,23}$/.test(String(id)))
-                        return -1;
-                    const bytes = new TextEncoder().encode('mooc-account:' + id);
-                    const data = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-                    return window.webUser?.id === id &&
-                        [...data.slice(0,16)].map(n => n.toString(16).padStart(2,'0')).join('') === tag ? 1 : -1;
-                }
-                """, selected.owner().substring(selected.owner().lastIndexOf(' ') + 1))).intValue();
+        int marker = MoocIdentity.ownerMarker(page, selected.owner());
         require(marker == 1 || marker == 0 && counts.get("OPENER") == 1);
         counts.put("SAME_OWNER", marker);
         stage = "COURSE";
@@ -249,8 +238,7 @@ final class MoocAssistedList {
         counts.put("LIST_HEADING", page.getByRole(AriaRole.HEADING, label).count());
         boolean assessments = counts.get("ASSESSMENTS") == 1;
         if (assessments) {
-            int labels = page.getByText("测验与作业", new Page.GetByTextOptions().setExact(true))
-                    .filter(new Locator.FilterOptions().setVisible(true)).count();
+            int labels = MoocBrowser.assessmentLabels(page);
             counts.put("LIST_LABELS", labels);
             require(labels == 2);
         } else {

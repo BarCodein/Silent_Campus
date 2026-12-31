@@ -143,7 +143,7 @@ public final class MoocConnector implements CourseConnector {
             require(selection.section().equals("mooc") && selection.courseHint().equals("近代物理"));
             available(arrivalUsed.compareAndSet(false, true));
         }
-        return new Call().run(selection.profile(), selection.timeout(), pages -> {
+        return inWindow(selection, pages -> {
             var directory = pages.directory(selection);
             var card = directory.unique(selection, false, sink);
             return selection.checked(new Match(directory.account(), card.name(), card.group()));
@@ -160,7 +160,13 @@ public final class MoocConnector implements CourseConnector {
         return new Live(context);
     }
 
-    private interface Action<T> {
+    // A directory-only lookup and an explicit owner list share one profile lock,
+    // deadline, worker and cleanup policy. Neither opens a background session.
+    <T> T inWindow(Selection selection, Action<T> action) throws InputFailure, InterruptedException {
+        return new Call().run(selection.profile(), selection.timeout(), action);
+    }
+
+    interface Action<T> {
         T apply(Pages pages) throws InputFailure, InterruptedException;
     }
 

@@ -37,6 +37,10 @@ final class MoocAssessmentRows implements AutoCloseable {
     }
 
     static MoocAssessmentRows observe(Page page, Layout layout) throws InputFailure {
+        return observe(page, layout, false);
+    }
+
+    static MoocAssessmentRows observe(Page page, Layout layout, boolean foldedOnly) throws InputFailure {
         boolean grouped = layout.articles() == 0;
         var nodes = grouped ? units(page) : MoocBrowser.blocks(page, false);
         available(layout.size() > 0 && layout.size() <= 2000);
@@ -46,7 +50,7 @@ final class MoocAssessmentRows implements AutoCloseable {
                 .setVisible(true)).elementHandles();
         try {
             return new MoocAssessmentRows(page.evaluateHandle(READ,
-                    Map.of("grouped", grouped, "nodes", handles, "markers", markers)));
+                    Map.of("grouped", grouped, "nodes", handles, "markers", markers, "foldedOnly", foldedOnly)));
         } finally {
             handles.forEach(JSHandle::dispose);
             markers.forEach(JSHandle::dispose);
@@ -93,7 +97,7 @@ final class MoocAssessmentRows implements AutoCloseable {
     @Override public void close() { projection.dispose(); }
 
     private static final String READ = """
-            ({grouped, nodes, markers}) => {
+            ({grouped, nodes, markers, foldedOnly}) => {
                 const summary = {ROWS:nodes.length, READ:0, UNIQUE:0, UNCLASSIFIED:0, QUIZ:0, ASSIGNMENT:0,
                     DUE:0, PEER_DUE:0, ATTEMPTS:0, DONE:0, OPEN:0, UNKNOWN:0,
                     PEER_DONE:0, PEER_OPEN:0, PEER_UNKNOWN:0, COLLAPSED:0, CONFLICT:0, UNPAIRED:0};
@@ -129,6 +133,16 @@ final class MoocAssessmentRows implements AutoCloseable {
                             continue;
                         }
                     }
+                    if (foldedOnly) {
+                        // Check the row's own control before collecting any metadata.
+                        const widgets = [block, ...block.querySelectorAll('*')].filter(visible);
+                        if (widgets.some(e => e.matches('[aria-expanded=true]')) ||
+                            !widgets.some(e => e.matches('[aria-expanded=false]') ||
+                                !e.childElementCount && e.innerText?.trim() === '展开详情')) {
+                            summary.UNPAIRED++;
+                            continue;
+                        }
+                    }
                     const lines = visibleFields(block);
                     const text = lines.join('\\n');
                     covered.push(block);
@@ -139,7 +153,8 @@ final class MoocAssessmentRows implements AutoCloseable {
                     const quiz = /测验|测试/.test(name), work = name.includes('作业');
                     if (!name || quiz === work) summary.UNCLASSIFIED++;
                     else summary[quiz ? 'QUIZ' : 'ASSIGNMENT']++;
-                    const deadlines = [...text.matchAll(/(?:(提交|互评|作答)\\s*)?截止(?:时间)?[：:\\s]+(20\\d\\d)[\\/年.\\-](\\d{1,2})[\\/月.\\-](\\d{1,2})日?\\s+(\\d{1,2}):(\\d\\d)(?![:\\d])/g)];
+                    // A progress line such as 未互评 before a generic 截止时间 is not a deadline label.
+                    const deadlines = [...text.matchAll(/(?:(?<![已未])(提交|互评|作答)\\s*)?截止(?:时间)?[：:\\s]+(20\\d\\d)[\\/年.\\-](\\d{1,2})[\\/月.\\-](\\d{1,2})日?\\s+(\\d{1,2}):(\\d\\d)(?![:\\d])/g)];
                     const due = new Set(), peer = new Set();
                     let previous = 0;
                     for (const match of deadlines) {
@@ -173,7 +188,11 @@ final class MoocAssessmentRows implements AutoCloseable {
                         const yes = lines.includes('本人已'+kind) || lines.includes('已'+kind);
                         const no = lines.includes('本人未'+kind) || lines.includes('未'+kind);
                         if (yes && no) summary.CONFLICT++;
-                        if (yes === no || (kind === '提交' && text.includes('提交结果未知'))) return 'UNKNOWN';
+                        if (yes === no || text.includes(kind+'结果未知')) {
+                            if (kind === '互评' && lines.some(s => /^(本人)?互评结果未知$/.test(s)))
+                                evidence.push('互评结果未知');
+                            return 'UNKNOWN';
+                        }
                         evidence.push((yes ? '已' : '未')+kind);
                         return yes ? 'DONE' : 'OPEN';
                     }

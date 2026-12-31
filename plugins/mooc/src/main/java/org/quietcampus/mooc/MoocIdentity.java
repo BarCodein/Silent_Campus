@@ -16,6 +16,23 @@ import static org.quietcampus.mooc.MoocConnector.require;
 final class MoocIdentity {
     private MoocIdentity() {}
 
+    // The assessments view can omit the center's visible nickname. Compare its
+    // authenticated marker in-page and return only the equality result.
+    static int ownerMarker(Page page, String owner) {
+        return ((Number) page.evaluate("""
+                async tag => {
+                    if (window.webUser == null) return 0;
+                    const id = window.webUser?.id;
+                    if (!(typeof id === 'string' || Number.isSafeInteger(id)) || !/^[1-9][0-9]{0,23}$/.test(String(id)))
+                        return -1;
+                    const bytes = new TextEncoder().encode('mooc-account:' + id);
+                    const data = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+                    return window.webUser?.id === id &&
+                        [...data.slice(0,16)].map(n => n.toString(16).padStart(2,'0')).join('') === tag ? 1 : -1;
+                }
+                """, owner.substring(owner.lastIndexOf(' ') + 1))).intValue();
+    }
+
     static String read(Page page, boolean center, Optional<String> expected, Consumer<Signal> diagnostics)
             throws InputFailure {
         var result = (List<?>) page.evaluate("""
