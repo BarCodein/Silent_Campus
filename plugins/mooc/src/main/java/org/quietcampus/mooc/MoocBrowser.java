@@ -12,6 +12,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -50,11 +51,14 @@ final class MoocBrowser implements Pages {
     private final Set<Request> allowedRequests = Collections.synchronizedSet(
             Collections.newSetFromMap(new IdentityHashMap<>()));
     private final Consumer<Route> replay;
+    private BooleanSupplier cancelled = () -> false;
 
     MoocBrowser() { this(null); }
 
     // Replays run in an offline context. The normal request policy runs before fulfillment.
     MoocBrowser(Consumer<Route> replay) { this.replay = replay; }
+
+    @Override public void cancellation(BooleanSupplier cancelled) { this.cancelled = cancelled; }
 
     @Override public void diagnostics(BiConsumer<String, Integer> sink) { this.sink = sink; }
 
@@ -160,8 +164,12 @@ final class MoocBrowser implements Pages {
         }
     }
 
-    private static void check() throws InterruptedException {
-        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+    private boolean running() {
+        return !cancelled.getAsBoolean() && !Thread.currentThread().isInterrupted();
+    }
+
+    private void check() throws InterruptedException {
+        if (!running()) throw new InterruptedException();
     }
 
     private static Locator named(Page page, AriaRole role, String name) {
@@ -231,6 +239,17 @@ final class MoocBrowser implements Pages {
         }
     }
 
+    static BrowserType.LaunchPersistentContextOptions browserOptions(Selection query, boolean replay) {
+        // Native requests must stay offline even if routing disappears. Only the guarded
+        // single-hop fetch below can supply an approved public course response.
+        return new BrowserType.LaunchPersistentContextOptions().setChannel("chrome").setHeadless(true)
+                .setOffline(replay || query.section().equals("mooc")).setViewportSize(1400, 900)
+                .setAcceptDownloads(false).setServiceWorkers(ServiceWorkerPolicy.BLOCK)
+                .setArgs(List.of("--disable-background-networking", "--disable-sync", "--disable-extensions"))
+                .setLocale("zh-CN").setTimezoneId(query.clock().getZone().getId())
+                .setTimeout(query.timeout().toMillis());
+    }
+
     @Override public Directory directory(Selection selection) throws InputFailure, InterruptedException {
         check();
         query = selection;
@@ -238,13 +257,7 @@ final class MoocBrowser implements Pages {
         LAUNCH.emit(sink, 1);
         driver = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
         check();
-        browser = driver.chromium().launchPersistentContext(query.profile(),
-                new BrowserType.LaunchPersistentContextOptions().setChannel("chrome").setHeadless(true)
-                        .setOffline(replay != null).setViewportSize(1400, 900)
-                        .setAcceptDownloads(false).setServiceWorkers(ServiceWorkerPolicy.BLOCK)
-                        .setArgs(List.of("--disable-background-networking", "--disable-sync", "--disable-extensions"))
-                        .setLocale("zh-CN").setTimezoneId(query.clock().getZone().getId())
-                        .setTimeout(query.timeout().toMillis()));
+        browser = driver.chromium().launchPersistentContext(query.profile(), browserOptions(query, replay != null));
         browser.setDefaultTimeout(Math.min(25000, query.timeout().toMillis()));
         browser.routeWebSocket("**/*", socket -> {
             BLOCK_SOCKET.emit(sink, 1);
@@ -340,6 +353,7 @@ final class MoocBrowser implements Pages {
             require(initialAccount.equals(original.account()) && active(tab));
             verify(center);
             require(original.equals(cards(center, query)));
+            verify(center);
         }
         return original;
     }
@@ -363,7 +377,7 @@ final class MoocBrowser implements Pages {
         String url = request.url();
         String method = request.method();
         Signal denial = null;
-        if (Thread.currentThread().isInterrupted()) {
+        if (!running()) {
             route.abort();
             return;
         }
@@ -409,7 +423,8 @@ final class MoocBrowser implements Pages {
 
     private void handleNetworkRequest(Route route) {
         var request = route.request();
-        MoocRedirectGuard.Outcome outcome = MoocRedirectGuard.handle(route, sink);
+        MoocRedirectGuard.Outcome outcome = MoocRedirectGuard.handle(route, sink,
+                () -> running() && (!publicCourse() || !blocked));
         switch (outcome) {
             case FOLLOWED -> { }
             case NOT_MODIFIED -> NOT_MODIFIED.emit(sink, 1);
@@ -515,25 +530,32 @@ final class MoocBrowser implements Pages {
         return center.locator("a:visible").filter(new Locator.FilterOptions().setHasText(hint));
     }
 
-    static Directory cards(Page center, Selection query) throws InputFailure {
-        var account = account(center, query);
-        var tab = category(center, query.section());
+    private static void verifyTab(Page center, Locator tab, boolean primary) throws InputFailure {
         require(tab.count() == 1 && active(tab));
-        boolean primary = query.section().equals("mooc");
         if (primary) {
             var other = category(center, "spoc");
             require(other.count() == 0 || other.count() == 1 && !active(other));
             require(Boolean.TRUE.equals(tab.evaluate("""
                     e => {
+                        const visible = node => node && node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})
+                            && !node.closest('[aria-hidden="true" i],[inert],[hidden]');
+                        if (!visible(e)) return false;
                         const t = e.closest('[aria-controls]');
-                        if (!t) return true;
-                        const panel = document.getElementById(t.getAttribute('aria-controls'));
-                        return !!panel && panel.checkVisibility() && !panel.closest('[aria-hidden=true]');
+                        return !t || !!visible(document.getElementById(t.getAttribute('aria-controls')));
                     }
                     """)));
         }
+    }
+
+    static Directory cards(Page center, Selection query) throws InputFailure {
+        String owner = account(center, query);
+        var tab = category(center, query.section());
+        boolean primary = query.section().equals("mooc");
+        verifyTab(center, tab, primary);
         var cards = new ArrayList<Card>();
-        for (var link : links(center, query.courseHint()).all()) {
+        var targets = links(center, query.courseHint());
+        var initial = targets.all();
+        for (var link : initial) {
             if (primary) require(Boolean.TRUE.equals(link.evaluate("""
                     (e, tab) => {
                         const t = tab.closest('[aria-controls]');
@@ -558,10 +580,17 @@ final class MoocBrowser implements Pages {
                 courseKey(address);
             }
             String label = primary ? publicCard.term() : legacyLabel(link, info.replace(name, ""), address);
-            if (primary) require(!label.isBlank());
+            if (primary) require(!label.isBlank() && name.equals(publicCard.name())
+                    && address.equals(publicCard.address()));
             cards.add(new Card(name, label, false, address));
         }
-        return new Directory(account, query.section(), List.copyOf(cards));
+        if (primary) {
+            require(owner.equals(account(center, query)));
+            verifyTab(center, tab, true);
+            require(initial.size() == targets.count());
+            complete(center);
+        }
+        return new Directory(owner, query.section(), List.copyOf(cards));
     }
 
     private static String legacyLabel(Locator link, String info, String address) throws InputFailure {
@@ -675,10 +704,15 @@ final class MoocBrowser implements Pages {
         verifyCourse(binding);
         require(size == blocks.count() && (!spoc || size == headings(course).count()));
         for (int i = 0; i < size; i++) {
+            check();
             var block = blocks.nth(i);
             String title = title(block, spoc);
             require(ordered.get(i).equals(title));
             if (!spoc) require(rows.get(i).equals(row(block, title)));
+        }
+        if (!spoc) {
+            verifyCourse(binding);
+            require(size == blocks.count() && !empty.isVisible() && course.getByText("源课程").count() == 0);
         }
         ROW_COUNT.emit(sink, size);
         collected = List.copyOf(rows);
@@ -811,6 +845,7 @@ final class MoocBrowser implements Pages {
     }
 
     @Override public void close() {
+        cancelled = () -> true;
         Thread.interrupted();
         try {
             if (browser != null) browser.close();

@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -50,10 +51,13 @@ class MoocConnectorTest {
         List<Row> rows = dozen();
         InputFailure.Reason failure;
         CountDownLatch started;
+        BooleanSupplier cancelled;
         int opens;
         int visits;
         int questions;
         boolean empty;
+
+        @Override public void cancellation(BooleanSupplier cancelled) { this.cancelled = cancelled; }
 
         @Override public Directory directory(Selection selection) throws InputFailure, InterruptedException {
             opens++;
@@ -322,8 +326,10 @@ class MoocConnectorTest {
             try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
                 var pending = workers.submit(() -> session.pull(main.source(), Optional.empty()));
                 assertTrue(pages.started.await(2, TimeUnit.SECONDS));
+                assertFalse(pages.cancelled.getAsBoolean());
                 fails(UNAVAILABLE, () -> factory.match(selection(main)));
                 session.close();
+                assertTrue(pages.cancelled.getAsBoolean());
                 var failure = assertThrows(ExecutionException.class, () -> pending.get(2, TimeUnit.SECONDS));
                 assertEquals(UNAVAILABLE, ((InputFailure) failure.getCause()).reason());
             }
@@ -331,5 +337,6 @@ class MoocConnectorTest {
         var shortQuery = new Selection(profile.resolve("timeout"), "mooc", "课", Optional.empty(),
                 Optional.empty(), clock, Duration.ofMillis(50));
         fails(UNAVAILABLE, () -> factory.match(shortQuery));
+        assertTrue(pages.cancelled.getAsBoolean());
     }
 }

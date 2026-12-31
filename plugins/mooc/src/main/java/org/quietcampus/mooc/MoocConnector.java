@@ -12,7 +12,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import static org.quietcampus.api.InputFailure.Reason.*;
@@ -90,6 +92,7 @@ public final class MoocConnector implements CourseConnector {
     }
 
     interface Pages extends AutoCloseable {
+        default void cancellation(BooleanSupplier cancelled) {}
         default boolean timedOut(Throwable failure) { return false; }
         default void diagnostics(BiConsumer<String, Integer> sink) {}
         Directory directory(Selection selection) throws InputFailure, InterruptedException;
@@ -148,6 +151,7 @@ public final class MoocConnector implements CourseConnector {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             Signal.PROFILE.emit(sink, 1);
             var finished = new CountDownLatch(1);
+            var cancelled = new AtomicBoolean();
             var job = new FutureTask<T>(() -> {
                 available(BUSY.add(profile));
                 try {
@@ -156,6 +160,7 @@ public final class MoocConnector implements CourseConnector {
                         pages.close();
                         Signal.CLOSE.emit(sink, 1);
                     }) {
+                        pages.cancellation(cancelled::get);
                         pages.diagnostics(sink);
                         try {
                             return action.apply(pages);
@@ -168,7 +173,13 @@ public final class MoocConnector implements CourseConnector {
                     BUSY.remove(profile);
                     finished.countDown();
                 }
-            });
+            }) {
+                @Override public boolean cancel(boolean interrupt) {
+                    // A driver call can consume the interrupt before dispatching a queued route.
+                    cancelled.set(true);
+                    return super.cancel(interrupt);
+                }
+            };
             synchronized (this) {
                 available(!closed && active == null);
                 active = job;

@@ -11,14 +11,20 @@ import com.microsoft.playwright.TimeoutError;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.quietcampus.api.CourseConnector.Selection;
 
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -130,6 +136,69 @@ class MoocRedirectTest {
         } catch (PlaywrightException expected) {
             // A blocked redirect aborts the navigation before the forbidden target.
         }
+    }
+
+    @Test void publicBrowserDeniesLateResponsesAndNativeTrafficAfterGuardLoss(@TempDir Path profile)
+            throws Exception {
+        var active = new AtomicBoolean(true);
+        var hits = new ConcurrentHashMap<String, Integer>();
+        var server = server();
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            hits.merge(path, 1, Integer::sum);
+            exchange.getResponseHeaders().add("Cache-Control", "no-store");
+            switch (path) {
+                case "/main" -> respond(exchange, 200, null, """
+                        <link rel=icon href="data:,"><script src="/script.js"></script>
+                        <a id=first target=_blank href="/popup">first</a>
+                        <a id=second target=_blank href="/late-popup">second</a>
+                        """);
+                case "/popup", "/script.js", "/document" -> respond(exchange, 302, "/forbidden", null);
+                case "/in-flight" -> {
+                    active.set(false);
+                    respond(exchange, 200, null, "stale");
+                }
+                default -> respond(exchange, 200, null, "unexpected");
+            }
+        });
+        server.start();
+        var query = new Selection(profile, "mooc", "合成", Optional.empty(), Optional.empty(),
+                Samples.CLOCK.withZone(ZoneId.of("Asia/Shanghai")), Duration.ofSeconds(20));
+        String origin = base(server);
+        try (var driver = Playwright.create(new Playwright.CreateOptions()
+                .setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+             var context = driver.chromium().launchPersistentContext(profile, MoocBrowser.browserOptions(query, false))) {
+            context.setDefaultTimeout(8000);
+            var outcomes = new ConcurrentHashMap<String, MoocRedirectGuard.Outcome>();
+            var failed = ConcurrentHashMap.<String>newKeySet();
+            context.onRequestFailed(r -> failed.add(path(r.url())));
+            context.route("**/*", route -> {
+                String url = route.request().url();
+                if (!url.startsWith(origin + "/")) route.abort();
+                else outcomes.put(path(url), MoocRedirectGuard.handle(route, (k, n) -> {}, active::get));
+            });
+            var page = context.newPage();
+            assertEquals(200, page.navigate(origin + "/main").status());
+            page.locator("#first").click();
+            navigateIgnoringAborted(context.newPage(), origin + "/document");
+            var redirects = List.of("/popup", "/script.js", "/document");
+            await(page, () -> failed.containsAll(redirects), "not all redirect sources were aborted");
+            for (String path : redirects) assertEquals(MoocRedirectGuard.Outcome.REDIRECT_BLOCKED, outcomes.get(path));
+            String fetch = "path => fetch(path).then(() => true, () => false)";
+            for (String path : List.of("/in-flight", "/cancelled")) {
+                assertEquals(false, page.evaluate(fetch, path));
+                assertEquals(MoocRedirectGuard.Outcome.FAILED, outcomes.get(path));
+            }
+            context.unroute("**/*");
+            page.locator("#second").click();
+            assertEquals(false, page.evaluate(fetch, "/late-fetch"));
+            navigateIgnoringAborted(context.newPage(), origin + "/late-document");
+            await(page, () -> failed.containsAll(List.of("/late-popup", "/late-fetch", "/late-document")),
+                    "native requests did not fail closed");
+        } finally {
+            server.stop(0);
+        }
+        assertEquals(Map.of("/main", 1, "/popup", 1, "/script.js", 1, "/document", 1, "/in-flight", 1), hits);
     }
 
     @Test void realHttp302IsBlockedBeforeAnyNextHop() throws Exception {

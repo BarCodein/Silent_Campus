@@ -184,6 +184,49 @@ class MoocRehearsalTest {
         }
     }
 
+    @Test void publicEvidenceMustSurviveTheReadThatCollectedIt() throws Exception {
+        try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
+                .setAcceptDownloads(false))) {
+            context.route("**/*", r -> r.abort());
+            var page = context.newPage();
+            var query = new org.quietcampus.api.CourseConnector.Selection(java.nio.file.Path.of(".").toAbsolutePath().normalize(),
+                    "mooc", "合成", Optional.empty(), Optional.empty(), CLOCK, java.time.Duration.ofSeconds(10));
+            String center = "https://www.icourse163.org/home.htm?userId=1";
+            page.route(center, route -> route.fulfill(new com.microsoft.playwright.Route.FulfillOptions()
+                    .setContentType("text/html; charset=utf-8").setBody("""
+                    <span class=j-userName>本人</span><button aria-selected=true>MOOC课程</button>
+                    <section><a href='/learn/demo?tid=1'>合成课</a><time class=term>第1期</time>距学期结束</section>
+                    <script>
+                    window.webUser={id:1,nickName:'本人'};
+                    window.duringRead = (selector, change) => {
+                        const element = document.querySelector(selector);
+                        const original = element.innerText;
+                        Object.defineProperty(element, 'innerText', {get() {
+                            delete element.innerText;
+                            queueMicrotask(change);
+                            return original;
+                        }, configurable:true});
+                    };
+                    </script>
+                    """)));
+            page.navigate(center);
+            assertEquals("第1期", MoocBrowser.cards(page, query).unique(query, false).group());
+            page.evaluate("duringRead('.j-userName', () => document.body.append(document.querySelector('span').cloneNode(true)))");
+            invalid(() -> MoocIdentity.read(page, true, Optional.empty(), ignored -> {}));
+            assertEquals(2, page.locator(".j-userName").count());
+            for (String change : List.of("document.querySelector('a').href='/learn/other?tid=2'",
+                    "window.webUser.id=2", "document.querySelector('button').setAttribute('aria-selected','false')",
+                    "document.querySelector('button').setAttribute('aria-hidden','true')",
+                    "document.querySelector('section').className='pagination'")) {
+                page.reload();
+                page.evaluate("duringRead('.term', () => {" + change + "})");
+                var failure = assertThrows(InputFailure.class, () -> MoocBrowser.cards(page, query).unique(query, false),
+                        change);
+                assertEquals(InputFailure.Reason.INVALID_DATA, failure.reason());
+            }
+        }
+    }
+
     @Test void publicTermMustBelongToOneVisibleUnambiguousCard() throws Exception {
         try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
                 .setJavaScriptEnabled(false).setAcceptDownloads(false))) {
@@ -213,6 +256,7 @@ class MoocRehearsalTest {
                     start + "<i style='opacity:0'>第3期</i>" + end,
                     start + "<p>2026-09-01 至</p><p>2027-01-01</p>" + end,
                     start + "<p>开课时间：2026-09-01</p>" + end,
+                    start + "<p>第3期作业即将截止</p>" + end,
                     start + label + "<p>" + dates + "</p>" + end,
                     start + "<p>2026-09-01 至 <b hidden>2027-01-01</b></p>" + end,
                     "<section>" + title + label + "<span aria-hidden=true>距学期结束</span>" + end,

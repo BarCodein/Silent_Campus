@@ -29,21 +29,25 @@ final class MoocIdentity {
                         return [0];
                     if (center && (location.pathname !== '/home.htm' || location.search !== '?userId=' + id))
                         return [-1];
-                    const visible = e => e.checkVisibility({visibilityProperty:true, opacityProperty:true})
-                        && e.getClientRects().length && !e.closest('[hidden],[aria-hidden=true],article,form,' +
+                    const visible = e => e.checkVisibility({checkVisibilityCSS:true, checkOpacity:true})
+                        && e.getClientRects().length && !e.closest('[hidden],[inert],[aria-hidden="true" i],article,form,' +
                             '[role=tabpanel],[role=log],[role=dialog],.j-nickname');
-                    const named = [...document.querySelectorAll('a,span,div,p,h1,h2,h3,strong,b')]
-                        .filter(e => !e.childElementCount && visible(e) && e.innerText.trim() === name);
-                    const labels = [...document.querySelectorAll('.j-userName,.u-userInfo .name,' +
-                        '.user-info .nickname,.m-personInfo .name,.u-navUser .name,[data-role=account-name]')]
-                        .filter(visible);
-                    if (labels.length > 1 || labels.some(e => e.innerText.trim() !== name)) return [2];
-                    if (named.length !== 1) return [named.length];
+                    const marker = () => {
+                        const named = [...document.querySelectorAll('a,span,div,p,h1,h2,h3,strong,b')]
+                            .filter(e => !e.childElementCount && visible(e) && e.innerText.trim() === name);
+                        const labels = [...document.querySelectorAll('.j-userName,.u-userInfo .name,' +
+                            '.user-info .nickname,.m-personInfo .name,.u-navUser .name,[data-role=account-name]')]
+                            .filter(visible);
+                        if (labels.length > 1 || labels.some(e => e.innerText.trim() !== name)) return 2;
+                        return named.length === 1 ? named[0] : named.length;
+                    };
+                    const original = marker();
+                    if (typeof original === 'number') return [original];
                     const data = new TextEncoder().encode('mooc-account:' + id);
                     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
                     const tag = [...digest.slice(0, 16)].map(n => n.toString(16).padStart(2,'0')).join('');
                     if (window.webUser?.id !== id || window.webUser?.nickName !== name ||
-                        !named[0].isConnected || !visible(named[0]) || named[0].innerText.trim() !== name ||
+                        marker() !== original ||
                         (center && (location.pathname !== '/home.htm' || location.search !== '?userId=' + id)))
                         return [-1];
                     return [1, name + ' · ' + tag];

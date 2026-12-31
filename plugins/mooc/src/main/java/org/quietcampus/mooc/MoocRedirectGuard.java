@@ -8,6 +8,7 @@ import java.net.URI;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -30,15 +31,23 @@ final class MoocRedirectGuard {
     private MoocRedirectGuard() {}
 
     static Outcome handle(Route route) {
-        return handle(route, (key, value) -> {});
+        return handle(route, (key, value) -> {}, () -> true);
     }
 
-    static Outcome handle(Route route, BiConsumer<String, Integer> sink) {
+    static Outcome handle(Route route, BiConsumer<String, Integer> sink, BooleanSupplier active) {
+        if (!active.getAsBoolean()) {
+            abort(route);
+            return Outcome.FAILED;
+        }
         APIResponse response;
         try {
             response = route.fetch(new Route.FetchOptions().setMaxRedirects(0));
         } catch (PlaywrightException failure) {
             abort(route);
+            return Outcome.FAILED;
+        }
+        if (!active.getAsBoolean()) {
+            closeAndAbort(response, route);
             return Outcome.FAILED;
         }
         int status = response.status();

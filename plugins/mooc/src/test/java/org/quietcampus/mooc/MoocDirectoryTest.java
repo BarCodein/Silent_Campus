@@ -576,6 +576,27 @@ class MoocDirectoryTest {
         assertFalse(counts.containsKey("TIMEOUT"));
     }
 
+    @Test void paginationAppearingDuringFinalRowReadCannotAdvanceTheCursor() throws Exception {
+        rows += """
+                <script>
+                const quiz = document.querySelector('article');
+                let reads = 0;
+                Object.defineProperty(quiz, 'dataset', {get() {
+                    if (++reads === 2) queueMicrotask(() => {
+                        document.body.insertAdjacentHTML('beforeend', '<div class=pagination>2</div>');
+                    });
+                    return {quizId:'42'};
+                }});
+                </script>
+                """;
+        try (var session = open()) {
+            assertEquals(INVALID_DATA, assertThrows(InputFailure.class,
+                    () -> session.pull(BINDING.source(), Optional.empty())).reason());
+            assertFalse(counts.containsKey("ROW_COUNT"));
+            assertEquals(List.of(HOME, HOME + CENTER, HOME + COURSE), requests);
+        }
+    }
+
     @Test void readsOnlyVisibleRowsAndResumesAfterFailureAndReopen() throws Exception {
         center = directory(CLIENT);
         var key = BINDING.source();

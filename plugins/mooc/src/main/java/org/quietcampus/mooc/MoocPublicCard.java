@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 import static org.quietcampus.mooc.MoocConnector.require;
 
 /** Collect the state and term from one public course card, never from a list or title. */
-record MoocPublicCard(String status, String term) {
+record MoocPublicCard(String name, String address, String status, String term) {
     private static final Pattern NUMBER = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)"
             + "|20\\d\\d(?:-20\\d\\d学年|年)?(?:春|秋|春季|秋季|第一|第二)学期");
 
@@ -22,7 +22,7 @@ record MoocPublicCard(String status, String term) {
             """;
 
     static MoocPublicCard read(Locator link, Clock clock) throws InputFailure {
-        var fields = (List<?>) link.evaluate("a => {" + VISIBILITY + """
+        var snapshot = (List<?>) link.evaluate("a => {" + VISIBILITY + """
             const boundary = 'section,article,li,[data-role=course-card],.course-card';
             const card = a.closest(boundary);
             if (!card || !clean(a) || card.querySelector(boundary) ||
@@ -44,16 +44,20 @@ record MoocPublicCard(String status, String term) {
                 node.childNodes.forEach(walk);
             };
             card.childNodes.forEach(walk);
-            return parts;
+            return [a.innerText, a.getAttribute('href')?.trim() ? a.href : '', parts];
             }
             """);
+        require(snapshot.size() == 3);
+        String name = ((String) snapshot.get(0)).strip();
+        String address = (String) snapshot.get(1);
+        var fields = (List<?>) snapshot.get(2);
         require(!fields.isEmpty());
         var status = new StringBuilder();
         for (var entry : fields) status.append(normalize((String) ((List<?>) entry).get(1))).append('\n');
         String state = status.toString();
         if (state.contains("已结束") || state.contains("已结课")) {
             require(!state.contains("距学期结束"));
-            return new MoocPublicCard(state, "");
+            return new MoocPublicCard(name, address, state, "");
         }
         String term = "";
         for (var entry : fields) {
@@ -66,12 +70,15 @@ record MoocPublicCard(String status, String term) {
                 require(term.isEmpty());
                 term = range;
             } else if (match.find(0)) {
-                require(term.isEmpty());
+                // A bare card can place its countdown immediately after the term number.
+                String suffix = text.substring(match.end()).strip();
+                require(term.isEmpty() && match.start() == 0
+                        && (suffix.isEmpty() || suffix.startsWith("距学期结束")));
                 term = match.group();
                 require(!match.find());
             }
         }
-        return new MoocPublicCard(state, term);
+        return new MoocPublicCard(name, address, state, term);
     }
 
     static String detail(Locator field, Clock clock) throws InputFailure {
