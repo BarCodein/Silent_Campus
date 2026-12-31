@@ -69,7 +69,7 @@ record MoocSnapshot(String term, List<Row> rows, boolean explicitEmpty) {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm")
             .withResolverStyle(ResolverStyle.STRICT);
 
-    private static String hash(Object... fields) {
+    static String hash(Object... fields) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             for (var field : fields) {

@@ -16,6 +16,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static org.quietcampus.api.InputFailure.Reason.*;
@@ -24,6 +25,7 @@ public final class MoocConnector implements CourseConnector {
     private static final Set<Path> BUSY = ConcurrentHashMap.newKeySet();
     private final Supplier<Pages> factory;
     private final BiConsumer<String, Integer> sink;
+    private final AtomicBoolean arrivalUsed;
 
     enum Signal {
         PROFILE, LAUNCH, HOME, DIRECTORY, IDENTITY, CANDIDATE, DETAIL, RECORDS, CLOSE,
@@ -49,6 +51,18 @@ public final class MoocConnector implements CourseConnector {
         return new MoocConnector(() -> new MoocBrowser(), java.util.Objects.requireNonNull(sink));
     }
 
+    /** Explicit, single-use directory lookup only. Confirmation runs on the read
+     * worker, first HOME_READY and then DIRECTORY_READY. Never used for pulls. */
+    public static MoocConnector withOwnerArrival(BiConsumer<String, Integer> sink, Predicate<String> confirm) {
+        return new MoocConnector(java.util.Objects.requireNonNull(sink), java.util.Objects.requireNonNull(confirm));
+    }
+
+    private MoocConnector(BiConsumer<String, Integer> sink, Predicate<String> confirm) {
+        this.arrivalUsed = new AtomicBoolean();
+        this.factory = () -> new MoocBrowser(null, (stage, ignored) -> confirm.test(stage));
+        this.sink = sink;
+    }
+
     public MoocConnector() {
         this(() -> new MoocBrowser());
     }
@@ -60,6 +74,7 @@ public final class MoocConnector implements CourseConnector {
     MoocConnector(Supplier<Pages> factory, BiConsumer<String, Integer> sink) {
         this.factory = factory;
         this.sink = sink;
+        this.arrivalUsed = null;
     }
 
     @Override public String id() { return "mooc"; }
@@ -124,6 +139,10 @@ public final class MoocConnector implements CourseConnector {
 
     @Override public Match match(Selection selection) throws InputFailure, InterruptedException {
         section(selection.section());
+        if (arrivalUsed != null) {
+            require(selection.section().equals("mooc") && selection.courseHint().equals("近代物理"));
+            available(arrivalUsed.compareAndSet(false, true));
+        }
         return new Call().run(selection.profile(), selection.timeout(), pages -> {
             var directory = pages.directory(selection);
             var card = directory.unique(selection, false, sink);
@@ -132,6 +151,7 @@ public final class MoocConnector implements CourseConnector {
     }
 
     @Override public Session open(Context context) throws InputFailure {
+        require(arrivalUsed == null);
         for (var binding : context.bindings()) {
             section(binding.section());
             require(binding.source().pluginId().equals(id()) && binding.access().contains(Access.TASKS)

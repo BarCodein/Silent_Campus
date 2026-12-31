@@ -12,6 +12,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.function.BiConsumer;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -53,6 +54,9 @@ final class MoocBrowser implements Pages {
     private final Set<Request> allowedRequests = Collections.synchronizedSet(
             Collections.newSetFromMap(new IdentityHashMap<>()));
     private final Replay replay;
+    private final BiPredicate<String, BrowserContext> arrival;
+    private MoocEnrollment directoryLoad;
+    private MoocEnrollment.Offering offering;
     private BooleanSupplier cancelled = () -> false;
 
     MoocBrowser() { this(null); }
@@ -62,7 +66,12 @@ final class MoocBrowser implements Pages {
         default void popup(Page page) {}
     }
 
-    MoocBrowser(Replay replay) { this.replay = replay; }
+    MoocBrowser(Replay replay) { this(replay, null); }
+
+    MoocBrowser(Replay replay, BiPredicate<String, BrowserContext> arrival) {
+        this.replay = replay;
+        this.arrival = arrival;
+    }
 
     @Override public void cancellation(BooleanSupplier cancelled) { this.cancelled = cancelled; }
 
@@ -249,6 +258,7 @@ final class MoocBrowser implements Pages {
         if (expectedCourse == null) {
             return homeAddress(url);
         }
+        if (offering != null) return offering.content(url);
         try {
             return (!publicCourse() || publicAddress(url)) && courseKey(url).equals(expectedCourse);
         } catch (IllegalArgumentException invalid) {
@@ -286,8 +296,17 @@ final class MoocBrowser implements Pages {
         LAUNCH.emit(sink, 1);
         driver = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
         check();
-        browser = driver.chromium().launchPersistentContext(query.profile(), browserOptions(query, replay != null));
+        var options = browserOptions(query, replay != null);
+        if (arrival != null) {
+            require(publicCourse());
+            options.setHeadless(replay != null).setOffline(replay != null);
+        }
+        browser = driver.chromium().launchPersistentContext(query.profile(), options);
         browser.setDefaultTimeout(Math.min(25000, query.timeout().toMillis()));
+        if (arrival != null) {
+            if (replay != null) browser.route("**/*", replay);
+            return ownerDirectory();
+        }
         browser.routeWebSocket("**/*", socket -> {
             BLOCK_SOCKET.emit(sink, 1);
             socket.close();
@@ -344,6 +363,7 @@ final class MoocBrowser implements Pages {
         available(!blocked);
         require(homeAddress(home.url()));
         DIRECTORY.emit(sink, 1);
+        if (publicCourse()) directoryLoad = MoocEnrollment.listen(browser);
         (mine.isVisible() ? mine : personal).click();
         browser.waitForCondition(() -> blocked || browser.pages().stream().anyMatch(p ->
                 p.url().startsWith(HOME) && (category(p, "mooc").count() > 0 || loginVisible(p))));
@@ -377,14 +397,73 @@ final class MoocBrowser implements Pages {
         if (!publicCourse()) IDENTITY.emit(sink, 1);
         else require(initialAccount.equals(account(center, query)));
         if (links(center, query.courseHint()).count() > 0) visible(LIST_VISIBLE);
-        original = cards(center, query, this::visible);
+        original = initialDirectory();
         if (publicCourse()) {
             require(initialAccount.equals(original.account()) && active(tab));
             verify(center);
-            require(original.equals(cards(center, query)));
+            require(original.equals(currentDirectory()));
             verify(center);
         }
         return original;
+    }
+
+    private Directory ownerDirectory() throws InputFailure, InterruptedException {
+        check();
+        Signal.HOME.emit(sink, 1);
+        available(arrival.test("HOME_READY", browser));
+        check();
+        browser.waitForCondition(() -> browser.pages().stream().anyMatch(p ->
+                p.url().equals(HOME) || p.url().equals(HOME + "index.htm")));
+        directoryLoad = MoocEnrollment.afterHome(browser);
+        DIRECTORY.emit(sink, 1);
+        available(arrival.test("DIRECTORY_READY", browser));
+        check();
+        browser.setOffline(true);
+        browser.route("**/*", Route::abort);
+        browser.routeWebSocket("**/*", socket -> socket.close());
+        var centers = browser.pages().stream().filter(p -> p.url().startsWith(HOME + "home.htm?userId=")
+                && homeAddress(p.url())).toList();
+        require(centers.size() == 1);
+        center = centers.getFirst();
+        require(Boolean.FALSE.equals(center.evaluate("navigator.onLine")));
+        verify(center);
+        IDENTITY.emit(sink, 1);
+        original = initialDirectory();
+        verify(center);
+        require(original.equals(currentDirectory()));
+        verify(center);
+        return original;
+    }
+
+    private Directory initialDirectory() throws InputFailure {
+        if (directoryLoad == null) return currentDirectory();
+        try (var load = directoryLoad) {
+            verifyPublicCenter(center);
+            String owner = account(center, query);
+            var tab = verifyPublicTab(center);
+            var target = links(center, query.courseHint());
+            if (target.count() != 1) return currentDirectory();
+            verifyPanelScope(target, tab);
+            var card = MoocPublicCard.read(target, query.clock());
+            if (card.name().contains(query.courseHint()) && card.term().isBlank()
+                    && card.address().isEmpty() && card.displayedEnd().isPresent()
+                    && card.status().contains("学期结束") && !card.status().contains("未开课")) {
+                complete(center);
+                offering = load.resolve(center, target, card.name(), card.displayedEnd(),
+                        query.clock(), new HashMap<>()).orElse(null);
+            }
+            var directory = currentDirectory();
+            require(owner.equals(directory.account()));
+            if (offering != null) require(directory.cards().size() == 1
+                    && directory.cards().getFirst().name().equals(card.name()));
+            return directory;
+        } finally {
+            directoryLoad = null;
+        }
+    }
+
+    private Directory currentDirectory() throws InputFailure {
+        return cards(center, query, this::visible, offering);
     }
 
     private static void settle(Page page) {
@@ -403,6 +482,10 @@ final class MoocBrowser implements Pages {
 
     private static boolean termAddress(String url) {
         return publicAddress(url) && url.matches(".*[?&](tid|termId)=[0-9]+(?:&.*)?");
+    }
+
+    private boolean cardDestination(String url) {
+        return offering == null ? termAddress(url) : offering.content(url);
     }
 
     private boolean courseNavigation(Request request) {
@@ -434,8 +517,8 @@ final class MoocBrowser implements Pages {
                 openingAssessment = false;
             } else if (clientCard && !courseNavigation(request)) denial = BLOCK_DOCUMENT;
             else if (openingCard) {
-                if (expectedCourse == null && termAddress(url)) {
-                    expectedCourse = courseKey(url);
+                if (expectedCourse == null && cardDestination(url)) {
+                    expectedCourse = offering != null ? offering.group() : courseKey(url);
                     openingCard = false;
                 } else denial = BLOCK_DOCUMENT;
             } else if (!allowed(url)) denial = BLOCK_DOCUMENT;
@@ -621,10 +704,11 @@ final class MoocBrowser implements Pages {
     }
 
     static Directory cards(Page center, Selection query) throws InputFailure {
-        return cards(center, query, ignored -> {});
+        return cards(center, query, ignored -> {}, null);
     }
 
-    private static Directory cards(Page center, Selection query, Consumer<Signal> diagnostics) throws InputFailure {
+    private static Directory cards(Page center, Selection query, Consumer<Signal> diagnostics,
+                                   MoocEnrollment.Offering offering) throws InputFailure {
         boolean primary = query.section().equals("mooc");
         // A fragment change does not generate a request for the network guard to inspect.
         if (primary) verifyPublicCenter(center);
@@ -634,6 +718,7 @@ final class MoocBrowser implements Pages {
         var cards = new ArrayList<Card>();
         var targets = links(center, query.courseHint());
         var initial = targets.all();
+        if (offering != null) require(primary && initial.size() == 1);
         for (var link : initial) {
             if (primary) verifyPanelScope(link, tab);
             String name = (primary ? MoocPublicCard.entry(link) : link).innerText().strip();
@@ -654,6 +739,11 @@ final class MoocBrowser implements Pages {
             }
             String label = primary ? publicCard.term() : legacyLabel(link, info.replace(name, ""), address);
             if (primary) {
+                if (offering != null) {
+                    require(address.isEmpty() && label.isEmpty() && offering.slug().equals(MoocEnrollment.slug(link))
+                            && publicCard.displayedEnd().equals(Optional.of(offering.end())));
+                    label = offering.group();
+                }
                 if (label.isBlank()) diagnostics.accept(TERM_MISSING);
                 require(!label.isBlank() && name.equals(publicCard.name()) && address.equals(publicCard.address()));
             }
@@ -712,7 +802,7 @@ final class MoocBrowser implements Pages {
                 if (!running() || blocked || course.isClosed()) return true;
                 String url = course.url();
                 if (url.isEmpty() || url.equals("about:blank")) return false;
-                return !openingCard || !termAddress(url);
+                return !openingCard || !cardDestination(url);
             });
             check();
             available(!blocked && !course.isClosed());
@@ -724,7 +814,7 @@ final class MoocBrowser implements Pages {
 
     @Override public MoocSnapshot tasks(Binding binding, Card card) throws InputFailure, InterruptedException {
         verify(center);
-        require(original.equals(cards(center, query)));
+        require(original.equals(currentDirectory()));
         DETAIL.emit(sink, 1);
         if (card.link().isEmpty()) {
             require(publicCourse());
@@ -734,8 +824,11 @@ final class MoocBrowser implements Pages {
             var current = MoocPublicCard.read(target, query.clock());
             var title = MoocPublicCard.entry(target);
             var node = title.elementHandle();
+            if (offering == null) require(current.term().equals(card.group()));
+            else require(current.term().isEmpty() && offering.group().equals(card.group())
+                    && offering.slug().equals(MoocEnrollment.slug(target)));
             require(current.name().equals(card.name()) && node.innerText().strip().equals(card.name())
-                    && current.term().equals(card.group()) && current.address().isEmpty()
+                    && current.address().isEmpty()
                     && current.displayedEnd().equals(card.displayedEnd())
                     && current.status().contains("学期结束") && !current.status().contains("未开课"));
             openCard(node);
@@ -755,7 +848,10 @@ final class MoocBrowser implements Pages {
             String destination = (String) nav.evaluate("a => new URL(a.getAttribute('href'), document.baseURI).href");
             String current = course.url();
             require(allowed(current));
-            if (!spoc && assessmentLink(current, href, destination)) {
+            boolean assessment = offering == null ? assessmentLink(current, href, destination)
+                    : offering.content(current) && offering.assessment(destination)
+                    && (href.equals(destination) || href.equals(destination.substring(HOME.length() - 1)));
+            if (!spoc && assessment) {
                 require(Boolean.TRUE.equals(nav.evaluate("""
                         a => a.matches('a[href]:not([download],[ping])') && (!a.target || a.target === '_self')
                         """)));
@@ -767,6 +863,7 @@ final class MoocBrowser implements Pages {
                         .matches("/learn/(quizlist|homework)/?"));
             }
         }
+        require(offering == null || assessmentDocument != null);
         check();
         RECORDS.emit(sink, 1);
         openingAssessment = assessmentDocument != null;
@@ -865,7 +962,7 @@ final class MoocBrowser implements Pages {
         verify(course);
         verify(center);
         require(assessmentDocument == null ? allowed(course.url()) : assessmentDocument.equals(course.url()));
-        require(original.equals(cards(center, query)));
+        require(original.equals(currentDirectory()));
         if (spoc) {
             var labels = legacyAccounts(course);
             require(labels.count() == 0 || labels.count() == 1 && labels.innerText().strip().equals(original.account()));
@@ -878,6 +975,12 @@ final class MoocBrowser implements Pages {
         if (!spoc) {
             var term = course.locator(".term:visible,.semester:visible,[data-role=term]:visible");
             require(term.count() <= 1);
+            if (offering != null) {
+                require(offering.group().equals(b.group())
+                        && (assessmentDocument == null ? offering.content(course.url()) : offering.assessment(course.url())));
+                if (term.count() == 1) require(offering.range().equals(MoocPublicCard.detail(term, query.clock())));
+                return;
+            }
             if (term.count() == 1) {
                 require(MoocPublicCard.detail(term, query.clock()).equals(b.group()));
             }
@@ -936,7 +1039,7 @@ final class MoocBrowser implements Pages {
 
     @Override public QuestionData question(int position, String batch) throws InputFailure, InterruptedException {
         verify(course);
-        require(allowed(course.url()) && original.equals(cards(center, query)));
+        require(allowed(course.url()) && original.equals(currentDirectory()));
         var block = blocks.nth(position);
         require(collected.get(position).equals(row(block, title(block, spoc))));
         check();

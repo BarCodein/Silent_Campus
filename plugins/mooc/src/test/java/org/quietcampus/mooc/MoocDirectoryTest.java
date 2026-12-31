@@ -37,6 +37,9 @@ class MoocDirectoryTest {
     private static final String CENTER = "home.htm?userId=1";
     private static final String COURSE = "learn/sample?tid=7";
     private static final String ASSESSMENTS = "mooc/learn/sample/assessments?tid=7";
+    private static final String OFFERING = "mooc/learn/sample-2/content?tid=7";
+    private static final String OFFERING_LIST = "mooc/learn/sample-2/assessments?tid=7";
+    private static final String PANEL = "web/j/learnerCourseRpcBean.getMyLearnedCoursePanelList.rpc";
     private static final String ACCOUNT = "<span class=j-userName>合成甲</span>";
     private static final String USER = "<script>window.webUser={id:1,nickName:'合成甲'}</script>";
     private static final String LABEL = "合成甲 · e96c486a2f0c4c29643771967abdf0e6";
@@ -68,6 +71,7 @@ class MoocDirectoryTest {
     private String identity = USER + ACCOUNT + "<h1>合成近代物理</h1><span class=term>第1期</span>";
     private String rows = ROWS;
     private String assessmentLink;
+    private String record = MoocAssistedCheckTest.RECORD;
     private final MoocConnector connector = new MoocConnector(() -> new MoocBrowser(this::fulfill),
             (key, n) -> counts.merge(key, n, Integer::sum));
 
@@ -125,6 +129,9 @@ class MoocDirectoryTest {
         String body = switch (url.substring(HOME.length())) {
             case "" -> home;
             case CENTER -> center;
+            case PANEL -> "{\"code\":0,\"result\":{\"list\":[" + record + "]}}";
+            case OFFERING -> identity + "<a href='/" + OFFERING_LIST + "'>测验与作业</a>";
+            case OFFERING_LIST -> identity + "<h2>测验与作业</h2><main>" + rows + "</main>";
             case COURSE -> assessmentLink != null ? identity + assessmentLink : identity + """
                     <a href="#/learn/quizlist" onclick="document.querySelector('main').hidden=false">测验与作业</a>
                     <main hidden>""" + rows + "</main>";
@@ -650,6 +657,106 @@ class MoocDirectoryTest {
         rejected(directory(panel("")), INVALID_DATA);
         assertEquals(1, counts.get("TERM_MISSING"));
         assertFalse(counts.containsKey("DETAIL"));
+    }
+
+    private void enrollment() {
+        center = directory(MoocAssistedCheckTest.enrolledPanel().replace("/learn/sample?tid=7", "/" + OFFERING))
+                + "<script>window.loaded=fetch('/" + PANEL + "',{method:'POST'}).then(r => r.json())</script>";
+        rows = mixedArticles();
+        identity = USER + ACCOUNT + "<h1>合成近代物理</h1>";
+    }
+
+    @Test void enrollmentNeedsTheSamePublicCourseAndActiveInterval() throws InputFailure {
+        var end = LocalDate.of(2027, 1, 1);
+        var record = MoocAssistedCheckTest.RECORD;
+        var envelope = "{\"result\":{\"list\":[%s]}}";
+        for (String bad : List.of(record.replace("sample", "other"), record.replace("\"mode\":0", "\"mode\":10"),
+                record.replace("\"courseId\":2", "\"courseId\":3"), record.replace("1798819140000", "1798719140000"),
+                record.replace("1788192000000", "1798819139000"), record.replace("\"id\":7", "\"id\":0"))) {
+            var data = com.google.gson.JsonParser.parseString(envelope.formatted(bad)).getAsJsonObject();
+            assertThrows(InputFailure.class, () -> MoocEnrollment.select(data, "sample-2", BINDING.course(),
+                    end, CLOCK, new HashMap<>()));
+        }
+        var data = com.google.gson.JsonParser.parseString(envelope.formatted(record)).getAsJsonObject();
+        var selected = MoocEnrollment.select(data, "sample-2", BINDING.course(), end, CLOCK, new HashMap<>())
+                .orElseThrow();
+        assertTrue(selected.assessment(HOME + OFFERING_LIST));
+        assertTrue(selected.content(HOME + OFFERING));
+        for (String extra : List.of("#", "&tid=7", "&classId=8", "/task")) {
+            assertFalse(selected.content(HOME + OFFERING + extra));
+            assertFalse(selected.assessment(HOME + OFFERING_LIST + extra));
+        }
+    }
+
+    @Test void cancelledOwnerArrivalNeverNavigatesOrStartsAutomaticRecovery() {
+        var manual = new MoocConnector(() -> new MoocBrowser(this::fulfill, (stage, context) -> {
+            assertEquals("HOME_READY", stage);
+            return false;
+        }), (key, value) -> counts.merge(key, value, Integer::sum));
+        var selection = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(20));
+        assertEquals(UNAVAILABLE, assertThrows(InputFailure.class, () -> manual.match(selection)).reason());
+        assertTrue(requests.isEmpty());
+        assertFalse(counts.containsKey("DIRECTORY"));
+        assertEquals(1, counts.get("CLOSE"));
+    }
+
+    @Test void explicitOwnerArrivalUsesOnlyDirectoryAndDoesNotBecomeAPull() throws Exception {
+        enrollment();
+        List<String> stages = new CopyOnWriteArrayList<>();
+        var manual = new MoocConnector(() -> new MoocBrowser(this::fulfill, (stage, context) -> {
+            stages.add(stage);
+            var page = context.newPage();
+            if (stage.equals("HOME_READY")) page.navigate(HOME);
+            else {
+                page.navigate(HOME + CENTER + "#/home/course");
+                page.evaluate("window.loaded.then(() => true)");
+            }
+            return true;
+        }));
+        var selection = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(20));
+        var match = manual.match(selection);
+        assertEquals(List.of("HOME_READY", "DIRECTORY_READY"), stages);
+        assertEquals(LABEL, match.accountLabel());
+        assertTrue(match.group().startsWith("2026-09-01 至 2027-01-01 · 开课 "));
+        assertEquals(List.of(HOME, HOME + CENTER, HOME + PANEL), requests);
+
+        var single = MoocConnector.withOwnerArrival((k, n) -> {}, s -> fail("No launch"));
+        assertThrows(InputFailure.class, () -> single.open(new Context(profile, LABEL, List.of(BINDING),
+                CLOCK, Duration.ofSeconds(10))));
+        assertThrows(InputFailure.class, () -> single.match(new Selection(profile, "spoc", "近代物理",
+                Optional.empty(), Optional.empty(), CLOCK, Duration.ofSeconds(10))));
+        var missing = new Selection(profile.resolve("missing"), "mooc", "近代物理", Optional.empty(),
+                Optional.empty(), CLOCK, Duration.ofSeconds(10));
+        assertThrows(InputFailure.class, () -> single.match(missing));
+        assertThrows(InputFailure.class, () -> single.match(selection));
+    }
+
+    @Test void matchedEnrollmentAllowsOnlyItsExactCourseAndTerm() throws Exception {
+        enrollment();
+        var selection = new Selection(profile, "mooc", "近代物理", Optional.empty(), Optional.empty(),
+                CLOCK, Duration.ofSeconds(20));
+        var matched = connector.match(selection);
+        assertEquals(List.of(HOME, HOME + CENTER, HOME + PANEL), requests);
+        var binding = new Binding(BINDING.source(), "mooc", matched.course(), matched.group(), Set.of(Access.TASKS));
+        var account = new Context(profile, matched.accountLabel(), List.of(binding), CLOCK, Duration.ofSeconds(20));
+        try (var session = connector.open(account)) {
+            requests.clear();
+            var result = session.pull(binding.source(), Optional.empty());
+            assertEquals(12, result.items().size());
+            assertTrue(result.items().stream().allMatch(i -> i.progress() == RawItem.Progress.UNKNOWN));
+            assertEquals(List.of(HOME, HOME + CENTER, HOME + PANEL, HOME + OFFERING, HOME + OFFERING_LIST), requests);
+            requests.clear();
+            record = record.replace("\"id\":7", "\"id\":8");
+            assertThrows(InputFailure.class, () -> session.pull(binding.source(), Optional.empty()));
+            assertEquals(List.of(HOME, HOME + CENTER, HOME + PANEL), requests);
+            requests.clear();
+            record = MoocAssistedCheckTest.RECORD;
+            center = center.replace(OFFERING, OFFERING.replace("sample-2", "sample-3"));
+            assertThrows(InputFailure.class, () -> session.pull(binding.source(), Optional.empty()));
+            assertEquals(List.of(HOME, HOME + CENTER, HOME + PANEL), requests);
+        }
     }
 
     // The fixture cannot dispatch its first navigation until waitForPopup has returned.

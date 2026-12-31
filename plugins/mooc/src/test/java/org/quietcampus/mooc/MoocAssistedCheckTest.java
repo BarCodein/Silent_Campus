@@ -85,6 +85,59 @@ class MoocAssistedCheckTest {
                 <div>学生互评</div><div>互评截止时间：2026/12/03 08:00</div></article>
             """;
 
+    static final String ENROLLMENT = "/web/j/learnerCourseRpcBean.getMyLearnedCoursePanelList.rpc";
+    static final String RECORD = """
+            {"id":2,"name":"合成近代物理","mode":0,"schoolPanel":{"shortName":"sample"},
+             "termPanel":{"id":7,"courseId":2,"mode":0,"startTime":1788192000000,"endTime":1798819140000}}
+            """;
+
+    static String enrolledPanel() {
+        return END_ONLY.replace("</div></div>\n<script>", """
+                </div><div class=menu hidden><div><a href="/course/sample-2">查看课程介绍</a></div></div></div>
+                <script>""");
+    }
+
+    private String fromHome(String path, String record) throws InputFailure {
+        try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
+                .setServiceWorkers(ServiceWorkerPolicy.BLOCK).setAcceptDownloads(false))) {
+            context.route("**/*", Route::abort);
+            var home = context.newPage();
+            String root = "https://www.icourse163.org/";
+            home.route(root, r -> r.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8")
+                    .setBody("<button>我的课程</button>")));
+            home.navigate(root);
+            var watch = MoocEnrollment.afterHome(context);
+            var center = context.newPage();
+            center.route(CENTER, r -> r.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8")
+                    .setBody(SHELL + "<main id=list>" + enrolledPanel() + "</main>")));
+            center.route(root + ENROLLMENT.substring(1), r -> r.fulfill(new Route.FulfillOptions()
+                    .setContentType("application/json").setBody("{\"code\":0,\"result\":{\"list\":[" + record + "]}}")));
+            center.navigate(CENTER + "#/home/course");
+            center.evaluate("path => fetch(path, {method:'POST'}).then(r => r.ok)", ENROLLMENT);
+            return MoocAssistedList.inspect(context, query(), watch, () -> {
+                var tab = context.newPage();
+                tab.route("**/*", r -> r.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8")
+                        .setBody(LIST.substring(0, LIST.indexOf("<article>")) + MoocDirectoryTest.mixedArticles())));
+                tab.navigate(root + path);
+                return true;
+            });
+        }
+    }
+
+    @Test void ownerHandoffPairsOnlyTheSelectedEnrollmentWithItsOwnList() throws InputFailure {
+        String path = "mooc/learn/sample-2/assessments?tid=7";
+        String actual = fromHome(path, RECORD);
+        for (String expected : List.of("STAGE=STABLE", "PANEL_RESPONSES=1", "RECORD_DATES=1", "OFFERING_MATCH=1",
+                "TERM_ID_MATCH=1", "READ=12", "UNKNOWN=12", "HEAD_MATCH=1", "TAIL_MATCH=1", "REREAD=1")) {
+            assertTrue(actual.contains(expected), actual);
+        }
+        assertFalse(actual.matches(".*(合成|近代物理|2026|tid=|https|userId|sample-2).*"));
+        assertTrue(fromHome(path.replace("tid=7", "tid=8"), RECORD).contains("STOP_ADDRESS_TERM"));
+        assertTrue(fromHome(path.replace("sample-2", "sample-3"), RECORD).contains("STOP_ENROLLMENT_LIST"));
+        String ambiguous = fromHome(path, RECORD + "," + RECORD.replace("\"id\":7", "\"id\":8"));
+        assertTrue(ambiguous.contains("OFFERING=0") && ambiguous.contains("STAGE=STABLE"), ambiguous);
+    }
+
     private String handoff(String panel, String path, String html) {
         var center = arrived(panel);
         var context = center.context();

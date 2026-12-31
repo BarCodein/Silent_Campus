@@ -39,9 +39,13 @@ final class MoocAssistedList {
     }
 
     static String inspect(BrowserContext owned, Selection query, BooleanSupplier confirm) {
+        return inspect(owned, query, null, confirm);
+    }
+
+    static String inspect(BrowserContext owned, Selection query, MoocEnrollment enrollment, BooleanSupplier confirm) {
         var test = new MoocAssistedList();
         try (owned) {
-            test.run(owned, query, confirm);
+            test.run(owned, query, enrollment, confirm);
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
             test.stage = "CANCELLED";
@@ -55,7 +59,7 @@ final class MoocAssistedList {
         if (Thread.interrupted()) throw new InterruptedException();
     }
 
-    private void run(BrowserContext context, Selection query, BooleanSupplier confirm)
+    private void run(BrowserContext context, Selection query, MoocEnrollment enrollment, BooleanSupplier confirm)
             throws InputFailure, InterruptedException {
         check();
         context.setDefaultTimeout(Math.min(query.timeout().toMillis(), 4000));
@@ -78,6 +82,23 @@ final class MoocAssistedList {
         require(!attribute.equals("CONFLICT") && (attribute.isBlank() || knownTerm.isBlank() || attribute.equals(knownTerm)));
         if (knownTerm.isEmpty()) knownTerm = attribute;
         counts.put("CARD_TERM_ID", knownTerm.isEmpty() ? 0 : 1);
+        Optional<MoocEnrollment.Offering> offering = Optional.empty();
+        if (enrollment != null) {
+            stage = "ENROLLMENT";
+            try (enrollment) {
+                offering = enrollment.resolve(center, title, card.name(), card.displayedEnd(), query.clock(), counts);
+            } catch (InputFailure | RuntimeException missing) {
+                // An unverified enrollment cannot be used as a match. An independent
+                // owner-confirmed list comparison is still possible within this window.
+                counts.put("RECORD_REJECTED", 1);
+            }
+            counts.put("OFFERING", offering.isPresent() ? 1 : 0);
+            if (offering.isPresent()) {
+                var value = offering.get();
+                require(knownTerm.isEmpty() || knownTerm.equals(value.termId()));
+                knownTerm = value.termId();
+            }
+        }
         check();
         if (!confirm.getAsBoolean()) {
             stage = "CANCELLED";
@@ -98,6 +119,12 @@ final class MoocAssistedList {
         center.route("**/*", Route::abort);
         String address = page.url();
         observedDocument(address, knownTerm, card.link());
+        if (offering.isPresent()) {
+            stage = "ENROLLMENT_LIST";
+            var value = offering.get();
+            require(value.assessment(address) && value.slug().equals(MoocEnrollment.slug(title)));
+            counts.put("OFFERING_MATCH", 1);
+        }
         stage = "OFFLINE";
         require(Boolean.FALSE.equals(page.evaluate("navigator.onLine")));
         stage = "CENTER_AGAIN";
