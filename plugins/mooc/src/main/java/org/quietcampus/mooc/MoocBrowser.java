@@ -1046,7 +1046,12 @@ final class MoocBrowser implements Pages {
         }
         var title = course.getByText(b.course(), new Page.GetByTextOptions().setExact(true))
                 .filter(new Locator.FilterOptions().setVisible(true));
-        require(title.count() == 1);
+        int captions = title.count();
+        // The assessments page can repeat the same course caption. Only the owner flow
+        // has already checked the opener, owner and exact enrolled course/term URL.
+        require(captions == 1 || includeOwnerList && captions > 1
+                && java.util.Arrays.stream(course.title().split("[_|]| - "))
+                        .map(String::strip).anyMatch(b.course()::equals));
         if (!spoc) {
             var term = course.locator(".term:visible,.semester:visible,[data-role=term]:visible");
             require(term.count() <= 1);

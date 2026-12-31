@@ -149,6 +149,18 @@ class MoocOwnerListTest {
         assertEquals(STAGES, prompts);
     }
 
+    @Test void repeatedCourseCaptionNeedsTheSameCourseInTheDocumentTitle() throws Exception {
+        String duplicate = HEADER + "<span>合成近代物理</span>" + rows();
+        html = "<title>合成近代物理_中国大学MOOC</title>" + duplicate;
+        var first = read(null);
+        assertEquals(12, first.page().items().size());
+        assertEquals(first, read(first));
+        html = "<title>合成近代物理实验_中国大学MOOC</title>" + duplicate;
+        assertThrows(InputFailure.class, () -> read(first));
+        html = duplicate;
+        assertThrows(InputFailure.class, () -> read(first));
+    }
+
     @Test void revisionsAndPeerReviewUseTheOriginalStableIds() throws Exception {
         var first = read(null);
         html = html.replaceFirst("2026/12/01 08:00", "2026/12/09 13:00")
