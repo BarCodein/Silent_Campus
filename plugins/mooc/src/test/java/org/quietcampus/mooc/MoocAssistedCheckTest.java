@@ -77,6 +77,109 @@ class MoocAssistedCheckTest {
         return result;
     }
 
+    private static final String LIST = """
+            <script>window.webUser={id:1}</script><h1>合成近代物理</h1>
+            <a href="#/learn/quizlist">测验与作业</a><h2>测验与作业</h2>
+            <article><h4>合成测验</h4><div>截止时间：2026/12/01 08:00</div><span>有效提交次数 1/3</span></article>
+            <article><h4>合成作业</h4><div>提交截止时间：2026/12/02 08:00</div><div>本人未提交</div>
+                <div>学生互评</div><div>互评截止时间：2026/12/03 08:00</div></article>
+            """;
+
+    private String handoff(String panel, String path, String html) {
+        var center = arrived(panel);
+        var context = center.context();
+        String report = MoocAssistedList.inspect(context, query(), () -> {
+            var tab = context.newPage();
+            tab.route("**/*", r -> r.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8")
+                    .setBody(html)));
+            tab.navigate("https://www.icourse163.org/" + path
+                    + (path.contains("#") || path.startsWith("mooc/") ? "" : "#/learn/quizlist"));
+            return true;
+        });
+        assertTrue(center.isClosed());
+        assertFalse(report.matches(".*(合成|近代物理|2026|tid=|https|userId|学期).*"));
+        return report;
+    }
+
+    @Test void userOpenedListIsSeparateFromBindingAndPersonalCompletion() {
+        String report = handoff(END_ONLY, "learn/sample?tid=7", LIST);
+        for (var expected : List.of("STAGE=STABLE", "TERM=0", "LIST_TERM_ID=1", "SAME_OWNER=1",
+                "ROWS=2", "QUIZ=1", "ASSIGNMENT=1", "DUE=2", "PEER_DUE=1", "ATTEMPTS=1",
+                "DONE=0", "OPEN=1", "UNKNOWN=1", "HEAD_MATCH=1", "TAIL_MATCH=1", "REREAD=1")) {
+            assertTrue(report.contains(expected), report);
+        }
+    }
+
+    @Test void rendererMetadataDoesNotTurnAnObservedDocumentIntoANavigationTarget() {
+        String path = "learn/sample?tid=7&from=directory#/learn/quizlist?view=all&tid=7";
+        String summary = handoff(END_ONLY, path, LIST);
+        assertTrue(summary.contains("STAGE=STABLE"), summary);
+        assertTrue(summary.contains("LIST_TERM_ID=1"));
+        assertFalse(summary.contains("TERM_ID_MATCH"));
+        assertThrows(IllegalArgumentException.class,
+                () -> MoocBrowser.courseKey("https://www.icourse163.org/" + path));
+    }
+
+    @Test void confirmedAssessmentPageSupportsGroupedRowsWithoutAuthorizingNavigation() {
+        String path = "mooc/learn/sample-2/assessments?tid=7";
+        String grouped = """
+                <script>window.webUser={id:1}</script><header>合成近代物理</header>
+                <aside>测验与作业</aside><main><h2>测验与作业</h2>
+                <section><h3>第一周</h3>
+                  <div><span>第一周 单元测验</span><span>截止时间：2026/12/01 08:00</span></div>
+                  <div><span>第一周 单元作业</span><span>截止时间：2026/12/01 09:00</span></div>
+                </section>
+                <section><h3>第二周</h3>
+                  <div><span>第二周 单元测试</span><span>截止时间：2026/12/03 08:00</span></div>
+                </section></main>
+                """;
+        String result = handoff(END_ONLY, path, grouped);
+        for (String flag : List.of("STAGE=STABLE", "TERM=0", "LIST_TERM_ID=1", "ROWS=3", "QUIZ=2",
+                "ASSIGNMENT=1", "DUE=3", "UNKNOWN=3", "HEAD_MATCH=1", "TAIL_MATCH=1", "REREAD=1")) {
+            assertTrue(result.contains(flag), result);
+        }
+        assertFalse(result.contains("TERM_ID_MATCH"));
+        assertThrows(IllegalArgumentException.class,
+                () -> MoocBrowser.courseKey("https://www.icourse163.org/" + path));
+        assertTrue(handoff(END_ONLY, path.replace("assessments", "assessments/quiz"), grouped)
+                .contains("STOP_ADDRESS_SCOPE"));
+        assertTrue(handoff(END_ONLY, path + "#/learn/quiz?id=1", grouped).contains("STOP_ADDRESS"));
+    }
+
+    @Test void earlyConfirmationKeepsTheSameWindowUntilTheOwnerArrives() {
+        try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true))) {
+            context.route("**/*", Route::abort);
+            var page = context.newPage();
+            assertFalse(MoocAssistedList.arrived(context));
+            assertFalse(page.isClosed());
+            assertEquals("about:blank", page.url());
+            assertEquals(List.of(page), context.pages());
+            page.route(CENTER, r -> r.fulfill(new Route.FulfillOptions().setBody("<p>合成占位</p>")));
+            page.navigate(CENTER + "#/home/course");
+            assertTrue(MoocAssistedList.arrived(context));
+            assertSame(page, MoocAssistedCheck.center(context));
+        } catch (InputFailure failure) {
+            fail(failure);
+        }
+    }
+
+    @Test void userOpenedListRequiresTheSameOwnerTargetAndOffering() {
+        String path = "learn/sample?tid=7";
+        assertTrue(handoff(END_ONLY, path, LIST.replace("id:1", "id:2")).contains("STOP_OWNER"));
+        assertTrue(handoff(END_ONLY, path, LIST.replace("合成近代物理", "合成异课")).contains("STOP_COURSE"));
+        String noTerm = handoff(END_ONLY, "learn/sample?cid=7", LIST);
+        assertTrue(noTerm.contains("STAGE=STABLE") && noTerm.contains("LIST_TERM_ID=0"));
+        assertTrue(handoff(LINKED, "learn/sample?cid=2&tid=8", LIST).contains("STOP_ADDRESS_TERM"));
+        assertTrue(handoff(END_ONLY, "learn/sample?tid=7&termId=9", LIST).contains("STOP_ADDRESS_TERM"));
+        assertTrue(handoff(END_ONLY, path + "#/learn/quizlist?tid=9", LIST).contains("STOP_ADDRESS_TERM"));
+        assertTrue(handoff(END_ONLY, "spoc/" + path, LIST).contains("STOP_ADDRESS_SCOPE"));
+        assertTrue(handoff(END_ONLY, path + "#/learn/quiz?id=1", LIST).contains("STOP_ADDRESS_TASK"));
+        assertTrue(handoff(END_ONLY, path, LIST + "<div class=pagination>下一页</div>").contains("STOP_COMPLETE"));
+        var page = arrived(END_ONLY);
+        assertTrue(MoocAssistedList.inspect(page.context(), query(), () -> false).contains("CANCELLED"));
+        assertTrue(page.isClosed());
+    }
+
     @Test void assistedResultCannotTurnAnAutomaticLoginFailureIntoAMatch() {
         var starts = new AtomicInteger();
         var connector = new MoocConnector(() -> new MoocBrowser(route -> {

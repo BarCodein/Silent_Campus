@@ -90,18 +90,30 @@ final class MoocAssistedCheck {
         if (Thread.interrupted()) throw new InterruptedException();
     }
 
-    private static Page center(BrowserContext context) throws InputFailure {
-        var centers = context.pages().stream().filter(p -> MoocBrowser.homeAddress(p.url(), true)
-                && p.url().startsWith("https://www.icourse163.org/home.htm?userId=")).toList();
+    static boolean isCenter(Page page) {
+        return page.url().startsWith("https://www.icourse163.org/home.htm?userId=")
+                && MoocBrowser.homeAddress(page.url(), true);
+    }
+
+    static Page center(BrowserContext context) throws InputFailure {
+        var centers = context.pages().stream().filter(MoocAssistedCheck::isCenter).toList();
         require(centers.size() == 1);
         return centers.getFirst();
     }
 
-    private record Evidence(String owner, MoocConnector.Card card) {}
+    record Evidence(String owner, MoocConnector.Card card) {
+        @Override public String toString() { return "REDACTED"; }
+    }
 
     private static Evidence read(Page page, Selection query, Optional<String> expected, Map<Check, Integer> counts)
             throws InputFailure, InterruptedException {
         require(Boolean.FALSE.equals(page.evaluate("navigator.onLine")));
+        return directory(page, query, expected, counts);
+    }
+
+    static Evidence directory(Page page, Selection query, Optional<String> expected, Map<Check, Integer> counts)
+            throws InputFailure, InterruptedException {
+        require(query.section().equals("mooc") && query.courseHint().equals("近代物理"));
         MoocBrowser.verifyPublicCenter(page);
         counts.put(Check.OWNER, 0);
         String owner = MoocIdentity.read(page, true, expected, ignored -> {});

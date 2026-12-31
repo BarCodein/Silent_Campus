@@ -36,6 +36,7 @@ class MoocDirectoryTest {
     }
     private static final String CENTER = "home.htm?userId=1";
     private static final String COURSE = "learn/sample?tid=7";
+    private static final String ASSESSMENTS = "mooc/learn/sample/assessments?tid=7";
     private static final String ACCOUNT = "<span class=j-userName>合成甲</span>";
     private static final String USER = "<script>window.webUser={id:1,nickName:'合成甲'}</script>";
     private static final String LABEL = "合成甲 · e96c486a2f0c4c29643771967abdf0e6";
@@ -66,6 +67,7 @@ class MoocDirectoryTest {
     private String center = directory(CARD);
     private String identity = USER + ACCOUNT + "<h1>合成近代物理</h1><span class=term>第1期</span>";
     private String rows = ROWS;
+    private String assessmentLink;
     private final MoocConnector connector = new MoocConnector(() -> new MoocBrowser(this::fulfill),
             (key, n) -> counts.merge(key, n, Integer::sum));
 
@@ -123,9 +125,10 @@ class MoocDirectoryTest {
         String body = switch (url.substring(HOME.length())) {
             case "" -> home;
             case CENTER -> center;
-            case COURSE -> identity + """
+            case COURSE -> assessmentLink != null ? identity + assessmentLink : identity + """
                     <a href="#/learn/quizlist" onclick="document.querySelector('main').hidden=false">测验与作业</a>
                     <main hidden>""" + rows + "</main>";
+            case ASSESSMENTS -> identity + "<h2>测验与作业</h2><main>" + rows + "</main>";
             default -> throw new AssertionError("Unexpected request");
         };
         route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody(body));
@@ -844,6 +847,63 @@ class MoocDirectoryTest {
             assertEquals(4, counts.get("CLOSE"));
             assertFalse(counts.containsKey("BLOCK_DOCUMENT"));
         }
+    }
+
+    @Test void assessmentLinkRequiresAnExplicitBoundTidAndCanonicalDestination() {
+        String course = HOME + COURSE;
+        String list = HOME + ASSESSMENTS;
+        assertTrue(MoocBrowser.assessmentLink(course, list, list));
+        assertTrue(MoocBrowser.assessmentLink(course, "/" + ASSESSMENTS, list));
+        for (String source : List.of(course.replace("tid=", "cid="), course.replace("tid=", "termId="),
+                course.replace("learn/", "spoc/learn/"), course.replace("sample", "other"), course + "&tid=7")) {
+            assertFalse(MoocBrowser.assessmentLink(source, list, list));
+        }
+        for (String other : List.of(list.replace("www.", "other."), list.replace("https:", "http:"),
+                list.replace("tid=7", "tid=8"), list.replace("sample", "other"), list + "&tid=7", list + "#",
+                list + "&next=other", list.replace("assessments", "assessments/quiz"))) {
+            assertFalse(MoocBrowser.assessmentLink(course, other, other));
+        }
+        assertFalse(MoocBrowser.assessmentLink(course, list.replace("sample", "other/../sample"), list));
+        assertThrows(IllegalArgumentException.class, () -> MoocBrowser.courseKey(list));
+    }
+
+    @Test void verifiedCourseOpensOnlyItsExactAssessmentList() throws Exception {
+        assessmentLink = "<a href='/" + ASSESSMENTS + "'>测验与作业</a>";
+        try (var session = open()) {
+            var page = session.pull(BINDING.source(), Optional.empty());
+            assertEquals(2, page.items().size());
+            assertTrue(page.items().stream().allMatch(item -> item.dueAt().isPresent()));
+            assertEquals(List.of(HOME, HOME + CENTER, HOME + COURSE, HOME + ASSESSMENTS), requests);
+            assertEquals(2, counts.get("ROW_COUNT"));
+        }
+        assertEquals(1, counts.get("CLOSE"));
+    }
+
+    @Test void wrongAssessmentLinksNeverStartTheListRead() throws Exception {
+        for (String href : List.of(ASSESSMENTS.replace("sample", "other"), ASSESSMENTS.replace("tid=7", "tid=8"),
+                ASSESSMENTS.replace("assessments", "assessments/quiz"))) {
+            assessmentLink = "<a href='/" + href + "'>测验与作业</a>";
+            requests.clear();
+            try (var session = open()) {
+                assertEquals(INVALID_DATA, assertThrows(InputFailure.class,
+                        () -> session.pull(BINDING.source(), Optional.empty())).reason());
+                assertEquals(List.of(HOME, HOME + CENTER, HOME + COURSE), requests);
+                assertFalse(counts.containsKey("RECORDS"));
+            }
+        }
+        assertEquals(3, counts.get("CLOSE"));
+    }
+
+    @Test void assessmentClickCannotSubstituteAnUnapprovedNavigation() throws Exception {
+        assessmentLink = "<a href='/" + ASSESSMENTS
+                + "' onclick=\"event.preventDefault();location='/mooc/learn/other/assessments?tid=7'\">测验与作业</a>";
+        try (var session = open()) {
+            assertThrows(InputFailure.class, () -> session.pull(BINDING.source(), Optional.empty()));
+            assertEquals(List.of(HOME, HOME + CENTER, HOME + COURSE), requests);
+            assertEquals(1, counts.get("BLOCK_DOCUMENT"));
+            assertFalse(counts.containsKey("ROW_COUNT"));
+        }
+        assertEquals(1, counts.get("CLOSE"));
     }
 
     @Test void courseIdentityRecheckedBeforeListAndOnlyExplicitEmptyAccepted() throws Exception {

@@ -46,6 +46,8 @@ final class MoocBrowser implements Pages {
     private boolean blockedNavigation;
     private boolean openingCard;
     private boolean clientCard;
+    private String assessmentDocument;
+    private boolean openingAssessment;
     private BiConsumer<String, Integer> sink = (key, count) -> {};
     private final Set<Signal> recordedVisible = EnumSet.noneOf(Signal.class);
     private final Set<Request> allowedRequests = Collections.synchronizedSet(
@@ -254,6 +256,18 @@ final class MoocBrowser implements Pages {
         }
     }
 
+    // Only the already verified course page can offer this exact list link.
+    // It is never a directory target, a new binding or an alternative course key.
+    static boolean assessmentLink(String current, String href, String destination) {
+        if (!publicAddress(current)) return false;
+        var uri = URI.create(current);
+        var tid = Pattern.compile("(?:^|&)tid=([1-9][0-9]{0,23})(?:&|$)")
+                .matcher(Objects.toString(uri.getRawQuery(), ""));
+        if (!tid.find()) return false;
+        String path = "mooc/learn/" + uri.getRawPath().split("/")[2] + "/assessments?tid=" + tid.group(1);
+        return destination.equals(HOME + path) && (href.equals(destination) || href.equals("/" + path));
+    }
+
     static BrowserType.LaunchPersistentContextOptions browserOptions(Selection query, boolean replay) {
         // Native requests must stay offline even if routing disappears. Only the guarded
         // single-hop fetch below can supply an approved public course response.
@@ -391,7 +405,7 @@ final class MoocBrowser implements Pages {
         return publicAddress(url) && url.matches(".*[?&](tid|termId)=[0-9]+(?:&.*)?");
     }
 
-    private boolean popupNavigation(Request request) {
+    private boolean courseNavigation(Request request) {
         // The first request can precede the popup event. Once the popup exists,
         // neither its opener nor another frame can supply the course navigation.
         if (course == null) return true;
@@ -407,13 +421,18 @@ final class MoocBrowser implements Pages {
         String url = request.url();
         String method = request.method();
         Signal denial = null;
-        if (!running() || (clientCard && blocked)) {
+        if (!running() || ((clientCard || assessmentDocument != null) && blocked)) {
             route.abort();
             return;
         }
         if (request.isNavigationRequest()) {
             if (!method.equals("GET")) denial = BLOCK_METHOD;
-            else if (clientCard && !popupNavigation(request)) denial = BLOCK_DOCUMENT;
+            else if (assessmentDocument != null) {
+                if (!openingAssessment || !assessmentDocument.equals(url) || !courseNavigation(request)) {
+                    denial = BLOCK_DOCUMENT;
+                }
+                openingAssessment = false;
+            } else if (clientCard && !courseNavigation(request)) denial = BLOCK_DOCUMENT;
             else if (openingCard) {
                 if (expectedCourse == null && termAddress(url)) {
                     expectedCourse = courseKey(url);
@@ -734,13 +753,28 @@ final class MoocBrowser implements Pages {
         String href = nav.getAttribute("href");
         if (href != null && !href.isBlank() && !href.equals("#") && !href.matches("javascript:void\\(0\\);?")) {
             String destination = (String) nav.evaluate("a => new URL(a.getAttribute('href'), document.baseURI).href");
-            require(allowed(destination));
-            if (!spoc) require(Objects.toString(URI.create(destination).getRawFragment(), "")
-                    .matches("/learn/(quizlist|homework)/?"));
+            String current = course.url();
+            require(allowed(current));
+            if (!spoc && assessmentLink(current, href, destination)) {
+                require(Boolean.TRUE.equals(nav.evaluate("""
+                        a => a.matches('a[href]:not([download],[ping])') && (!a.target || a.target === '_self')
+                        """)));
+                require(current.equals(course.url()));
+                assessmentDocument = destination;
+            } else {
+                require(allowed(destination));
+                if (!spoc) require(Objects.toString(URI.create(destination).getRawFragment(), "")
+                        .matches("/learn/(quizlist|homework)/?"));
+            }
         }
         check();
         RECORDS.emit(sink, 1);
-        nav.click();
+        openingAssessment = assessmentDocument != null;
+        try {
+            nav.click();
+        } finally {
+            openingAssessment = false;
+        }
         blocks = blocks(course, spoc);
         var empty = course.getByText("老师还没有发布测试和作业", new Page.GetByTextOptions().setExact(true));
         course.waitForCondition(() -> blocked || loginVisible(course) || (spoc ? blocks.count() > 0 :
@@ -804,7 +838,8 @@ final class MoocBrowser implements Pages {
     private void verifyCourse(Binding b) throws InputFailure, InterruptedException {
         verify(course);
         verify(center);
-        require(allowed(course.url()) && original.equals(cards(center, query)));
+        require(assessmentDocument == null ? allowed(course.url()) : assessmentDocument.equals(course.url()));
+        require(original.equals(cards(center, query)));
         if (spoc) {
             var labels = legacyAccounts(course);
             require(labels.count() == 0 || labels.count() == 1 && labels.innerText().strip().equals(original.account()));
