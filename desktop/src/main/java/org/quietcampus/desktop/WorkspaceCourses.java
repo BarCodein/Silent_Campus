@@ -12,12 +12,35 @@ import java.util.concurrent.CompletionStage;
 public interface WorkspaceCourses {
     enum State { AVAILABLE, ENABLED, NO_DRIVER, INVALID_BINDING }
     record Option(String id, String label, State state) {}
-    record Candidate(UUID ticket, String course, String group) {
+    record Summary(int quizzes, int assignments, int reviews, int deadlines, int unknown, boolean refresh) {
+        public static Summary count(List<RawItem> items, boolean refresh) {
+            int quizzes = 0, assignments = 0, reviews = 0, deadlines = 0, unknown = 0;
+            for (var item : items) {
+                if (item.kind() == RawItem.Kind.QUIZ) quizzes++;
+                else if (item.kind() == RawItem.Kind.ASSIGNMENT) {
+                    if (item.body().equals("互评") && item.title().endsWith(" · 互评")) reviews++;
+                    else assignments++;
+                } else continue;
+                if (item.dueAt().isPresent()) deadlines++;
+                if (item.progress() == RawItem.Progress.UNKNOWN) unknown++;
+            }
+            return new Summary(quizzes, assignments, reviews, deadlines, unknown, refresh);
+        }
+
+        String counts() {
+            return "测验 " + quizzes + " 项 · 作业 " + assignments + " 项"
+                    + (reviews == 0 ? "" : " · 互评 " + reviews + " 项");
+        }
+    }
+    record Candidate(UUID ticket, String course, String group, Optional<Summary> summary) {
+        public Candidate(UUID ticket, String course, String group) {
+            this(ticket, course, group, Optional.empty());
+        }
         @Override public String toString() { return "Candidate[private]"; }
     }
     enum Problem {
         LOGIN_REQUIRED, UNAVAILABLE, MISMATCH, CANCELLED, NO_PREVIEW,
-        HOME_REDIRECT, OWNER_UNVERIFIED, TERM_UNVERIFIED
+        HOME_REDIRECT, OWNER_UNVERIFIED, TERM_UNVERIFIED, IMPORT_FAILED, BUSY_OR_PAUSED
     }
 
     /** A lookup or preview returns either one value or a display-safe reason. */
@@ -36,6 +59,11 @@ public interface WorkspaceCourses {
     List<Option> options();
     CompletionStage<Result<Candidate>> find(String id, UUID request);
     default boolean supportsOwnerArrival() { return false; }
+    default boolean supportsOwnerList() { return false; }
+    default CompletionStage<Result<Candidate>> readWithOwner(UUID request,
+                                                             java.util.function.Predicate<String> confirm) {
+        return java.util.concurrent.CompletableFuture.completedStage(Result.failed(Problem.UNAVAILABLE));
+    }
     /** Only for an explicit public MOOC directory lookup. The connector prompts on a worker thread. */
     default CompletionStage<Result<Candidate>> findWithOwner(UUID request,
                                                              java.util.function.Predicate<String> confirm) {

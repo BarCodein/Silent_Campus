@@ -279,6 +279,246 @@ class CourseConnectorHostTest {
         }
     }
 
+    static final class OwnerList implements CourseConnectorHost.OwnerReader {
+        final SyntheticCourses automatic = new SyntheticCourses("mooc");
+        final AtomicInteger reads = new AtomicInteger();
+        String term = "合成期次 · 开课 " + "a".repeat(20);
+        String name = "合成账号 · " + "af".repeat(16);
+        String title = "大学物理—近代物理";
+        Optional<String> cursor;
+        CourseConnector.Selection selection;
+        long revision = 1;
+        int count = 12;
+        boolean partial;
+        boolean conflict;
+        boolean updateStatus;
+
+        CourseConnectorHost.PublicMooc connector() {
+            return new CourseConnectorHost.PublicMooc(sink -> automatic, null, this);
+        }
+
+        @Override public CourseConnectorHost.Import read(CourseConnector.Selection query, SourceKey source,
+                Optional<String> cursor, java.util.function.BiConsumer<String,Integer> sink,
+                java.util.function.Predicate<String> confirm) throws InterruptedException {
+            this.cursor = cursor;
+            this.selection = query;
+            reads.incrementAndGet();
+            for (String step : List.of("HOME_READY", "DIRECTORY_READY", "LIST_READY")) {
+                if (!confirm.test(step)) throw new InterruptedException();
+            }
+            var rows = new java.util.ArrayList<RawItem>();
+            for (int i = 0; i < count; i++) {
+                boolean quiz = i % 2 == 0;
+                var due = CLOCK.instant().plusSeconds(86400L * (2 + i / 2) + (i == 0 ? revision * 60 : 0));
+                rows.add(new RawItem(new ItemKey(source, "week-" + i), i == 0 ? revision : 1,
+                        quiz ? RawItem.Kind.QUIZ : RawItem.Kind.ASSIGNMENT,
+                        "第" + (i / 2 + 1) + "周" + (quiz ? "单元测验" : i < 8 ? "单元作业" : "综合作业"),
+                        conflict ? "变更" : "提交",
+                        CLOCK.instant(), Optional.of(due), RawItem.Progress.UNKNOWN));
+            }
+            if (updateStatus) {
+                var submitted = rows.get(3);
+                rows.set(3, new RawItem(submitted.key(), 2, submitted.kind(), submitted.title(), submitted.body(),
+                        submitted.observedAt(), submitted.dueAt(), RawItem.Progress.DONE));
+                rows.add(new RawItem(new ItemKey(source, "review"), 1, RawItem.Kind.ASSIGNMENT,
+                        rows.get(5).title() + " · 互评", "互评", CLOCK.instant(),
+                        Optional.of(CLOCK.instant().plusSeconds(86400L * 9)), RawItem.Progress.UNKNOWN));
+            }
+            return new CourseConnectorHost.Import(new CourseConnector.Match(name, title, term),
+                    new org.quietcampus.api.PullInput.Page(rows, Optional.of("saved-" + revision), partial));
+        }
+    }
+
+    private WorkspaceCourses.Candidate readList(WorkspaceCourses courses) throws Exception {
+        var steps = new java.util.ArrayList<String>();
+        var read = get(courses.readWithOwner(UUID.randomUUID(), steps::add));
+        assertEquals(List.of("HOME_READY", "DIRECTORY_READY", "LIST_READY"), steps);
+        assertTrue(read.problem().isEmpty(), read.problem()::toString);
+        return read.value().orElseThrow();
+    }
+
+    @Test void ownerImportOneWindowAndEncryptedReplaySurviveFailedAutomaticLogin() throws Exception {
+        var reader = new OwnerList();
+        var connector = reader.connector();
+        List<RawItem> saved;
+        try (var host = start(List.of(connector))) {
+            screen.settled();
+            var courses = host.courses().orElseThrow();
+            var candidate = readList(courses);
+            assertTrue(reader.cursor.isEmpty());
+            assertEquals(new WorkspaceCourses.Summary(6, 6, 0, 12, 12, false), candidate.summary().orElseThrow());
+            assertEquals(WorkspaceCourses.State.AVAILABLE, courses.options().getFirst().state());
+            assertTrue(get(courses.confirm(candidate.ticket(), "合成账号")).value().orElseThrow());
+            var first = screen.settled();
+            assertEquals(12, first.items().size());
+            assertEquals(12, first.tasks().size());
+            assertEquals(MISMATCH, get(courses.confirm(candidate.ticket(), "合成账号")).problem().orElseThrow());
+            var again = readList(courses);
+            assertTrue(again.summary().orElseThrow().refresh());
+            assertEquals(reader.title, reader.selection.courseHint());
+            assertEquals(Optional.of(reader.term), reader.selection.groupHint());
+            assertEquals(Optional.of(reader.name), reader.selection.expectedAccount());
+            assertEquals(Optional.of("saved-1"), reader.cursor);
+            assertTrue(get(courses.confirm(again.ticket(), "合成账号")).value().orElseThrow());
+            var repeat = screen.settled();
+            assertEquals(first.items(), repeat.items());
+            assertEquals(first.tasks(), repeat.tasks());
+            reader.revision++;
+            assertTrue(get(courses.confirm(readList(courses).ticket(), "合成账号")).value().orElseThrow());
+            var changed = screen.settled();
+            saved = changed.items();
+            assertEquals(12, saved.size());
+            assertEquals(12, changed.tasks().size());
+            assertEquals(1, saved.stream().filter(row -> row.revision() == 2).count());
+            assertNotEquals(repeat.tasks(), changed.tasks());
+            assertNull(reader.automatic.opened);
+        }
+        reader.automatic.failure = InputFailure.Reason.LOGIN_REQUIRED;
+        try (var host = start(List.of(connector))) {
+            var frame = screen.settled();
+            assertEquals(saved, frame.items());
+            var state = frame.states().get(PUBLIC.source);
+            assertEquals(SourceState.Status.LOGIN_REQUIRED, state.status());
+            assertEquals(Optional.of("saved-2"), state.cursor());
+            assertEquals(Optional.of(CLOCK.instant()), state.lastSuccess());
+            assertEquals(3, reader.reads.get());
+        }
+    }
+
+    @Test void ownerImportCancelledUnconfirmedOrWrongAccountLeavesStoreUntouched() throws Exception {
+        var reader = new OwnerList();
+        try (var host = start(List.of(reader.connector()))) {
+            screen.settled();
+            var courses = host.courses().orElseThrow();
+            assertEquals(CANCELLED, get(courses.readWithOwner(UUID.randomUUID(), step -> !step.equals("LIST_READY")))
+                    .problem().orElseThrow());
+            var ticket = readList(courses).ticket();
+            courses.cancel(ticket);
+            assertEquals(MISMATCH, get(courses.confirm(ticket, "合成账号")).problem().orElseThrow());
+            assertEquals(MISMATCH, get(courses.confirm(readList(courses).ticket(), "其他")).problem().orElseThrow());
+            reader.partial = true;
+            assertEquals(MISMATCH, get(courses.readWithOwner(UUID.randomUUID(), step -> true)).problem().orElseThrow());
+            reader.partial = false;
+            readList(courses);
+        }
+        try (var db = new PrivateWorkspace(dir.resolve("private.qc"), KEY)) {
+            assertTrue(db.metadata(PUBLIC.metadata()).isEmpty());
+            assertEquals(SourceState.initial(), db.inbox().state(PUBLIC.source));
+            assertTrue(db.inbox().items(PUBLIC.source).isEmpty());
+        }
+    }
+
+    @Test void ownerImportRefreshRejectsDifferentIdentityTermShortListPauseAndConflict() throws Exception {
+        var reader = new OwnerList();
+        try (var host = start(List.of(reader.connector()))) {
+            screen.settled();
+            var courses = host.courses().orElseThrow();
+            assertTrue(get(courses.confirm(readList(courses).ticket(), "合成账号")).value().orElseThrow());
+            var saved = screen.settled();
+            String term = reader.term, owner = reader.name;
+            reader.term += "2";
+            assertEquals(MISMATCH, get(courses.readWithOwner(UUID.randomUUID(), s -> true)).problem().orElseThrow());
+            reader.term = term;
+            reader.name = "合成账号 · " + "ab".repeat(16);
+            assertEquals(MISMATCH, get(courses.readWithOwner(UUID.randomUUID(), s -> true)).problem().orElseThrow());
+            reader.name = owner;
+            reader.count = 10;
+            assertEquals(MISMATCH, get(courses.readWithOwner(UUID.randomUUID(), s -> true)).problem().orElseThrow());
+            reader.count = 12;
+            reader.conflict = true;
+            assertEquals(IMPORT_FAILED, get(courses.confirm(readList(courses).ticket(), "合成账号")).problem().orElseThrow());
+            reader.conflict = false;
+            assertTrue(get(courses.confirm(readList(courses).ticket(), "合成账号")).value().orElseThrow());
+            var stale = readList(courses);
+            var paused = get(host.setPaused(PUBLIC.source, true));
+            assertEquals(saved.items(), paused.items());
+            assertEquals(MISMATCH, get(courses.confirm(stale.ticket(), "合成账号")).problem().orElseThrow());
+            assertEquals(BUSY_OR_PAUSED, get(courses.readWithOwner(UUID.randomUUID(), s -> true)).problem().orElseThrow());
+            assertNull(reader.automatic.opened);
+        }
+    }
+
+    @Test void ownerImportKeepsReviewDeadlineSeparateFromPersonalSubmission() throws Exception {
+        var reader = new OwnerList();
+        try (var host = start(List.of(reader.connector()))) {
+            screen.settled();
+            var courses = host.courses().orElseThrow();
+            assertTrue(get(courses.confirm(readList(courses).ticket(), "合成账号")).value().orElseThrow());
+            var before = screen.settled();
+            assertEquals(10, before.items().stream().filter(row -> row.title().contains("单元")).count());
+            reader.revision++;
+            reader.updateStatus = true;
+            var next = readList(courses);
+            assertEquals(new WorkspaceCourses.Summary(6, 6, 1, 13, 12, true), next.summary().orElseThrow());
+            assertTrue(get(courses.confirm(next.ticket(), "合成账号")).value().orElseThrow());
+            var after = screen.settled();
+            assertEquals(13, after.items().size());
+            assertEquals(13, after.tasks().size());
+            assertEquals(2, after.items().stream().filter(row -> row.revision() == 2).count());
+            assertEquals(1, after.items().stream().filter(row -> row.progress() == RawItem.Progress.DONE).count());
+            assertEquals(RawItem.Progress.UNKNOWN, after.items().stream().filter(row -> row.body().equals("互评"))
+                    .findFirst().orElseThrow().progress());
+        }
+    }
+
+    @Test void ownerImportExpiresAtTwoMinutesAndRejectsConcurrentAdvance() throws Exception {
+        var reader = new OwnerList();
+        var time = new PersonalHostTest.TestClock();
+        Files.createDirectories(dir.resolve("MOOC-P0/Chrome"));
+        try (var db = new PrivateWorkspace(dir.resolve("private.qc"), KEY);
+             var host = new CourseConnectorHost(db, time, dir, List.of(reader.connector()), false)) {
+            var hint = new CourseConnectorHost.DirectoryHint();
+            var stale = host.readWithOwner(UUID.randomUUID(), hint, s -> true);
+            assertTrue(db.metadata(PUBLIC.metadata()).isEmpty());
+            assertTrue(db.inbox().items(PUBLIC.source).isEmpty());
+            time.advance(120);
+            assertThrows(InputFailure.class, () -> host.confirm(stale.ticket(), "合成账号"));
+            assertTrue(db.metadata(PUBLIC.metadata()).isEmpty());
+            var fresh = host.readWithOwner(UUID.randomUUID(), hint, s -> true);
+            var approved = host.confirm(fresh.ticket(), "合成账号");
+            assertTrue(approved.list().orElseThrow().save(db.inbox(), time));
+            var prior = host.readWithOwner(UUID.randomUUID(), hint, s -> true);
+            var old = db.inbox().state(PUBLIC.source);
+            var advanced = new SourceState(old.generation() + 1, Optional.of("later"),
+                    SourceState.Status.CURRENT, old.lastSuccess());
+            db.inbox().commit(PUBLIC.source, advanced, List.of());
+            assertThrows(InputFailure.class, () -> host.confirm(prior.ticket(), "合成账号"));
+            assertEquals(advanced, db.inbox().state(PUBLIC.source));
+        }
+    }
+
+    @Test void ownerImportInterruptsTheReaderAndReservesOnlyThePublicSource() throws Exception {
+        var reader = new OwnerList();
+        try (var host = start(List.of(reader.connector()))) {
+            screen.settled();
+            var courses = host.courses().orElseThrow();
+            assertTrue(get(courses.confirm(readList(courses).ticket(), "合成账号")).value().orElseThrow());
+            screen.settled();
+            var ticket = UUID.randomUUID();
+            var waiting = new CountDownLatch(1);
+            var released = new CountDownLatch(1);
+            var call = courses.readWithOwner(ticket, step -> {
+                waiting.countDown();
+                try {
+                    new CountDownLatch(1).await(8, TimeUnit.SECONDS);
+                } catch (InterruptedException stop) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    released.countDown();
+                }
+                return false;
+            });
+            assertTrue(waiting.await(3, TimeUnit.SECONDS));
+            assertEquals(UNAVAILABLE, get(courses.readWithOwner(UUID.randomUUID(), s -> true)).problem().orElseThrow());
+            assertEquals(12, refresh(host).items().size());
+            assertNull(reader.automatic.opened);
+            get(host.setPaused(PUBLIC.source, true));
+            assertEquals(CANCELLED, get(call).problem().orElseThrow());
+            assertTrue(released.await(2, TimeUnit.SECONDS));
+            assertEquals(MISMATCH, get(courses.confirm(ticket, "合成账号")).problem().orElseThrow());
+        }
+    }
+
     static SyntheticCourses weeklyCourse(Instant deadline) {
         return new SyntheticCourses("mooc") {
             @Override public Session open(Context context) {

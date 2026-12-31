@@ -513,19 +513,23 @@ final class WorkspaceView {
         String note = activity.paused() ? "同步已暂停" : activity.syncing() ? "正在同步"
                 : course.current() ? "" : "同步未完成";
         panel.getChildren().add(paragraph(course.name(), "section-title"));
+        course.lastSuccess().ifPresent(last -> {
+            var stamp = paragraph("上次成功读取清单  " + TimeLabels.full(last, clock.getZone()), "small");
+            stamp.setId("mooc-last-success");
+            panel.getChildren().add(stamp);
+        });
         if (!note.isEmpty()) panel.getChildren().add(paragraph(note + "，以下仅为本机记录。", "muted"));
         if (records.isEmpty()) {
             panel.getChildren().add(paragraph("本机暂无测验或作业记录。", "muted"));
             return;
         }
-        long quizzes = records.stream().filter(row -> row.kind() == RawItem.Kind.QUIZ).count();
         var rows = new VBox(6);
         rows.setId("mooc-assessments");
         rows.setVisible(expandedCourses.contains(course.key()));
         rows.managedProperty().bind(rows.visibleProperty());
         var toggle = button("", "显示或收起本机测验与作业记录", "text-button");
         toggle.setId("mooc-assessments-toggle");
-        String counts = "测验 " + quizzes + " 项 · 作业 " + (records.size() - quizzes) + " 项";
+        String counts = WorkspaceCourses.Summary.count(records, false).counts();
         toggle.textProperty().bind(javafx.beans.binding.Bindings.when(rows.visibleProperty())
                 .then("收起 · " + counts).otherwise("查看 · " + counts));
         Runnable populate = () -> {

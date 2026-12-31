@@ -2,6 +2,7 @@ package org.quietcampus.app;
 
 import org.quietcampus.api.CourseConnector;
 import org.quietcampus.api.InputFailure;
+import org.quietcampus.api.PullInput;
 import org.quietcampus.desktop.WorkspaceCourses;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.storage.PrivateWorkspace;
@@ -35,10 +36,25 @@ final class CourseConnectorHost implements AutoCloseable {
     static final Duration LIMIT = Duration.ofSeconds(75);
     static final Duration ARRIVAL_LIMIT = Duration.ofMinutes(5);
 
+    @FunctionalInterface interface OwnerReader {
+        Import read(Selection query, SourceKey source, Optional<String> cursor,
+                    BiConsumer<String, Integer> diagnostic, Predicate<String> confirm)
+                throws InputFailure, InterruptedException;
+    }
+
+    record Import(Match match, PullInput.Page page) {
+        @Override public String toString() { return "Import[private]"; }
+    }
+
     // Each lookup owns its diagnostic sink. A late browser callback cannot label a later request.
     record PublicMooc(Function<BiConsumer<String, Integer>, CourseConnector> create,
-                      BiFunction<BiConsumer<String, Integer>, Predicate<String>, CourseConnector> arrive)
+                      BiFunction<BiConsumer<String, Integer>, Predicate<String>, CourseConnector> arrive,
+                      OwnerReader reader)
             implements CourseConnector {
+        PublicMooc(Function<BiConsumer<String, Integer>, CourseConnector> create,
+                   BiFunction<BiConsumer<String, Integer>, Predicate<String>, CourseConnector> arrive) {
+            this(create, arrive, null);
+        }
         PublicMooc(Function<BiConsumer<String, Integer>, CourseConnector> create) { this(create, null); }
         @Override public String id() { return "mooc"; }
         @Override public Match match(Selection query) throws InputFailure, InterruptedException {
@@ -115,7 +131,8 @@ final class CourseConnectorHost implements AutoCloseable {
         }
     }
 
-    private record Pending(Slot slot, Match match, Instant until) {}
+    private record Pending(Slot slot, Match match, Instant until, Optional<CourseImport> list) {}
+    record Approval(Map<SourceKey, String> labels, Optional<CourseImport> list) {}
     private final Map<String, LiveCoursePort> ports = new HashMap<>();
     private final Map<UUID, Pending> pending = new ConcurrentHashMap<>();
     private final Set<String> spent = ConcurrentHashMap.newKeySet();
@@ -237,6 +254,22 @@ final class CourseConnectorHost implements AutoCloseable {
         return !closed && port != null && port.supportsOwnerArrival();
     }
 
+    boolean supportsOwnerList() {
+        return !closed && ports.get(Slot.PUBLIC.platform).supportsOwnerList();
+    }
+
+    WorkspaceCourses.Candidate readWithOwner(UUID request, DirectoryHint hint, Predicate<String> confirm)
+            throws InputFailure, InterruptedException {
+        var slot = Slot.PUBLIC;
+        var port = ports.get(slot.platform);
+        var previous = Optional.ofNullable(port.bindings().get(slot));
+        var before = db.inbox().state(slot.source);
+        var result = port.readWithOwner(previous, before.cursor(), hint, confirm);
+        var list = new CourseImport(before, previous, result.page());
+        list.validate(db.inbox());
+        return remember(request, slot, result.match(), Optional.of(list));
+    }
+
     WorkspaceCourses.Candidate find(String section, UUID request, DirectoryHint hint, Predicate<String> confirm)
             throws InputFailure, InterruptedException {
         var slot = java.util.Arrays.stream(Slot.values()).filter(s -> s.section.equals(section)).findFirst()
@@ -245,16 +278,22 @@ final class CourseConnectorHost implements AutoCloseable {
         if (closed) throw new InterruptedException();
         var port = ports.get(slot.platform);
         var match = port.match(slot, hint, confirm);
+        return remember(request, slot, match, Optional.empty());
+    }
+
+    private synchronized WorkspaceCourses.Candidate remember(UUID request, Slot slot, Match match,
+                                                              Optional<CourseImport> list)
+            throws InputFailure, InterruptedException {
         Instant now = clock.instant();
         pending.values().removeIf(old -> !now.isBefore(old.until()) || old.slot() == slot);
-        if (pending.putIfAbsent(request, new Pending(slot, match, now.plusSeconds(120))) != null) {
+        if (pending.putIfAbsent(request, new Pending(slot, match, now.plusSeconds(120), list)) != null) {
             throw new InputFailure(INVALID_DATA);
         }
         if (closed || Thread.currentThread().isInterrupted()) {
             cancel(request);
             throw new InterruptedException();
         }
-        return new WorkspaceCourses.Candidate(request, match.course(), match.group());
+        return new WorkspaceCourses.Candidate(request, match.course(), match.group(), list.map(CourseImport::summary));
     }
 
     void cancel(UUID request) { pending.remove(request); }
@@ -267,7 +306,7 @@ final class CourseConnectorHost implements AutoCloseable {
     }
 
     /** Called on the workspace worker only after a second, explicit UI action. */
-    Map<SourceKey, String> confirm(UUID ticket, String expectedAccount) throws InputFailure {
+    Approval confirm(UUID ticket, String expectedAccount) throws InputFailure {
         var choice = pending.remove(ticket);
         if (closed || choice == null || !clock.instant().isBefore(choice.until())
                 || expectedAccount == null || expectedAccount.isBlank()
@@ -275,13 +314,21 @@ final class CourseConnectorHost implements AutoCloseable {
         var match = choice.match();
         var slot = choice.slot();
         var port = ports.get(slot.platform);
+        if (choice.list().isPresent()) {
+            var list = choice.list().get();
+            if (!supportsOwnerList() || !list.previous().equals(Optional.ofNullable(port.bindings().get(slot)))) {
+                throw new InputFailure(INVALID_DATA);
+            }
+            list.validate(db.inbox());
+            if (list.previous().isPresent()) return new Approval(Map.of(), choice.list());
+        }
         port.bind(slot, match, () -> {
             var before = db.metadataBatch(Set.of(slot.metadata()));
             if (!before.values().isEmpty()) throw new IllegalStateException("Binding already exists");
             db.updateMetadata(before.version(), Map.of(slot.metadata(),
                     String.join("\n", match.accountLabel(), match.course(), match.group())), Set.of());
         });
-        return Map.of(slot.source, slot.title(match));
+        return new Approval(Map.of(slot.source, slot.title(match)), choice.list());
     }
 
     boolean canPreview(SourceKey source) {

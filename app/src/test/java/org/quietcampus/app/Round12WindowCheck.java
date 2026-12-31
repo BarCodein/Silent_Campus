@@ -114,10 +114,74 @@ class Round12WindowCheck {
                 reopened.close();
                 reopened.closed().toCompletableFuture().get(10, TimeUnit.SECONDS);
             }
+            ownerListInOneWindow();
         } finally {
             demo.close();
             demo.closed().toCompletableFuture().get(10, TimeUnit.SECONDS);
         }
+    }
+
+    private void ownerListInOneWindow() throws Exception {
+        var path = folder.resolve("owner-list");
+        var reader = new CourseConnectorHostTest.OwnerList();
+        var handle = StudyWindowCheck.personal(path, NOW, List.of(reader.connector())).open();
+        try {
+            handle.ready().toCompletableFuture().get(15, TimeUnit.SECONDS);
+            click("来源");
+            openList();
+            until("third step", root -> contains(root, "保持折叠"));
+            closeCourse();
+            openList();
+            click("owner-list");
+            until("counts", root -> contains(root, "测验 6 项 · 作业 6 项") && contains(root, "12 项进度未知")
+                    && !contains(root, " · 开课 ") && root.lookup("#course-account") != null);
+            closeCourse();
+            until("unconfirmed", root -> root.lookup("#mooc-assessments-toggle") == null);
+            for (boolean refresh : new boolean[]{false, true}) {
+                openList();
+                click("owner-list");
+                until("review owner", root -> {
+                    if (!(root.lookup("#course-account") instanceof TextField name)) return false;
+                    var confirm = (Button) root.lookup("#confirm-course");
+                    assertEquals(refresh ? "确认刷新" : "绑定并导入", confirm.getText());
+                    ((CheckBox) root.lookup("#agree-course")).fire();
+                    assertTrue(confirm.isDisabled());
+                    name.setText("合成账号");
+                    assertFalse(confirm.isDisabled());
+                    confirm.fire();
+                    return true;
+                });
+                until("saved list", root -> contains(root, "清单已导入") && contains(root, "12 项测验与作业"));
+                closeCourse();
+                assertNull(reader.automatic.opened);
+            }
+            click("mooc-assessments-toggle");
+            until("visible import", root -> contains(root, "第1周单元测验") && contains(root, "第6周综合作业"));
+        } finally {
+            handle.close();
+            handle.closed().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
+        reader.automatic.failure = org.quietcampus.api.InputFailure.Reason.LOGIN_REQUIRED;
+        var restored = StudyWindowCheck.personal(path, NOW, List.of(reader.connector())).open();
+        try {
+            restored.ready().toCompletableFuture().get(15, TimeUnit.SECONDS);
+            click("来源");
+            click("mooc-assessments-toggle");
+            until("failed automatic refresh", root -> contains(root, "同步未完成，以下仅为本机记录")
+                    && root.lookup("#mooc-last-success") != null && contains(root, "第6周综合作业"));
+            assertEquals(4, reader.reads.get());
+        } finally {
+            restored.close();
+            restored.closed().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private void openList() throws Exception {
+        click("manage-courses");
+        title = "QuietCampus · 教学来源";
+        click("owner-list-mooc");
+        click("owner-home");
+        click("owner-directory");
     }
 
     private static boolean contains(Parent root, String text) {

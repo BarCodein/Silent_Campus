@@ -271,6 +271,7 @@ final class PersonalHost implements WorkspaceHost {
 
     private void request(SourceKey source, Trigger trigger) {
         if (closing || !sources.contains(source) || paused.contains(source)) return;
+        if (courseActions != null && courseActions.reserved(source)) return;
         if (polls != null && !sync.isCourse(source)) {
             polls.wake(source, trigger);
             return;
@@ -445,6 +446,9 @@ final class PersonalHost implements WorkspaceHost {
     private final class CourseActions implements WorkspaceCourses {
         private final CourseConnectorHost teaching;
         private final CourseRequests requests;
+        private final SourceKey mooc = CourseConnectorHost.Slot.PUBLIC.source;
+        private volatile UUID ownerRequest;
+        private java.util.concurrent.ScheduledFuture<?> expiry;
 
         CourseActions(CourseConnectorHost teaching) {
             this.teaching = teaching;
@@ -454,6 +458,42 @@ final class PersonalHost implements WorkspaceHost {
         @Override public List<Option> options() { return teaching.options(); }
 
         @Override public boolean supportsOwnerArrival() { return teaching.supportsOwnerArrival(); }
+
+        @Override public boolean supportsOwnerList() { return teaching.supportsOwnerList(); }
+
+        boolean reserved(SourceKey source) { return source.equals(mooc) && ownerRequest != null; }
+
+        @Override public CompletionStage<Result<Candidate>> readWithOwner(UUID request,
+                                                                          java.util.function.Predicate<String> confirm) {
+            synchronized (PersonalHost.this) {
+                if (closing || request == null || confirm == null || !supportsOwnerList() || ownerRequest != null) {
+                    return CompletableFuture.completedStage(Result.failed(Problem.UNAVAILABLE));
+                }
+                ownerRequest = request;
+            }
+            return submit(() -> beginRead(request, confirm)).thenCompose(result -> result)
+                    .whenComplete((result, failure) -> {
+                        synchronized (PersonalHost.this) {
+                            if (!request.equals(ownerRequest)) return;
+                            if (closing || failure != null || result.problem().isPresent()) cancel(request);
+                            else expiry = worker.schedule(() -> cancel(request), 120, TimeUnit.SECONDS);
+                        }
+                    });
+        }
+
+        private CompletionStage<Result<Candidate>> beginRead(UUID request, java.util.function.Predicate<String> confirm) {
+            if (busy.contains(mooc) || paused.contains(mooc) || paused(db, mooc)) {
+                return CompletableFuture.completedStage(Result.failed(Problem.BUSY_OR_PAUSED));
+            }
+            synchronized (PersonalHost.this) {
+                if (closing || !request.equals(ownerRequest)) {
+                    return CompletableFuture.completedStage(Result.failed(Problem.CANCELLED));
+                }
+                var hint = new CourseConnectorHost.DirectoryHint();
+                return requests.start(request, Optional.of(mooc), CourseConnectorHost.ARRIVAL_LIMIT,
+                        () -> teaching.readWithOwner(request, hint, confirm)).thenApply(hint::explain);
+            }
+        }
 
         @Override public CompletionStage<Result<Candidate>> findWithOwner(UUID request,
                                                                           java.util.function.Predicate<String> confirm) {
@@ -473,13 +513,25 @@ final class PersonalHost implements WorkspaceHost {
             return submit(() -> {
                 try {
                     if (closing) return Result.failed(Problem.CANCELLED);
-                    var labels = teaching.confirm(ticket, expectedAccount);
-                    addCourses(labels);
-                    labels.keySet().forEach(courseKey -> request(courseKey, Trigger.STARTUP));
+                    var approved = teaching.confirm(ticket, expectedAccount);
+                    if (approved.list().isPresent()) {
+                        try {
+                            if (!approved.labels().isEmpty()) addCourses(approved.labels());
+                            boolean saved = approved.list().get().save(db.inbox(), clock);
+                            publish();
+                            return saved ? Result.ok(true) : Result.failed(Problem.IMPORT_FAILED);
+                        } catch (RuntimeException failure) {
+                            return Result.failed(Problem.IMPORT_FAILED);
+                        }
+                    }
+                    addCourses(approved.labels());
+                    approved.labels().keySet().forEach(courseKey -> request(courseKey, Trigger.STARTUP));
                     publish();
                     return Result.ok(true);
                 } catch (InputFailure failure) {
                     return Result.failed(CourseRequests.reason(failure));
+                } finally {
+                    if (ticket.equals(ownerRequest)) cancel(ticket);
                 }
             });
         }
@@ -504,10 +556,27 @@ final class PersonalHost implements WorkspaceHost {
             });
         }
 
-        @Override public void cancel(UUID request) { requests.cancel(request); }
+        @Override public void cancel(UUID request) {
+            synchronized (PersonalHost.this) {
+                if (request.equals(ownerRequest)) {
+                    ownerRequest = null;
+                    if (expiry != null) expiry.cancel(false);
+                    expiry = null;
+                }
+                requests.cancel(request);
+            }
+        }
 
-        void cancelSource(SourceKey source) { requests.cancelSource(source); }
-        void cancelAll() { requests.cancelAll(); }
+        void cancelSource(SourceKey source) {
+            synchronized (PersonalHost.this) {
+                if (reserved(source)) cancel(ownerRequest);
+                requests.cancelSource(source);
+            }
+        }
+        void cancelAll() {
+            if (ownerRequest != null) cancel(ownerRequest);
+            requests.cancelAll();
+        }
     }
 
     @Override public Optional<WorkspaceExtensions> extensions() {
