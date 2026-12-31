@@ -1,0 +1,2 @@
+{"v":1,"platform":"WEIXIN","channel":"UIA","session":8,"seq":1,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"WEIXIN","channel":"UIA","session":8,"seq":2,"event":"ARRIVE","id":"e1","kind":"UNKNOWN","delayMs":15}

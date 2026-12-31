@@ -1,0 +1,8 @@
+{"v":1,"platform":"WEIXIN","channel":"TOAST","session":7,"seq":1,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"WEIXIN","channel":"TOAST","session":7,"seq":2,"event":"ARRIVE","id":"e1","kind":"GROUP","delayMs":15}
+{"v":1,"platform":"WEIXIN","channel":"TOAST","session":7,"seq":3,"event":"CLOSE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"WEIXIN","channel":"TOAST","session":7,"seq":4,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"WEIXIN","channel":"TOAST","session":7,"seq":5,"event":"ARRIVE","id":"e2","kind":"GROUP","delayMs":15}
+{"v":1,"platform":"WEIXIN","channel":"TOAST","session":7,"seq":6,"event":"ARRIVE","id":"e1","kind":"GROUP","delayMs":10}
+{"v":1,"platform":"WEIXIN","channel":"TOAST","session":7,"seq":7,"event":"UPDATE","id":"e2","kind":"GROUP","delayMs":20}
+{"v":1,"platform":"WEIXIN","channel":"TOAST","session":7,"seq":8,"event":"REMOVE","id":"e2","kind":"GROUP","delayMs":25}

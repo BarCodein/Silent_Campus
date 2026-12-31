@@ -1,0 +1,4 @@
+{"v":1,"platform":"QQ","channel":"UIA","session":5,"seq":1,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":5,"seq":2,"event":"ARRIVE","id":"e1","kind":"DIRECT","delayMs":15}
+{"v":1,"platform":"QQ","channel":"UIA","session":5,"seq":3,"event":"GAP","id":"","kind":"UNKNOWN","delayMs":100}
+{"v":1,"platform":"QQ","channel":"UIA","session":5,"seq":4,"event":"ARRIVE","id":"e2","kind":"GROUP","delayMs":15}

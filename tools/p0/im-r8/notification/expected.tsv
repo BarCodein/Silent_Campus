@@ -1,0 +1,9 @@
+manifest	expectedCapable	expectedReason
+capable-package.appxmanifest	true	CAPABLE_STATIC_ONLY
+missing-user-notification-listener.appxmanifest	false	NO_LISTENER_CAPABILITY
+wrong-namespace.appxmanifest	false	CAPABILITY_WRONG_NAMESPACE
+missing-identity.appxmanifest	false	NO_PACKAGE_IDENTITY
+missing-run-full-trust.appxmanifest	false	NO_RUN_FULL_TRUST
+capability-wrong-name.appxmanifest	false	NO_LISTENER_CAPABILITY
+missing-target-device.appxmanifest	false	NO_TARGET_DEVICE_FAMILY
+unpackaged.manifest	false	NO_PACKAGE_IDENTITY

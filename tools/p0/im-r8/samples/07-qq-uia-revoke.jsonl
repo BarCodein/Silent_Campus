@@ -1,0 +1,7 @@
+{"v":1,"platform":"QQ","channel":"UIA","session":6,"seq":1,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":6,"seq":2,"event":"ARRIVE","id":"e1","kind":"DIRECT","delayMs":15}
+{"v":1,"platform":"QQ","channel":"UIA","session":6,"seq":3,"event":"REVOKE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":6,"seq":4,"event":"ARRIVE","id":"e2","kind":"DIRECT","delayMs":10}
+{"v":1,"platform":"QQ","channel":"UIA","session":6,"seq":5,"event":"CLOSE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":6,"seq":6,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":6,"seq":7,"event":"ARRIVE","id":"e3","kind":"DIRECT","delayMs":5}

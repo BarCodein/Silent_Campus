@@ -1,0 +1,4 @@
+{"v":1,"platform":"QQ","channel":"TOAST","session":7,"seq":1,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"TOAST","session":7,"seq":2,"event":"ARRIVE","id":"e1","kind":"DIRECT","delayMs":15}
+{"v":1,"platform":"QQ","channel":"TOAST","session":7,"seq":3,"event":"UPDATE","id":"e1","kind":"DIRECT","delayMs":20}
+{"v":1,"platform":"QQ","channel":"TOAST","session":7,"seq":4,"event":"REMOVE","id":"e1","kind":"DIRECT","delayMs":25}
