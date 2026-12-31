@@ -23,6 +23,9 @@ import static org.quietcampus.api.InputFailure.Reason.*;
 
 public final class MoocConnector implements CourseConnector {
     private static final Set<Path> BUSY = ConcurrentHashMap.newKeySet();
+
+    static void acquire(Path profile) throws InputFailure { available(BUSY.add(profile)); }
+    static void release(Path profile) { BUSY.remove(profile); }
     private final Supplier<Pages> factory;
     private final Supplier<Pages> boundLists;
     private final BiConsumer<String, Integer> sink;
@@ -209,7 +212,7 @@ public final class MoocConnector implements CourseConnector {
             var finished = new CountDownLatch(1);
             var cancelled = new AtomicBoolean();
             var job = new FutureTask<T>(() -> {
-                available(BUSY.add(profile));
+                acquire(profile);
                 try {
                     var pages = create.get();
                     try (AutoCloseable cleanup = () -> {
@@ -226,7 +229,7 @@ public final class MoocConnector implements CourseConnector {
                         }
                     }
                 } finally {
-                    BUSY.remove(profile);
+                    release(profile);
                     finished.countDown();
                 }
             }) {

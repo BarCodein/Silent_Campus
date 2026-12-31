@@ -8,6 +8,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.quietcampus.api.CourseConnector.Selection;
 import org.quietcampus.api.CourseConnector;
 import org.quietcampus.api.InputFailure;
+import org.quietcampus.api.ActionOutput;
+import org.quietcampus.api.QuizDraft;
 import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 
@@ -173,6 +175,77 @@ class MoocOwnerListTest {
         prompts.clear();
         return connector.open(new CourseConnector.Context(profile, match.accountLabel(), List.of(binding),
                 selection(prior).clock(), Duration.ofSeconds(30)));
+    }
+
+    @Test void exerciseIsExplicitAndDoesNotTurnOldHistoryIntoAReceipt() throws Exception {
+        var prior = read(null);
+        var selected = prior.page().items().stream().filter(i -> i.title().equals("第2周 单元测验")).findFirst().orElseThrow();
+        try (var unused = background(prior)) {
+            assertTrue(requests.isEmpty());
+        }
+        var match = prior.match();
+        var binding = new CourseConnector.Binding(SOURCE, "mooc", match.course(), match.group(),
+                Set.of(CourseConnector.Access.TASKS, CourseConnector.Access.PREVIEW));
+        var context = new CourseConnector.Context(profile, match.accountLabel(), List.of(binding),
+                selection(prior).clock(), Duration.ofSeconds(30));
+        html += """
+                <script>
+                let b=document.querySelector('article[data-quiz-id="2"] button');
+                b.onclick=()=>{b.outerHTML='<p>有效提交次数 1/2 截止后不计分</p><a target="_blank" href="/attempt">前往作答</a>'};
+                </script>
+                """;
+        var recording = new ArrayList<String>();
+        try (var session = MoocExercise.open(context, selected, (k,v) -> recording.add(k + "=" + v), route -> {
+            if (!route.request().url().equals(HOME + "attempt")) { serve(route); return; }
+            route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody("""
+                    <script>window.webUser={id:1}</script><h1>第2周 单元测验</h1>共1题
+                    <section><div class="j-title j-richTxt">合成题干</div><ul>
+                    <li><input type=radio name=r><span class=f-richEditorText>甲</span></li>
+                    <li><input type=radio name=r><span class=f-richEditorText>乙</span></li>
+                    <li><input type=radio name=r><span class=f-richEditorText>丙</span></li>
+                    <li><input type=radio name=r><span class=f-richEditorText>丁</span></li></ul></section>
+                    <button>提交</button>
+                    """));
+        })) {
+            assertTrue(session.locate(selected).isEmpty());
+            assertTrue(recording.contains("REMAINING=1"));
+            session.begin(() -> {});
+            assertTrue(recording.contains("NEW_TABS=1"));
+            assertTrue(recording.contains("ATTEMPT_WAIT=1"));
+            assertTrue(recording.contains("ATTEMPT_OWNER=1"));
+            assertThrows(InputFailure.class, () -> session.begin(() -> fail()));
+            var sheet = session.read(session.locate(selected).orElseThrow());
+            var q = sheet.questions().getFirst();
+            var op = UUID.randomUUID();
+            var request = new ActionOutput.Request(op, selected.key(), "mooc.quiz.submit", Map.of());
+            var review = new QuizDraft(op, sheet, List.of(new QuizDraft.Review(q.id())));
+            assertThrows(InputFailure.class, () -> session.stage(op, review, () -> fail()));
+            var answer = new QuizDraft.Select(q.id(), List.of(q.choices().get(2).id()));
+            session.stage(op, new QuizDraft(op, sheet, List.of(answer)), () -> recording.add("GUARD"));
+            assertFalse(recording.contains("GUARD"));
+            assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
+            assertTrue(recording.contains("READ_BACK=1"));
+            assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
+            assertEquals(1, Collections.frequency(recording, "SUBMIT_CLICK=1"));
+            assertEquals(2, Collections.frequency(recording, "GUARD"));
+            assertEquals(ActionOutput.Outcome.UNKNOWN, session.receipt(request));
+            assertTrue(recording.contains("RECEIPT_RECHECK=1"));
+        }
+    }
+
+    @Test void exerciseRejectsAmbiguousEvidence() throws Exception {
+        for (var phrase : List.of("有效提交次数 1/2 计分", "不计入排名 有效提交次数 1/2",
+                "不计分 有效提交次数 2/2", "不计分 有效提交次数 1/2 诚信承诺", "不计分")) {
+            assertFalse(MoocExercise.eligible(MoocExercise.Details.parse(phrase), phrase));
+        }
+        assertFalse(MoocExercise.secondWeek("第一周单元测试"));
+        assertFalse(MoocExercise.secondWeek("第二周单元作业"));
+        var now = Samples.CLOCK.instant();
+        var zone = ZoneId.of("Asia/Shanghai");
+        String receipt = "已提交 提交时间：2026/12/30 12:00:00";
+        assertTrue(MoocExercise.matchesReceipt(receipt, now, now, zone));
+        assertFalse(MoocExercise.matchesReceipt(receipt, now.plusSeconds(1), now.plusSeconds(2), zone));
+        assertFalse(MoocExercise.matchesReceipt("未提交成功 " + receipt, now, now, zone));
     }
 
     @Test void backgroundRefreshReusesTheImportedCursorAndSkipsContent() throws Exception {

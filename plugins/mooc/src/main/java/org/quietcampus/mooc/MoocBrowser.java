@@ -1104,19 +1104,65 @@ final class MoocBrowser implements Pages {
                 .filter(new Locator.FilterOptions().setVisible(true)).count();
     }
 
+    // Only the explicit single-exercise port can keep its bound list online.
+    Page exerciseList(Context context, Binding binding) throws InputFailure, InterruptedException {
+        require(restoring && course == null);
+        var selection = new Selection(context.profile(), binding.section(), binding.course(),
+                Optional.of(binding.group()), Optional.of(context.accountLabel()), context.clock(), context.timeout());
+        directory(selection).unique(selection, true, sink);
+        course = restoreList(binding);
+        assessmentDocument = offering.assessmentUrl();
+        verifyExercise(binding);
+        return course;
+    }
+
+    void verifyExercise(Binding binding) throws InputFailure, InterruptedException {
+        require(restoring && offering != null && offering.assessment(course.url()) && !challenge(course));
+        verifyCourse(binding, true);
+    }
+
+    void verifyAttempt(Page attempt, Binding b) throws InputFailure, InterruptedException {
+        require(restoring && offering != null && offering.group().equals(b.group())
+                && attempt.context() == browser && attempt.url().startsWith(HOME)
+                && !attempt.url().toLowerCase(Locale.ROOT).contains("spoc"));
+        verify(center);
+        require(original.equals(currentDirectory()) && !challenge(attempt));
+        verify(attempt);
+        require(MoocIdentity.ownerMarker(attempt, original.account()) == 1);
+        var uri = URI.create(attempt.url());
+        if (uri.getRawPath().startsWith("/mooc/learn/"))
+            require(uri.getRawPath().startsWith("/mooc/learn/" + offering.slug() + "/"));
+        for (String parameter : Objects.toString(uri.getRawQuery(), "").split("&")) {
+            if (parameter.startsWith("tid=") || parameter.startsWith("termId="))
+                require(parameter.substring(parameter.indexOf('=') + 1).equals(offering.termId()));
+        }
+    }
+
+    Page receiptList(Binding b) throws InputFailure, InterruptedException {
+        verify(center);
+        require(original.equals(currentDirectory()) && restoring && offering.group().equals(b.group()));
+        course = restoreList(b);
+        verifyExercise(b);
+        return course;
+    }
+
     private void verifyCourse(Binding b) throws InputFailure, InterruptedException {
+        verifyCourse(b, false);
+    }
+
+    private void verifyCourse(Binding b, boolean exercise) throws InputFailure, InterruptedException {
         verify(course);
         verify(center);
         require(assessmentDocument == null ? allowed(course.url()) : assessmentDocument.equals(course.url()));
         require(original.equals(currentDirectory()));
         if (includeOwnerList) {
-            require(Boolean.FALSE.equals(course.evaluate("navigator.onLine"))
+            if (!exercise) require(Boolean.FALSE.equals(course.evaluate("navigator.onLine"))
                     && Boolean.FALSE.equals(center.evaluate("navigator.onLine")));
             require(MoocIdentity.ownerMarker(course, original.account()) == 1);
             // On the exact assessments URL the sidebar and page title may be plain text.
             require(assessmentLabels(course) == 2 && course.getByText("源课程").count() == 0);
             // An expanded task is outside a list read. Never inspect the detail body.
-            require(course.locator("article [aria-expanded=true]:visible,[role=article] [aria-expanded=true]:visible,"
+            if (!exercise) require(course.locator("article [aria-expanded=true]:visible,[role=article] [aria-expanded=true]:visible,"
                     + "[role=article][aria-expanded=true]:visible,article[aria-expanded=true]:visible,"
                     + "[data-review-id]:visible,article form:visible,[role=article] form:visible").count() == 0);
         } else if (spoc) {

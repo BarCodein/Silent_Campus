@@ -44,11 +44,19 @@ final class MoocAssessmentRows implements AutoCloseable {
         boolean grouped = layout.articles() == 0;
         var nodes = grouped ? units(page) : MoocBrowser.blocks(page, false);
         available(layout.size() > 0 && layout.size() <= 2000);
+        return observe(page, nodes, page.getByText(Pattern.compile("截止时间")), layout.size(), grouped, foldedOnly);
+    }
+
+    static MoocAssessmentRows single(Page page, Locator article) throws InputFailure {
+        return observe(page, article, article.getByText(Pattern.compile("截止时间")), 1, false, true);
+    }
+
+    private static MoocAssessmentRows observe(Page page, Locator nodes, Locator labels, int count,
+                                              boolean grouped, boolean foldedOnly) throws InputFailure {
         var handles = nodes.elementHandles();
-        require(handles.size() == layout.size());
-        var markers = page.getByText(Pattern.compile("截止时间")).filter(new Locator.FilterOptions()
-                .setVisible(true)).elementHandles();
+        var markers = labels.filter(new Locator.FilterOptions().setVisible(true)).elementHandles();
         try {
+            require(handles.size() == count);
             return new MoocAssessmentRows(page.evaluateHandle(READ,
                     Map.of("grouped", grouped, "nodes", handles, "markers", markers, "foldedOnly", foldedOnly)));
         } finally {
