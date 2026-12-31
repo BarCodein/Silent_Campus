@@ -1,0 +1,23 @@
+--- a/Field.java
++++ b/Field.java
+@@ -73,4 +73,8 @@
+         var binding=groups.getFirst().getValue();
+         var exe=Path.of("../../.local/dws-p0/dws.exe").toAbsolutePath().normalize();
++        if(!Files.isRegularFile(exe,LinkOption.NOFOLLOW_LINKS)||!Files.isExecutable(exe))
++            throw new IllegalStateException("Field transport unavailable");
+         var bindings=Map.of(source,binding);
++        // The frozen JAR cannot infer a checkout. Never resolve the history transport separately.
++        var history=new DwsHistoryReader(exe,bindings);
+         var observation=new GroupCardObservation(source,START,END);
+@@ -100,3 +104,3 @@
+                 }
+-                watch(events,source,bindings,observation);
++                watch(events,source,history,observation);
+             }finally{
+@@ -114,5 +118,4 @@
+     }
+-    static void watch(DwsEvents events,SourceKey source,Map<SourceKey,DwsBinding> bindings,GroupCardObservation observation)
++    static void watch(DwsEvents events,SourceKey source,HistoryReader reader,GroupCardObservation observation)
+             throws Exception{
+-        var reader=new DwsHistoryReader(PersonalCheck.executable(),bindings);
+         var input=new DingTalkInput(reader,Set.of(source),clock,CampusPlugin.Origin.LIVE,START,

@@ -23,7 +23,7 @@ public final class ObservationReport {
     private String mode = "UNVERIFIED", release = "UNVERIFIED", problem = "NONE";
     private Instant firstPull, lastPull, firstListener, firstSummary, covered, finish, previous;
     private boolean pollingOnly;
-    private int pulls, errors, summaries, receipts, changes, conflicts, signals, unique, repeats, reconnects, other;
+    private int pulls, errors, unavailable, summaries, receipts, changes, conflicts, signals, unique, repeats, reconnects, other;
     private int editedSummaries, editedReceipts;
     private long firstAge = -1, maxInterval;
 
@@ -79,6 +79,7 @@ public final class ObservationReport {
         if ("CONTINUATION".equals(entry)) return;
         if (entry.matches("PULL_FAILURE=[A-Z_]+")) {
             errors++;
+            if (entry.equals("PULL_FAILURE=UNAVAILABLE")) unavailable++;
             return;
         }
         var card = CARD.matcher(entry);
@@ -133,16 +134,19 @@ public final class ObservationReport {
     }
 
     private String report() {
+        if ("NONE".equals(problem) && finish != null && pulls == 0) problem = "NO_SUCCESSFUL_PULL";
         return "FIELD status=" + (finish == null ? "INCOMPLETE" : "FINAL_SEEN")
                 + " problem=" + problem + " mode=" + mode + " UI=NOT_OBSERVED"
                 + "\nCST firstListening=" + time(firstListener) + " firstPull=" + time(firstPull)
                 + " lastPull=" + time(lastPull) + " coveredUntilExclusive=" + time(covered)
                 + " tailSeconds=" + (covered == null ? "UNKNOWN" : Duration.between(covered, END).toSeconds())
                 + " finished=" + time(finish) + " release=" + release
-                + "\nPULL success=" + pulls + " errors=" + errors + " retryStates=" + reconnects
+                + "\nPULL success=" + pulls + " errors=" + errors + " unavailable=" + unavailable
+                + " retryStates=" + reconnects
                 + " maxSuccessGapSeconds=" + (pulls < 2 ? "UNKNOWN" : maxInterval)
                 + " signals=" + (finish == null ? "UNKNOWN" : signals)
-                + "\nCARDS observedNewSummaries=" + summaries + " firstObserved=" + time(firstSummary)
+                + "\nCARDS coverage=" + (covered == null || !covered.isAfter(START) ? "UNVERIFIED" : "SEE_INTERVAL")
+                + " observedNewSummaries=" + summaries + " firstObserved=" + time(firstSummary)
                 + " firstAgeMs=" + (firstAge < 0 ? "UNKNOWN" : firstAge) + " memberCandidates=" + receipts
                 + " editedSummaries=" + editedSummaries + " editedMembers=" + editedReceipts
                 + " other=" + other + " conflicts=" + conflicts
@@ -167,6 +171,14 @@ public final class ObservationReport {
         String end = END + " FINAL polls=1 failed=0 coveredUntil=" + END.minusSeconds(15)
                 + " signals=1 unique=1 summaries=1 receipts=0 otherCards=0 updates=0 conflicts=0 repeats=0";
         String full = parse(List.of(start, START + " STATE=LISTENING", card, poll, end, END + " RELEASED"));
+        String noData = parse(List.of(start, START + " STATE=LISTENING", START + " PULL_FAILURE=UNAVAILABLE",
+                END + " FINAL polls=1 failed=1 coveredUntil=" + START
+                + " signals=2 unique=0 summaries=0 receipts=0 otherCards=0 updates=0 conflicts=0 repeats=0",
+                END + " RELEASE_UNVERIFIED", END + " STOPPED"));
+        if (!noData.contains("problem=NO_SUCCESSFUL_PULL") || !noData.contains("unavailable=1")
+                || !noData.contains("coverage=UNVERIFIED") || !noData.contains("release=UNVERIFIED")) {
+            throw new AssertionError();
+        }
         if (!full.contains("firstListening=07:40:00") || !full.contains("release=VERIFIED")
                 || !full.contains("tailSeconds=15") || !full.contains("firstAgeMs=600")
                 || !parse(List.of(start, poll)).contains("INCOMPLETE")
