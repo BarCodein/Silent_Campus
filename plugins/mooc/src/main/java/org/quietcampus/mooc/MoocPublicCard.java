@@ -4,13 +4,17 @@ import com.microsoft.playwright.Locator;
 import org.quietcampus.api.InputFailure;
 
 import java.time.Clock;
+import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static org.quietcampus.mooc.MoocConnector.require;
 
 /** Collect the state and term from one public course card, never from a list or title. */
-record MoocPublicCard(String name, String address, String status, String term) {
+record MoocPublicCard(String name, String address, String status, String term, Optional<LocalDate> displayedEnd) {
+    enum Stage { BOUNDARY, TITLE_COVER, TERM }
     private static final String TITLE = ":scope > .body > .common-info-wrapper > .title > .text > span.text";
     private static final Pattern NUMBER = Pattern.compile("第[一二三四五六七八九十百0-9]+(?:次开课|期|学期)"
             + "|20\\d\\d(?:-20\\d\\d学年|年)?(?:春|秋|春季|秋季|第一|第二)学期");
@@ -46,9 +50,10 @@ record MoocPublicCard(String name, String address, String status, String term) {
                 const title = one('%s');
                 const cover = one(':scope > .img > img');
                 const status = one(':scope > .body > .personal-info > .course-status');
-                if (!title || !cover || !status || title.childElementCount || status.querySelector('a') ||
-                    cover.alt.trim() !== title.innerText.trim() || a.querySelectorAll('.course-status').length !== 1)
-                    return [];
+                if (!title || !cover || title.childElementCount || cover.alt.trim() !== title.innerText.trim())
+                    return ['TITLE_COVER'];
+                if (!status || status.querySelector('a') || a.querySelectorAll('.course-status').length !== 1)
+                    return ['TERM'];
                 const controls = a.querySelectorAll(':scope > .body > .common-info-wrapper > .school > a,' +
                     ':scope > .body > .common-info-wrapper > .title > .text > .badges > a,' +
                     ':scope > .body > .personal-info > .course-progress > .status > .text > a,' +
@@ -60,7 +65,8 @@ record MoocPublicCard(String name, String address, String status, String term) {
                 const fields = [[false, status.innerText.trim()]];
                 for (const node of a.querySelectorAll('.term,.semester,[data-role=term]')) {
                     if (!visible(node)) continue;
-                    if (node.parentElement !== status.parentElement || node.querySelector('a') || !clean(node)) return [];
+                    if (node.parentElement !== status.parentElement || node.querySelector('a') || !clean(node))
+                        return ['TERM'];
                     fields.push([true, node.innerText.trim()]);
                 }
                 return [title.innerText, '', fields, true];
@@ -68,6 +74,11 @@ record MoocPublicCard(String name, String address, String status, String term) {
             """.formatted(TITLE);
 
     static MoocPublicCard read(Locator link, Clock clock) throws InputFailure {
+        return read(link, clock, ignored -> {});
+    }
+
+    static MoocPublicCard read(Locator link, Clock clock, Consumer<Stage> inspecting) throws InputFailure {
+        inspecting.accept(Stage.BOUNDARY);
         var snapshot = (List<?>) link.evaluate("a => {" + VISIBILITY + """
             const boundary = 'section,article,li,[data-role=course-card],.course-card';
             """ + PANEL + """
@@ -81,7 +92,8 @@ record MoocPublicCard(String name, String address, String status, String term) {
                     cover.firstElementChild.alt.trim() !== a.innerText.trim() ||
                     a.matches('[onclick],[download]') || cover.matches('[onclick],[download]') ||
                     cover.querySelector('[onclick]') || !a.hasAttribute('href') || !cover.hasAttribute('href') ||
-                    a.href !== cover.href || !/[?&](tid|termId)=[1-9][0-9]{0,23}(&|$)/.test(a.search)) return [];
+                    a.href !== cover.href || !/[?&](tid|termId)=[1-9][0-9]{0,23}(&|$)/.test(a.search))
+                    return ['TITLE_COVER'];
             }
             const parts = [];
             const walk = node => {
@@ -103,6 +115,10 @@ record MoocPublicCard(String name, String address, String status, String term) {
             return [a.innerText, a.getAttribute('href')?.trim() ? a.href : '', parts, false];
             }
             """);
+        require(!snapshot.isEmpty());
+        inspecting.accept(Stage.TITLE_COVER);
+        require(snapshot.size() == 4 || snapshot.equals(List.of("TERM")));
+        inspecting.accept(Stage.TERM);
         require(snapshot.size() == 4);
         String name = ((String) snapshot.get(0)).strip();
         String address = (String) snapshot.get(1);
@@ -113,7 +129,7 @@ record MoocPublicCard(String name, String address, String status, String term) {
         String state = status.toString();
         if (state.contains("已结束") || state.contains("已结课")) {
             require(!state.contains("学期结束"));
-            return new MoocPublicCard(name, address, state, "");
+            return new MoocPublicCard(name, address, state, "", Optional.empty());
         }
         String term = "";
         for (var entry : fields) {
@@ -134,10 +150,10 @@ record MoocPublicCard(String name, String address, String status, String term) {
                 require(!match.find());
             }
         }
-        if (Boolean.TRUE.equals(snapshot.get(3))) {
-            MoocTerm.checkEnd((String) ((List<?>) fields.getFirst()).get(1), term, clock);
-        }
-        return new MoocPublicCard(name, address, state, term);
+        boolean panel = Boolean.TRUE.equals(snapshot.get(3));
+        String statusFields = panel ? normalize((String) ((List<?>) fields.getFirst()).get(1)) : state;
+        var displayedEnd = MoocTerm.displayedEnd(statusFields, panel, term, clock);
+        return new MoocPublicCard(name, address, state, term, displayedEnd);
     }
 
     static String detail(Locator field, Clock clock) throws InputFailure {

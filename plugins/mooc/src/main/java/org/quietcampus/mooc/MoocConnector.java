@@ -8,6 +8,7 @@ import org.quietcampus.domain.SourceKey;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -63,7 +64,13 @@ public final class MoocConnector implements CourseConnector {
 
     @Override public String id() { return "mooc"; }
 
-    record Card(String name, String group, boolean ended, String link) {}
+    // Retain a displayed end date only for comparing observations during this call.
+    // It is not a binding field and must never substitute for the group.
+    record Card(String name, String group, boolean ended, String link, Optional<LocalDate> displayedEnd) {
+        Card(String name, String group, boolean ended, String link) {
+            this(name, group, ended, link, Optional.empty());
+        }
+    }
     record Directory(String account, String section, List<Card> cards) {
         Directory { cards = List.copyOf(cards); }
 

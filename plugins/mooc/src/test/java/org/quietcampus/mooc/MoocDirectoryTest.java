@@ -1,5 +1,6 @@
 package org.quietcampus.mooc;
 
+import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Route;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -11,6 +12,7 @@ import java.nio.file.Path;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.quietcampus.api.CourseConnector.*;
@@ -58,6 +60,7 @@ class MoocDirectoryTest {
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final Map<String, Integer> counts = new ConcurrentHashMap<>();
     private final Set<String> unavailableResources = ConcurrentHashMap.newKeySet();
+    private final CountDownLatch popupCleanup = new CountDownLatch(1);
     private boolean abortHome;
     private String home = "<a role=button target=_blank href='/" + CENTER + "'>我的课程</a>";
     private String center = directory(CARD);
@@ -644,6 +647,107 @@ class MoocDirectoryTest {
         rejected(directory(panel("")), INVALID_DATA);
         assertEquals(1, counts.get("TERM_MISSING"));
         assertFalse(counts.containsKey("DETAIL"));
+    }
+
+    // The fixture cannot dispatch its first navigation until waitForPopup has returned.
+    private Session blankPopup(Consumer<Page> action) throws InputFailure {
+        center = directory(panel("<span class=term>第1期</span>")
+                .replace("? '/learn/sample?tid=7'", "? 'about:blank'"));
+        var factory = new MoocConnector(() -> new MoocBrowser(new MoocBrowser.Replay() {
+            @Override public void accept(Route route) { fulfill(route); }
+
+            @Override public void popup(Page page) {
+                assertEquals("about:blank", page.url());
+                assertEquals(List.of(HOME, HOME + CENTER), requests);
+                page.onClose(ignored -> counts.merge("POPUP_CLOSED", 1, Integer::sum));
+                counts.merge("POPUP_BLANK", 1, Integer::sum);
+                action.accept(page);
+            }
+        }), (key, n) -> {
+            counts.merge(key, n, Integer::sum);
+            if (key.equals("CLOSE")) popupCleanup.countDown();
+        });
+        return factory.open(new Context(profile, LABEL, List.of(BINDING), CLOCK, Duration.ofSeconds(20)));
+    }
+
+    private static void dispatch(Page page, String path) {
+        page.evaluate("url => { location.replace(url) }", HOME + path);
+    }
+
+    private void closedPopup(boolean read) {
+        assertEquals(1, counts.get("POPUP_BLANK"));
+        assertEquals(1, counts.get("POPUP_CLOSED"));
+        assertEquals(1, counts.get("CLOSE"));
+        assertEquals(read, counts.containsKey("RECORDS"));
+    }
+
+    @Test void popupBeforeGuardedNavigationStillRequiresTheCommittedCourse() throws Exception {
+        try (var session = blankPopup(page -> dispatch(page, COURSE))) {
+            assertEquals(2, session.pull(BINDING.source(), Optional.empty()).items().size());
+        }
+        assertEquals(List.of(HOME, HOME + CENTER, HOME + COURSE), requests);
+        assertFalse(counts.containsKey("BLOCK_DOCUMENT"));
+        closedPopup(true);
+    }
+
+    private void deniedPopup(Consumer<Page> action, List<String> permitted) throws Exception {
+        try (var session = blankPopup(action)) {
+            assertEquals(UNAVAILABLE, assertThrows(InputFailure.class,
+                    () -> session.pull(BINDING.source(), Optional.empty())).reason());
+        }
+        assertEquals(permitted, requests);
+        assertEquals(1, counts.get("BLOCK_DOCUMENT"));
+        assertFalse(counts.containsKey("TIMEOUT"));
+        closedPopup(false);
+    }
+
+    @Test void wrongPopupTargetNeverReachesReplay() throws Exception {
+        deniedPopup(page -> dispatch(page, "learn/sample?cid=7"), List.of(HOME, HOME + CENTER));
+    }
+
+    @Test void openerCannotSupplyThePendingPopupNavigation() throws Exception {
+        deniedPopup(page -> dispatch(page.opener(), COURSE), List.of(HOME, HOME + CENTER));
+    }
+
+    @Test void redirectedPopupCannotReplaceTheApprovedTerm() throws Exception {
+        identity = "<script>location.replace('/learn/sample?tid=8')</script>";
+        deniedPopup(page -> dispatch(page, COURSE), List.of(HOME, HOME + CENTER, HOME + COURSE));
+    }
+
+    @Test void closedPopupStopsWaitingForItsFirstNavigation() throws Exception {
+        try (var session = blankPopup(Page::close)) {
+            assertEquals(UNAVAILABLE, assertThrows(InputFailure.class,
+                    () -> session.pull(BINDING.source(), Optional.empty())).reason());
+        }
+        assertEquals(List.of(HOME, HOME + CENTER), requests);
+        assertFalse(counts.containsKey("TIMEOUT"));
+        closedPopup(false);
+    }
+
+    @Test void blankPopupExpiresWithoutAdmittingAnotherRequest() throws Exception {
+        try (var session = blankPopup(page -> page.setDefaultTimeout(250))) {
+            assertEquals(UNAVAILABLE, assertThrows(InputFailure.class,
+                    () -> session.pull(BINDING.source(), Optional.empty())).reason());
+        }
+        assertEquals(List.of(HOME, HOME + CENTER), requests);
+        assertEquals(1, counts.get("TIMEOUT"));
+        closedPopup(false);
+    }
+
+    @Test void cancelledPopupClosesWithoutAdmittingAnotherRequest() throws Exception {
+        var ready = new CountDownLatch(1);
+        try (var caller = Executors.newSingleThreadExecutor();
+             var session = blankPopup(page -> ready.countDown())) {
+            var result = caller.submit(() -> session.pull(BINDING.source(), Optional.empty()));
+            assertTrue(ready.await(20, TimeUnit.SECONDS));
+            session.close();
+            var failure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+            assertEquals(UNAVAILABLE, assertInstanceOf(InputFailure.class, failure.getCause()).reason());
+            assertTrue(popupCleanup.await(5, TimeUnit.SECONDS));
+        }
+        assertEquals(List.of(HOME, HOME + CENTER), requests);
+        assertFalse(counts.containsKey("TIMEOUT"));
+        closedPopup(false);
     }
 
     @Test void rescheduleAfterLoginAndTermFailuresKeepsTheCommittedPeerCursor() throws Exception {

@@ -50,13 +50,17 @@ final class MoocBrowser implements Pages {
     private final Set<Signal> recordedVisible = EnumSet.noneOf(Signal.class);
     private final Set<Request> allowedRequests = Collections.synchronizedSet(
             Collections.newSetFromMap(new IdentityHashMap<>()));
-    private final Consumer<Route> replay;
+    private final Replay replay;
     private BooleanSupplier cancelled = () -> false;
 
     MoocBrowser() { this(null); }
 
     // Replays run in an offline context. The normal request policy runs before fulfillment.
-    MoocBrowser(Consumer<Route> replay) { this.replay = replay; }
+    interface Replay extends Consumer<Route> {
+        default void popup(Page page) {}
+    }
+
+    MoocBrowser(Replay replay) { this.replay = replay; }
 
     @Override public void cancellation(BooleanSupplier cancelled) { this.cancelled = cancelled; }
 
@@ -76,11 +80,15 @@ final class MoocBrowser implements Pages {
     }
 
     private boolean challenge(Page page) {
-        if (!publicCourse() || page.getByText(Pattern.compile("^(安全验证|请完成安全验证|请完成验证|滑动验证|拖动滑块完成验证)$"))
-                .filter(new Locator.FilterOptions().setVisible(true)).count() == 0) return false;
+        if (!publicCourse() || !challengeVisible(page)) return false;
         visible(CHALLENGE_HINT);
         blocked = true;
         return true;
+    }
+
+    private static boolean challengeVisible(Page page) {
+        return page.getByText(Pattern.compile("^(安全验证|请完成安全验证|请完成验证|滑动验证|拖动滑块完成验证)$"))
+                .filter(new Locator.FilterOptions().setVisible(true)).count() > 0;
     }
 
     private boolean stableLogin(Page page, Locator mine, Locator personal) {
@@ -379,21 +387,38 @@ final class MoocBrowser implements Pages {
                 || request.url().startsWith(HOME) && Set.of("xhr", "fetch").contains(request.resourceType());
     }
 
+    private static boolean termAddress(String url) {
+        return publicAddress(url) && url.matches(".*[?&](tid|termId)=[0-9]+(?:&.*)?");
+    }
+
+    private boolean popupNavigation(Request request) {
+        // The first request can precede the popup event. Once the popup exists,
+        // neither its opener nor another frame can supply the course navigation.
+        if (course == null) return true;
+        try {
+            return !course.isClosed() && request.frame() == course.mainFrame();
+        } catch (PlaywrightException unavailable) {
+            return false;
+        }
+    }
+
     private void route(Route route) {
         var request = route.request();
         String url = request.url();
         String method = request.method();
         Signal denial = null;
-        if (!running()) {
+        if (!running() || (clientCard && blocked)) {
             route.abort();
             return;
         }
         if (request.isNavigationRequest()) {
             if (!method.equals("GET")) denial = BLOCK_METHOD;
-            else if (openingCard && expectedCourse == null && publicAddress(url)
-                    && url.matches(".*[?&](tid|termId)=[0-9]+(?:&.*)?")) {
-                expectedCourse = courseKey(url);
-                openingCard = false;
+            else if (clientCard && !popupNavigation(request)) denial = BLOCK_DOCUMENT;
+            else if (openingCard) {
+                if (expectedCourse == null && termAddress(url)) {
+                    expectedCourse = courseKey(url);
+                    openingCard = false;
+                } else denial = BLOCK_DOCUMENT;
             } else if (!allowed(url)) denial = BLOCK_DOCUMENT;
             if (denial != null) {
                 blocked = true;
@@ -533,7 +558,7 @@ final class MoocBrowser implements Pages {
                 """));
     }
 
-    private static Locator links(Page center, String hint) {
+    static Locator links(Page center, String hint) {
         return center.locator("a:visible").filter(new Locator.FilterOptions().setHasText(hint));
     }
 
@@ -554,6 +579,28 @@ final class MoocBrowser implements Pages {
         }
     }
 
+    static void verifyPublicCenter(Page center) throws InputFailure {
+        require(homeAddress(center.url(), true));
+        available(!challengeVisible(center));
+        if (login(center)) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+    }
+
+    static Locator verifyPublicTab(Page center) throws InputFailure {
+        var tab = category(center, "mooc");
+        verifyTab(center, tab, true);
+        return tab;
+    }
+
+    static void verifyPanelScope(Locator link, Locator tab) throws InputFailure {
+        require(Boolean.TRUE.equals(link.evaluate("""
+                (e, tab) => {
+                    const t = tab.closest('[aria-controls]');
+                    return !e.closest('[aria-hidden=true],form') &&
+                        (!t || document.getElementById(t.getAttribute('aria-controls'))?.contains(e));
+                }
+                """, tab.elementHandle())));
+    }
+
     static Directory cards(Page center, Selection query) throws InputFailure {
         return cards(center, query, ignored -> {});
     }
@@ -561,21 +608,15 @@ final class MoocBrowser implements Pages {
     private static Directory cards(Page center, Selection query, Consumer<Signal> diagnostics) throws InputFailure {
         boolean primary = query.section().equals("mooc");
         // A fragment change does not generate a request for the network guard to inspect.
-        if (primary) require(homeAddress(center.url(), true));
+        if (primary) verifyPublicCenter(center);
         String owner = account(center, query);
-        var tab = category(center, query.section());
-        verifyTab(center, tab, primary);
+        var tab = primary ? verifyPublicTab(center) : category(center, query.section());
+        if (!primary) verifyTab(center, tab, false);
         var cards = new ArrayList<Card>();
         var targets = links(center, query.courseHint());
         var initial = targets.all();
         for (var link : initial) {
-            if (primary) require(Boolean.TRUE.equals(link.evaluate("""
-                    (e, tab) => {
-                        const t = tab.closest('[aria-controls]');
-                        return !e.closest('[aria-hidden=true],form') &&
-                            (!t || document.getElementById(t.getAttribute('aria-controls'))?.contains(e));
-                    }
-                    """, tab.elementHandle())));
+            if (primary) verifyPanelScope(link, tab);
             String name = (primary ? MoocPublicCard.entry(link) : link).innerText().strip();
             if (!name.contains(query.courseHint())) continue;
             var publicCard = primary ? MoocPublicCard.read(link, query.clock()) : null;
@@ -597,14 +638,14 @@ final class MoocBrowser implements Pages {
                 if (label.isBlank()) diagnostics.accept(TERM_MISSING);
                 require(!label.isBlank() && name.equals(publicCard.name()) && address.equals(publicCard.address()));
             }
-            cards.add(new Card(name, label, false, address));
+            cards.add(new Card(name, label, false, address, primary ? publicCard.displayedEnd() : Optional.empty()));
         }
         if (primary) {
             require(owner.equals(account(center, query)));
             verifyTab(center, tab, true);
             require(initial.size() == targets.count());
             complete(center);
-            require(homeAddress(center.url(), true));
+            verifyPublicCenter(center);
         }
         return new Directory(owner, query.section(), List.copyOf(cards));
     }
@@ -638,6 +679,30 @@ final class MoocBrowser implements Pages {
                 + ".m-personInfo .name:visible,.u-navUser .name:visible,.j-nickname:visible,[data-role=account-name]:visible");
     }
 
+    private void openCard(ElementHandle node) throws InputFailure, InterruptedException {
+        check();
+        available(!blocked);
+        clientCard = true;
+        openingCard = true;
+        try {
+            course = center.waitForPopup(node::click);
+            if (replay != null) replay.popup(course);
+            // Popup creation, route approval and the first committed URL are separate events.
+            // Dispatch Playwright events until the guard and this popup agree on the course.
+            course.waitForCondition(() -> {
+                if (!running() || blocked || course.isClosed()) return true;
+                String url = course.url();
+                if (url.isEmpty() || url.equals("about:blank")) return false;
+                return !openingCard || !termAddress(url);
+            });
+            check();
+            available(!blocked && !course.isClosed());
+            require(!openingCard && expectedCourse != null && allowed(course.url()));
+        } finally {
+            openingCard = false;
+        }
+    }
+
     @Override public MoocSnapshot tasks(Binding binding, Card card) throws InputFailure, InterruptedException {
         verify(center);
         require(original.equals(cards(center, query)));
@@ -652,12 +717,9 @@ final class MoocBrowser implements Pages {
             var node = title.elementHandle();
             require(current.name().equals(card.name()) && node.innerText().strip().equals(card.name())
                     && current.term().equals(card.group()) && current.address().isEmpty()
+                    && current.displayedEnd().equals(card.displayedEnd())
                     && current.status().contains("学期结束") && !current.status().contains("未开课"));
-            check();
-            clientCard = true;
-            openingCard = true;
-            course = center.waitForPopup(node::click);
-            require(!openingCard && expectedCourse != null);
+            openCard(node);
         } else {
             expectedCourse = courseKey(card.link());
             course = browser.newPage();

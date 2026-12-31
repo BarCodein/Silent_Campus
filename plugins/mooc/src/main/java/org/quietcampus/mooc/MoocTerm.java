@@ -5,6 +5,7 @@ import org.quietcampus.api.InputFailure;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import static org.quietcampus.mooc.MoocConnector.require;
@@ -16,16 +17,24 @@ final class MoocTerm {
     private static final Pattern RANGE = Pattern.compile("^(?:(?:开课时间|学期时间|课程时间|起止日期)\\s*[：:]?\\s*)?"
             + "(" + DATE + ")\\s*(?:至|到|[-~—–～])\\s*(" + DATE + ")$");
     private static final Pattern END = Pattern.compile(DATE);
+    private static final Pattern END_STATUS = Pattern.compile("(?:" + DATE + ")\\s*学期结束");
 
     private MoocTerm() {}
 
     // The panel's status shows an end date. It can contradict an interval, never supply one.
-    static void checkEnd(String status, String term, Clock clock) throws InputFailure {
-        var end = END.matcher(status);
-        if (!end.find()) return;
-        LocalDate value = date(end.group());
-        require(!end.find() && !value.isBefore(LocalDate.now(clock)));
-        if (term.contains(" 至 ")) require(term.endsWith(" 至 " + value));
+    static Optional<LocalDate> displayedEnd(String status, boolean panel, String term, Clock clock) throws InputFailure {
+        LocalDate value = null;
+        for (String field : status.lines().toList()) {
+            // Only the panel's status or a standalone labelled end date can be compared.
+            if (!panel && !END_STATUS.matcher(field).matches()) continue;
+            var end = END.matcher(field);
+            if (!end.find()) continue;
+            require(value == null);
+            value = date(end.group());
+            require(!end.find() && !value.isBefore(LocalDate.now(clock)));
+            if (term.contains(" 至 ")) require(term.endsWith(" 至 " + value));
+        }
+        return Optional.ofNullable(value);
     }
 
     static String interval(String text, Clock clock) throws InputFailure {
