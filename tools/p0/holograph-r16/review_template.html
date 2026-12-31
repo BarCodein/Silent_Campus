@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同稿手写盲评 · 五个匿名样本</title>
+<style>
+:root{--bg:#f4f1e9;--paper:#fffdf8;--ink:#1d2a2e;--muted:#657178;--line:#d9d2c3;--deep:#153b37;--teal:#1f6b62;--teal-soft:#e5f0ed;--amber:#9a6212;--amber-soft:#fbefd9;--red:#9c3228;--red-soft:#f9e4df;--shadow:0 10px 28px rgba(29,42,46,.07)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:radial-gradient(circle at 12% 0%,rgba(31,107,98,.07),transparent 30rem),var(--bg);color:var(--ink);font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",Arial,sans-serif;font-size:16px;line-height:1.7}
+a{color:var(--teal);text-decoration-thickness:.08em;text-underline-offset:.16em}a:hover{color:var(--deep)}
+code{font-family:"Cascadia Code",Consolas,monospace;font-size:.88em;background:#efe9dd;padding:.1em .34em;border-radius:5px}
+.wrap{width:min(1320px,calc(100% - 36px));margin:0 auto}
+.hero{background:radial-gradient(circle at 88% 20%,rgba(255,190,92,.17),transparent 18rem),linear-gradient(135deg,#12332f 0%,#1a4c44 58%,#28645a 100%);color:#f7f3e8;padding:54px 0 46px;border-bottom:1px solid rgba(255,255,255,.09)}
+.eyebrow{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#cfe2da;font-weight:700}.hero h1{margin:12px 0 14px;font-family:Georgia,"Noto Serif CJK SC","Source Han Serif SC","Songti SC",serif;font-size:clamp(34px,5vw,60px);line-height:1.15;letter-spacing:-.02em}.lede{max-width:880px;margin:0;color:#d9e8e1;font-size:17px}
+.badges{display:flex;flex-wrap:wrap;gap:9px;margin-top:22px}.badge{display:inline-flex;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#edf7f2}.badge.amber{background:#ffd58a;color:#4c2e00;border-color:transparent}
+.topnav{position:sticky;top:0;z-index:30;background:rgba(244,241,233,.94);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}.topnav .wrap{display:flex;gap:6px;overflow-x:auto;padding:8px 0;white-space:nowrap}.topnav a{color:var(--ink);text-decoration:none;font-size:13px;font-weight:600;padding:6px 10px;border-radius:8px}.topnav a:hover{background:#e9e3d6}
+main{padding:28px 0 56px}section{margin:34px 0 0;scroll-margin-top:64px}.section-head{display:flex;align-items:baseline;gap:12px;margin-bottom:14px}.section-num{font-family:Georgia,serif;color:var(--amber);font-weight:700;font-size:15px;letter-spacing:.07em}h2{margin:0;font-family:Georgia,"Noto Serif CJK SC","Source Han Serif SC","Songti SC",serif;font-size:clamp(25px,3vw,34px);line-height:1.25}h3{font-size:19px;margin:0 0 8px}h4{font-size:15px;margin:16px 0 8px;color:var(--deep)}p{margin:.55em 0}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:20px 22px;box-shadow:var(--shadow)}.alert{border-radius:14px;padding:16px 20px;margin:20px 0 0;border:1px solid;background:var(--teal-soft);border-color:#b7d6cf;color:#153c38}.alert.amber{background:var(--amber-soft);border-color:#ebd0a0;color:#56390a}.alert.red{background:var(--red-soft);border-color:#e7b5ad;color:#542019}.small{font-size:13px}.muted{color:var(--muted)}
+.sample-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;align-items:start}.sample{background:#fff;border:1px solid var(--line);border-radius:12px;padding:11px;box-shadow:var(--shadow)}.sample h3{display:flex;align-items:center;gap:8px;margin:0 0 9px;font-size:20px}.dot{display:inline-flex;width:28px;height:28px;border-radius:50%;align-items:center;justify-content:center;background:var(--deep);color:#fff;font-size:14px;font-weight:800}
+figure{margin:0}figure img{display:block;width:100%;height:auto;border-radius:7px;background:#fbfaf5;cursor:zoom-in}figcaption{font-size:12px;color:var(--muted);margin:5px 0 0;line-height:1.4}.pagefig+.pagefig{margin-top:10px}.pagefig .open{font-size:11px;white-space:nowrap}
+.overview-note{margin-bottom:14px}.detail-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}.detail-grid figure{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px}.detail-row{margin-top:18px}.detail-row h4{margin:0 0 8px}
+.viewer{margin-top:18px}.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}.controls label{font-size:13px;color:var(--muted);display:flex;gap:6px;align-items:center}.controls select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}.btn{font:inherit;font-size:13px;font-weight:600;padding:7px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink);cursor:pointer}.btn:hover{background:#f3eee3}.btn.active{background:var(--deep);color:#fff;border-color:var(--deep)}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}.panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px;box-shadow:var(--shadow)}.panel .panel-title{display:flex;align-items:center;gap:8px;font-weight:700;margin-bottom:8px}.panel img{display:block;width:100%;height:auto;border-radius:7px;cursor:zoom-in;background:#fbfaf5}.panel .hint{font-size:12px;color:var(--muted);margin-top:7px}
+.toplinks{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:8px}.toplinks a{font-size:12.5px}.lightbox{display:none;position:fixed;inset:0;z-index:100;background:rgba(10,18,18,.93);align-items:center;justify-content:center;padding:28px}.lightbox.open{display:flex}.lightbox img{max-width:96vw;max-height:92vh;width:auto;height:auto;border-radius:6px;box-shadow:0 20px 70px rgba(0,0,0,.5);background:#fff}.lightbox .close{position:fixed;right:20px;top:16px;width:44px;height:44px;border:0;border-radius:50%;background:rgba(255,255,255,.93);color:#172629;font-size:25px;line-height:42px;cursor:pointer}.lightbox .hint{position:fixed;left:20px;bottom:16px;color:#d7e5df;font-size:12px}
+footer{margin-top:44px;border-top:1px solid var(--line);padding:22px 0 34px;color:var(--muted);font-size:12.5px}.answer{border-top:1px dashed #cfc6b4;margin-top:18px;padding-top:16px}
+@media(max-width:1050px){.sample-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.detail-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:720px){.sample-grid,.detail-grid,.pair{grid-template-columns:1fr}.hero{padding:38px 0 32px}.card{padding:17px}}
+@media print{.topnav,.lightbox{display:none!important}body{background:#fff}.sample,.panel,.card{box-shadow:none}}
+</style>
+</head>
+<body>
+<header class="hero">
+<div class="wrap">
+<div class="eyebrow">QuietCampus · 手写样张盲评</div>
+<h1>同稿手写盲评</h1>
+<p class="lede">同一份合成物理稿，五个匿名样本。请先看整体自然度、成熟度与好认程度，再看第二节同一位置的复杂公式和未参与规则制定的汉字，最后记录偏好的样本字母。</p>
+<div class="badges"><span class="badge amber">五份匿名样张</span><span class="badge">同稿两节</span><span class="badge">1536 × 2048</span><span class="badge">整页与同部位局部</span><span class="badge">先盲选，再看答案</span></div>
+</div>
+</header>
+<nav class="topnav" aria-label="盲评页目录"><div class="wrap"><a href="#overview">五份整页</a><a href="#details">同部位局部</a><a href="#pairview">并排放大</a><a href="#how">怎么看</a><a href="#answer">答案</a></div></nav>
+<main class="wrap">
+<div class="alert">
+<p><strong>这是一次不计分的盲评。</strong>五个样本都来自同一份中文与数学公式稿，使用相同两节布局、相同缩放和同一 3:4 / 1536×2048 规格。页面上不显示预设名、生成方式、变更、种子、输入摘要或错误计数；这些信息集中在单独答案表里。</p>
+</div>
+
+<section id="overview">
+<div class="section-head"><span class="section-num">01</span><h2>五份整页</h2></div>
+<div class="card overview-note"><p>每份都是同样的两页：第一页为前半稿，第二页为后半稿与复杂公式。图像可直接点击放大。这里按样本 A–E 的同一顺序展示，缩放相同；没有对任何一份单独放大或裁去笔迹。</p></div>
+<!--OVERVIEW-->
+</section>
+
+<section id="details">
+<div class="section-head"><span class="section-num">02</span><h2>第二节同部位局部</h2></div>
+<div class="card overview-note"><p>以下三组图都从第二页的同一纵向窗口裁出：上组覆盖小节标题、首行与嵌套分式；中组覆盖速度/积分、矩阵及其间正文；下组覆盖稿末与分段函数。五份样本使用同一裁切窗口、同一 1:1 比例，用来观察汉字部件、重心、收笔和公式结构；各行距不同，因此同一窗口在不同样本中可能多含或少含一行相邻正文。点图可放大。</p></div>
+<!--DETAIL_ROWS-->
+</section>
+
+<section id="pairview">
+<div class="section-head"><span class="section-num">03</span><h2>并排放大对比</h2></div>
+<div class="card viewer">
+<p>用两个下拉框任选两个样本，在同一视图下并排查看；左右等宽，图像不拉伸。可用按钮切换整页与同部位局部；图像仍可点击放大。</p>
+<div class="controls">
+<label>左：<select id="leftSel" aria-label="左侧样本"></select></label>
+<label>右：<select id="rightSel" aria-label="右侧样本"></select></label>
+<button class="btn" id="swapBtn" type="button">交换左右</button>
+<span id="viewButtons"></span>
+</div>
+<div class="pair">
+<div class="panel"><div class="panel-title"><span class="dot" id="leftBadge">A</span><span id="leftTitle">样本 A</span></div><img id="leftImg" alt=""><div class="hint" id="leftHint"></div></div>
+<div class="panel"><div class="panel-title"><span class="dot" id="rightBadge">B</span><span id="rightTitle">样本 B</span></div><img id="rightImg" alt=""><div class="hint" id="rightHint"></div></div>
+</div>
+</div>
+</section>
+
+<section id="how">
+<div class="section-head"><span class="section-num">04</span><h2>怎么看</h2></div>
+<div class="card">
+<ol>
+<li><strong>先不看答案。</strong>先扫一遍五份整页，按第一印象记录哪一份最自然、最成熟、最好认，以及是否像同一支笔连续写的。</li>
+<li><strong>再看局部。</strong>对比第二节同一位置的公式与汉字：根号、分式、积分上下限、矩阵两侧括号、分段函数花括号与下标；重点看“衡、速、量、移、质”的重心、部件比例和收笔，同时留意连笔是否自然、有没有变形的部件。</li>
+<li><strong>再看并排视图。</strong>把最犹豫的两份放在左右，切换整页和局部，判断差异是否稳定，而不是被单个字的偶然形态带走。</li>
+<li><strong>记录你的偏好。</strong>可以排序 A–E，或指出最喜欢的汉字风格与最清楚的公式局部。然后再打开<a href="key.json" target="_blank" rel="noopener">答案表 key.json</a> 对照来源。</li>
+</ol>
+<p class="small muted">五份样张不是同一份稿子的逐像素重复；每个样本的正文、九个公式、顺序和 3:4 页面规格一致。请把“成熟/幼稚”“自然/做作”“清楚/吃力”当作你的主观判断，没有标准答案。</p>
+</div>
+</section>
+
+<section id="answer">
+<div class="section-head"><span class="section-num">05</span><h2>完成盲选之后</h2></div>
+<div class="card">
+<p>答案表单独保存在同目录的 <a href="key.json" target="_blank" rel="noopener">key.json</a>，记录每个字母对应的原生预设或同写手内部选样版本、选样规则、种子、输入摘要和错误计数。请先完成上面的比较，再查看答案。</p>
+<p class="small muted">本页只使用同目录的本地图片与脚本，不连接网络；图片是盲评用的生成结果，不是任何真实作业或个人笔迹。</p>
+</div>
+</section>
+<footer><div class="wrap"><p>QuietCampus 手写样张盲评 · 匿名对照页。整页为 3:4 / 1536×2048 PNG；同部位局部使用同一坐标窗，未重排、未拉伸。</p></div></footer>
+</main>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="放大查看图片"><button class="close" type="button" aria-label="关闭放大图">×</button><img src="" alt=""><div class="hint">点击空白或按 Esc 关闭</div></div>
+<script>
+(function(){
+  var LABELS=["A","B","C","D","E"];
+  var VIEWS={page1:{file:"page1.png",name:"整页 1",hint:"第一页完整画面（3:4，1536×2048）"},page2:{file:"page2.png",name:"整页 2",hint:"第二页完整画面（3:4，1536×2048）"},top:{file:"top.png",name:"局部·上",hint:"第二节同部位：标题、首行、嵌套分式"},mid:{file:"mid.png",name:"局部·中",hint:"第二节同部位：速度/积分、区间端点、矩阵"},tail:{file:"tail.png",name:"局部·下",hint:"第二节同部位：末行、分段函数"}};
+  var current="page2";
+  var box=document.getElementById("lightbox"), boxImg=box.querySelector("img"), closeBtn=box.querySelector(".close");
+  function closeBox(){box.classList.remove("open");boxImg.src="";document.body.style.overflow="";}
+  function openBox(img){boxImg.src=img.currentSrc||img.src;boxImg.alt=img.alt||"放大图";box.classList.add("open");document.body.style.overflow="hidden";closeBtn.focus();}
+  Array.prototype.forEach.call(document.querySelectorAll("img.zoomable"),function(img){img.addEventListener("click",function(){openBox(img);});});
+  closeBtn.addEventListener("click",closeBox);
+  box.addEventListener("click",function(e){if(e.target===box){closeBox();}});
+  document.addEventListener("keydown",function(e){if(e.key==="Escape"&&box.classList.contains("open")){closeBox();}});
+  var leftSel=document.getElementById("leftSel"), rightSel=document.getElementById("rightSel");
+  LABELS.forEach(function(l){
+    [leftSel,rightSel].forEach(function(sel){var a=document.createElement("option");a.value=l;a.textContent=l;sel.appendChild(a);});
+  });
+  leftSel.value="A"; rightSel.value="B";
+  var leftImg=document.getElementById("leftImg"), rightImg=document.getElementById("rightImg");
+  var leftBadge=document.getElementById("leftBadge"), rightBadge=document.getElementById("rightBadge");
+  var leftTitle=document.getElementById("leftTitle"), rightTitle=document.getElementById("rightTitle");
+  var leftHint=document.getElementById("leftHint"), rightHint=document.getElementById("rightHint");
+  function src(label,view){return "assets/samples/"+label+"/"+VIEWS[view].file;}
+  function render(){
+    var v=VIEWS[current];
+    leftImg.src=src(leftSel.value,current); rightImg.src=src(rightSel.value,current);
+    leftBadge.textContent=leftSel.value; rightBadge.textContent=rightSel.value;
+    leftTitle.textContent="样本 "+leftSel.value; rightTitle.textContent="样本 "+rightSel.value;
+    leftHint.textContent=v.name+" · "+v.hint; rightHint.textContent=v.name+" · "+v.hint;
+    leftImg.alt="匿名样本 "+leftSel.value+" "+v.name; rightImg.alt="匿名样本 "+rightSel.value+" "+v.name;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-view]"),function(b){b.classList.toggle("active",b.getAttribute("data-view")===current);});
+  }
+  var holder=document.getElementById("viewButtons");
+  Object.keys(VIEWS).forEach(function(v){var b=document.createElement("button");b.type="button";b.className="btn";b.setAttribute("data-view",v);b.textContent=VIEWS[v].name;b.addEventListener("click",function(){current=v;render();});holder.appendChild(b);});
+  leftSel.addEventListener("change",render); rightSel.addEventListener("change",render);
+  document.getElementById("swapBtn").addEventListener("click",function(){var t=leftSel.value;leftSel.value=rightSel.value;rightSel.value=t;render();});
+  render();
+  function openViewerImage(img){openBox(img);}
+  leftImg.addEventListener("click",function(){openViewerImage(leftImg);});
+  rightImg.addEventListener("click",function(){openViewerImage(rightImg);});
+  leftImg.tabIndex=0;rightImg.tabIndex=0;leftImg.setAttribute("role","button");rightImg.setAttribute("role","button");
+  leftImg.addEventListener("keydown",function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();openViewerImage(leftImg);}});
+  rightImg.addEventListener("keydown",function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();openViewerImage(rightImg);}});
+})();
+</script>
+</body>
+</html>
