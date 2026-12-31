@@ -125,6 +125,31 @@ final class OfflineForm implements MoocRehearsal.Copy, AutoCloseable {
     void seedAnswer() { page.locator("section input").first().check(); }
     void hideEditor() { page.locator(".editor").first().evaluate("e => e.hidden = true"); }
 
+    // The copy has no submit/save controls and no executable page code. Watch
+    // the driver boundary too so an accidental action cannot pass unnoticed.
+    void observeActions() {
+        page.evaluate("""
+                () => {
+                    window.observed = {save:0, submit:0};
+                    document.addEventListener('submit', e => {e.preventDefault(); observed.submit++}, true);
+                    document.addEventListener('click', e => {
+                        if (e.target.closest('[data-action=save]')) observed.save++;
+                        if (e.target.closest('[type=submit],[data-action=submit]')) observed.submit++;
+                    }, true);
+                }
+                """);
+    }
+
+    record Effects(int requests, int saves, int submits) {}
+
+    Effects effects() {
+        var counts = (List<?>) page.evaluate("[window.observed.save,window.observed.submit]");
+        return new Effects(requests, ((Number) counts.getFirst()).intValue(), ((Number) counts.getLast()).intValue());
+    }
+
+    void revisePrompt() { page.locator("section p").first().evaluate("p => p.textContent += '（改版）'"); }
+    void reorderOptions() { page.locator("section").first().evaluate("s => s.append(s.querySelector('label'))"); }
+
     @Override public void close() {
         try {
             assertEquals(0, page.locator("form, button, input[type=submit], script, a").count());

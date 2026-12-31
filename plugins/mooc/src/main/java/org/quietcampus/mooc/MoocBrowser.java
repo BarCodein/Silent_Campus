@@ -776,15 +776,21 @@ final class MoocBrowser implements Pages {
             openingAssessment = false;
         }
         blocks = blocks(course, spoc);
+        var units = MoocAssessmentRows.units(course);
         var empty = course.getByText("老师还没有发布测试和作业", new Page.GetByTextOptions().setExact(true));
         course.waitForCondition(() -> blocked || loginVisible(course) || (spoc ? blocks.count() > 0 :
-                empty.isVisible() || blocks.count() > 0 && course.getByText("截止时间").first().isVisible()));
+                empty.isVisible() || blocks.count() > 0 && course.getByText("截止时间").first().isVisible()
+                        || assessmentDocument != null && units.count() > 0));
         if (!spoc && empty.isVisible()) visible(EMPTY_VISIBLE);
         if (!spoc && !blocked && !loginVisible(course)) settle(course);
         verifyCourse(binding);
         if (!spoc) {
             require(course.getByText("源课程").count() == 0);
             require(!empty.isVisible() || blocks.count() == 0);
+            if (assessmentDocument != null && (blocks.count() > 0 || units.count() > 0)) {
+                require(!empty.isVisible());
+                return weekly(binding, empty);
+            }
         }
         if (blocks.count() == 0) {
             available(!spoc && empty.isVisible() && course.getByText("源课程").count() == 0);
@@ -833,6 +839,26 @@ final class MoocBrowser implements Pages {
         ROW_COUNT.emit(sink, size);
         collected = List.copyOf(rows);
         return new MoocSnapshot(expectedCourse, rows, false);
+    }
+
+    private MoocSnapshot weekly(Binding binding, Locator empty)
+            throws InputFailure, InterruptedException {
+        var layout = MoocAssessmentRows.layout(course);
+        int size = layout.size();
+        check();
+        try (var first = MoocAssessmentRows.observe(course, layout)) {
+            first.verify(size);
+            verifyCourse(binding);
+            try (var second = MoocAssessmentRows.observe(course, layout)) {
+                require(first.compare(second).all());
+                var rows = second.toRows(size);
+                verifyCourse(binding);
+                require(!empty.isVisible() && layout.equals(MoocAssessmentRows.layout(course))
+                        && course.getByText("源课程").count() == 0);
+                ROW_COUNT.emit(sink, size);
+                return new MoocSnapshot(expectedCourse, rows, false);
+            }
+        }
     }
 
     private void verifyCourse(Binding b) throws InputFailure, InterruptedException {

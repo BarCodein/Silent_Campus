@@ -146,6 +146,45 @@ class MoocAssistedCheckTest {
         assertTrue(handoff(END_ONLY, path + "#/learn/quiz?id=1", grouped).contains("STOP_ADDRESS"));
     }
 
+    @Test void weeklyCheckComparesVisibleDeadlinesAndStopsAtTheFirstIncompleteRow() {
+        String path = "mooc/learn/sample-2/assessments?tid=7";
+        String list = LIST.substring(0, LIST.indexOf("<article>")) + MoocDirectoryTest.WEEKLY;
+        String report = handoff(END_ONLY, path, list);
+        for (String flag : List.of("STAGE=STABLE", "UNITS=4", "ROWS=4", "QUIZ=2", "ASSIGNMENT=2",
+                ", DUE=4,", "PEER_DUE=1", ", DONE=1,", ", UNKNOWN=3,", "PEER_OPEN=1",
+                "HEAD_MATCH=1", "TAIL_MATCH=1", "REREAD=1")) {
+            assertTrue(report.contains(flag), report);
+        }
+        String missing = handoff(END_ONLY, path, list.replaceFirst("截止时间：2026/12/01 08:00", "待定"));
+        assertTrue(missing.contains("STOP_METADATA") && missing.contains("UNPAIRED=1"), missing);
+        assertFalse(missing.contains("REREAD="));
+    }
+
+    @Test void everyAssessmentArticleIsCountedEvenWithoutUnitPrefix() {
+        String list = LIST.substring(0, LIST.indexOf("<article>")) + MoocDirectoryTest.mixedArticles();
+        String report = handoff(END_ONLY, "mooc/learn/sample-2/assessments?tid=7", list);
+        for (String flag : List.of("STAGE=STABLE", "ARTICLE=12", "UNITS=10", "ROWS=12", "READ=12",
+                "QUIZ=6", "ASSIGNMENT=6", ", DUE=12,", ", UNKNOWN=12,", "REREAD=1")) {
+            assertTrue(report.contains(flag), report);
+        }
+        String orphan = handoff(END_ONLY, "mooc/learn/sample-2/assessments?tid=7", list
+                + "<div>其他作业<span>截止时间：2026/12/12 11:00</span></div>");
+        assertTrue(orphan.contains("STOP_METADATA") && orphan.contains("UNPAIRED=1"), orphan);
+    }
+
+    @Test void assessmentMetadataExcludesHiddenProgressAndRejectsReversedDeadlines() {
+        String path = "mooc/learn/sample-2/assessments?tid=7";
+        String hidden = LIST.replace("有效提交次数 1/3</span>", """
+                有效提交次数 1/3</span><p aria-hidden=true>本人已提交</p>
+                <div class=j-richTxt>已提交</div><div style="opacity:0">已提交</div>
+                """);
+        String report = handoff(END_ONLY, path, hidden);
+        assertTrue(report.contains("STAGE=STABLE") && report.contains(", DONE=0,")
+                && report.contains(", UNKNOWN=1,"), report);
+        String reversed = handoff(END_ONLY, path, LIST.replace("2026/12/03", "2026/11/30"));
+        assertTrue(reversed.contains("STOP_METADATA") && reversed.contains("CONFLICT=1"), reversed);
+    }
+
     @Test void earlyConfirmationKeepsTheSameWindowUntilTheOwnerArrives() {
         try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true))) {
             context.route("**/*", Route::abort);

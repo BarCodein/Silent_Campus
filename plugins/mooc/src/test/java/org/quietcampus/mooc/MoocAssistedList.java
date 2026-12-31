@@ -1,7 +1,6 @@
 package org.quietcampus.mooc;
 
 import com.microsoft.playwright.BrowserContext;
-import com.microsoft.playwright.JSHandle;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Route;
@@ -105,25 +104,16 @@ final class MoocAssistedList {
         require(selected.equals(directory(center, query, Optional.of(selected.owner()), new EnumMap<>(Check.class))));
         counts.put("CENTER_STABLE", 1);
         counts.put("OPENER", page.opener() == center ? 1 : 0);
-        var first = rows(page, address, selected, query);
-        try {
+        try (var first = rows(page, address, selected, query)) {
             check();
-            var second = rows(page, address, selected, query);
-            try {
+            try (var second = rows(page, address, selected, query)) {
                 stage = "COMPARE";
-                var matches = (List<?>) first.evaluate("""
-                        (a, b) => [a.rows[0] === b.rows[0], a.rows.at(-1) === b.rows.at(-1),
-                            a.rows.length === b.rows.length && a.rows.every((row, i) => row === b.rows[i])]
-                        """, second);
-                counts.put("HEAD_MATCH", Boolean.TRUE.equals(matches.get(0)) ? 1 : 0);
-                counts.put("TAIL_MATCH", Boolean.TRUE.equals(matches.get(1)) ? 1 : 0);
-                counts.put("REREAD", Boolean.TRUE.equals(matches.get(2)) ? 1 : 0);
-                require(counts.get("REREAD") == 1);
-            } finally {
-                second.dispose();
+                var matches = first.compare(second);
+                counts.put("HEAD_MATCH", matches.first() ? 1 : 0);
+                counts.put("TAIL_MATCH", matches.last() ? 1 : 0);
+                counts.put("REREAD", matches.all() ? 1 : 0);
+                require(matches.all());
             }
-        } finally {
-            first.dispose();
         }
         check();
         stage = "STABLE";
@@ -192,7 +182,7 @@ final class MoocAssistedList {
         }
     }
 
-    private JSHandle rows(Page page, String address, Evidence selected, Selection query)
+    private MoocAssessmentRows rows(Page page, String address, Evidence selected, Selection query)
             throws InputFailure, InterruptedException {
         stage = "OWNER";
         require(page.url().equals(address) && Boolean.FALSE.equals(page.evaluate("navigator.onLine")));
@@ -245,94 +235,24 @@ final class MoocAssistedList {
                 .filter(new Locator.FilterOptions().setVisible(true)).count() == 0);
         stage = "COMPLETE";
         MoocBrowser.complete(page);
-        var blocks = MoocBrowser.blocks(page, false);
-        counts.put("ARTICLE", blocks.count());
-        var units = page.getByText(Pattern.compile("单元\\s*(?:测验|测试|作业)"))
-                .filter(new Locator.FilterOptions().setVisible(true));
-        boolean grouped = assessments && units.count() > 0;
-        if (grouped) blocks = units;
-        int n = blocks.count();
+        var layout = MoocAssessmentRows.layout(page);
+        counts.put("ARTICLE", layout.articles());
+        counts.put("UNITS", layout.units());
+        require(assessments || layout.articles() > 0);
+        int n = layout.size();
         counts.put("ROWS", n);
         require(n > 0 && n <= 80);
-        // Keep the two projections as remote handles. Titles, dates and counts of
-        // individual attempts stay inside the renderer until the handles are disposed.
         stage = "METADATA";
-        var snapshot = page.evaluateHandle(READ_ROWS, Map.of("grouped", grouped, "nodes", blocks.elementHandles()));
+        var snapshot = MoocAssessmentRows.observe(page, layout);
         try {
-            var summary = (Map<?, ?>) snapshot.evaluate("x => x.summary");
-            for (var key : METRICS) counts.put(key, ((Number) summary.get(key)).intValue());
-            require(counts.get("READ") == n && counts.get("UNIQUE") == n && counts.get("UNCLASSIFIED") == 0);
-            require(page.url().equals(address) && blocks.count() == n);
+            counts.putAll(snapshot.counts());
+            snapshot.verify(n);
+            require(page.url().equals(address) && layout.equals(MoocAssessmentRows.layout(page)));
             MoocBrowser.complete(page);
             return snapshot;
         } catch (InputFailure | RuntimeException failure) {
-            snapshot.dispose();
+            snapshot.close();
             throw failure;
         }
     }
-
-    private static final List<String> METRICS = List.of("READ", "UNIQUE", "UNCLASSIFIED", "QUIZ", "ASSIGNMENT",
-            "DUE", "PEER_DUE", "ATTEMPTS", "DONE", "OPEN", "UNKNOWN", "PEER_DONE", "PEER_OPEN", "PEER_UNKNOWN",
-            "COLLAPSED", "CONFLICT");
-
-    private static final String READ_ROWS = """
-            ({grouped, nodes}) => {
-                const summary = {READ:0, UNIQUE:0, UNCLASSIFIED:0, QUIZ:0, ASSIGNMENT:0, DUE:0, PEER_DUE:0,
-                    ATTEMPTS:0, DONE:0, OPEN:0, UNKNOWN:0, PEER_DONE:0, PEER_OPEN:0, PEER_UNKNOWN:0,
-                    COLLAPSED:0, CONFLICT:0};
-                const names = new Set(), rows = [];
-                const visible = e => e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})
-                    && !e.closest('[aria-hidden=true],[inert],[hidden]') && e.getClientRects().length;
-                const valid = s => {
-                    const [y,m,d,h,n] = s.split(/[ /:]/).map(Number);
-                    const date = new Date(Date.UTC(y,m-1,d,h,n));
-                    return date.getUTCFullYear() === y && date.getUTCMonth() === m-1 &&
-                        date.getUTCDate() === d && h < 24 && n < 60;
-                };
-                // The new week groups do not have to expose an article role. Use the
-                // smallest visible container with one unit title and its own deadline.
-                const headings = nodes.filter(visible);
-                for (const heading of headings) {
-                    let block = heading;
-                    if (grouped) {
-                        while (block && !block.innerText.includes('截止时间')) block = block.parentElement;
-                        if (!block || block === document.body || headings.filter(h => block.contains(h)).length !== 1)
-                            continue;
-                    }
-                    const lines = block.innerText.trim().split(/\\n/).map(s => s.trim());
-                    const name = heading.innerText.trim().split(/\\n|截止时间/)[0].trim();
-                    const quiz = /测验|测试/.test(name), work = name.includes('作业');
-                    if (!name || quiz === work) summary.UNCLASSIFIED++;
-                    else summary[quiz ? 'QUIZ' : 'ASSIGNMENT']++;
-                    const text = lines.join('\\n');
-                    const dates = [...new Set([...text.matchAll(/截止时间[：:\\s]+(\\d{4}\\/\\d{2}\\/\\d{2} \\d{2}:\\d{2})(?![:\\d])/g)]
-                        .map(m => m[1]))];
-                    const peer = work && text.includes('互评');
-                    if (name) names.add(JSON.stringify([name, dates[0]]));
-                    const validDates = dates.length <= (peer ? 2 : 1) && dates.every(valid) &&
-                        (dates.length !== 2 || dates[0] < dates[1]);
-                    if (!validDates) summary.CONFLICT++;
-                    if (validDates && dates.length && !(dates.length === 1 && /互评\\s*截止时间/.test(text))) summary.DUE++;
-                    if (validDates && dates.length === 2) summary.PEER_DUE++;
-                    const attempts = [...text.matchAll(/有效提交次数[：:\\s]*(\\d+)\\s*\\/\\s*(\\d+)/g)];
-                    if (quiz && attempts.length === 1 && +attempts[0][1] <= +attempts[0][2]) summary.ATTEMPTS++;
-                    const status = kind => {
-                        const yes = lines.includes('本人已'+kind) || lines.includes('已'+kind);
-                        const no = lines.includes('本人未'+kind) || lines.includes('未'+kind);
-                        if (yes && no) summary.CONFLICT++;
-                        if (yes === no || text.includes('提交结果未知')) return 'UNKNOWN';
-                        return yes ? 'DONE' : 'OPEN';
-                    };
-                    const progress = status('提交'), review = status('互评');
-                    summary[progress]++;
-                    if (work) summary['PEER_'+review]++;
-                    const collapsed = lines.includes('展开详情');
-                    if (collapsed) summary.COLLAPSED++;
-                    rows.push(JSON.stringify([name, dates, attempts.map(m => m[0]), progress, review, collapsed]));
-                }
-                summary.READ = rows.length;
-                summary.UNIQUE = names.size;
-                return {rows, summary};
-            }
-            """;
 }

@@ -867,6 +867,69 @@ class MoocDirectoryTest {
         assertThrows(IllegalArgumentException.class, () -> MoocBrowser.courseKey(list));
     }
 
+    static final String WEEKLY = """
+            <section><h3>第一周</h3>
+              <div><span>第一周 单元测验</span><span>截止时间：2026/12/01 08:00</span>
+                <button onclick="location='/forbidden'">展开详情</button></div>
+              <div><span>第一周 单元测试</span><span>截止时间：2026/12/01 08:00</span>
+                <p>已结束</p><span>有效提交次数 1/3</span></div>
+              <div><span>第一周 单元作业</span><span>提交截止时间：2026/12/01 08:00</span>
+                <div>本人已提交</div><div>互评截止时间：2026/12/04 09:00</div><div>本人未互评</div></div>
+            </section>
+            <section><h3>第二周</h3>
+              <div><span>第二周 单元作业</span><span>截止时间：2026/12/08 08:00</span></div>
+            </section>
+            """;
+
+    static String mixedArticles() {
+        var html = new StringBuilder();
+        for (int i = 1; i <= 6; i++) {
+            String heading = "第" + i + "周 ";
+            String due = "<span>截止时间：2026/12/0" + i + " 08:00</span>";
+            html.append("<section><h3>").append(heading).append("</h3>")
+                    .append("<article><h4>").append(heading).append("单元测验</h4>").append(due).append("</article>")
+                    .append("<article><h4>").append(heading).append(i < 5 ? "单元作业" : "综合作业")
+                    .append("</h4>").append(due).append("</article></section>");
+        }
+        return html.toString();
+    }
+
+    @Test void weeklyAssessmentArticlesIncludeRowsWithoutUnitPrefix() throws Exception {
+        assessmentLink = "<a href='/" + ASSESSMENTS + "'>测验与作业</a>";
+        rows = mixedArticles();
+        try (var session = open()) {
+            var page = session.pull(BINDING.source(), Optional.empty());
+            assertEquals(12, page.items().size());
+            assertEquals(6, page.items().stream().filter(i -> i.kind() == RawItem.Kind.ASSIGNMENT).count());
+            assertEquals(2, page.items().stream().filter(i -> i.title().endsWith("综合作业")).count());
+            assertTrue(page.items().stream().allMatch(i -> i.progress() == RawItem.Progress.UNKNOWN
+                    && i.dueAt().isPresent()));
+            assertEquals(12, counts.get("ROW_COUNT"));
+        }
+    }
+
+    @Test void weeklyAssessmentRowsUseTheirOwnDueAndProgress() throws Exception {
+        assessmentLink = "<a href='/" + ASSESSMENTS + "'>测验与作业</a>";
+        rows = WEEKLY;
+        try (var session = open()) {
+            var page = session.pull(BINDING.source(), Optional.empty());
+            assertEquals(5, page.items().size());
+            assertEquals(2, page.items().stream().filter(i -> i.kind() == RawItem.Kind.QUIZ).count());
+            assertEquals(3, page.items().stream().filter(i -> i.dueAt().orElseThrow()
+                    .equals(Instant.parse("2026-12-01T00:00:00Z"))).count());
+            for (var item : page.items()) {
+                if (item.title().endsWith(" · 互评")) {
+                    assertEquals(Instant.parse("2026-12-04T01:00:00Z"), item.dueAt().orElseThrow());
+                    assertEquals(RawItem.Progress.OPEN, item.progress());
+                } else if (item.title().equals("第一周 单元作业")) {
+                    assertEquals(RawItem.Progress.DONE, item.progress());
+                } else assertEquals(RawItem.Progress.UNKNOWN, item.progress());
+            }
+            assertEquals(4, counts.get("ROW_COUNT"));
+            assertEquals(List.of(HOME, HOME + CENTER, HOME + COURSE, HOME + ASSESSMENTS), requests);
+        }
+    }
+
     @Test void verifiedCourseOpensOnlyItsExactAssessmentList() throws Exception {
         assessmentLink = "<a href='/" + ASSESSMENTS + "'>测验与作业</a>";
         try (var session = open()) {

@@ -61,6 +61,31 @@ class MoocRehearsalTest {
         return plugin.read(target);
     }
 
+    @Test void twoChoicesReadBackByIdAndRejectChangedControlsBeforeAnyWrite() throws Exception {
+        var sheet = read(THREE.subList(0, 2), false);
+        var proposal = new QuizDraft(REQUEST, sheet, List.of(
+                new QuizDraft.Select("q9", List.of("c1")), new QuizDraft.Select("q2", List.of("n5", "n3"))));
+        var none = new OfflineForm.Effects(0, 0, 0);
+        try (var form = new OfflineForm(browser, sheet)) {
+            form.observeActions();
+            assertEquals(new QuizRehearsal.Counts(2, 0), checked(new MoocRehearsal(REQUEST, form), proposal));
+            assertEquals(3, form.writes);
+            assertEquals(3, form.selected());
+            assertEquals(none, form.effects());
+        }
+        for (boolean changed : List.of(true, false)) {
+            try (var form = new OfflineForm(browser, sheet)) {
+                form.observeActions();
+                if (changed) form.revisePrompt();
+                else form.reorderOptions();
+                invalid(() -> checked(new MoocRehearsal(REQUEST, form), proposal));
+                assertEquals(0, form.writes);
+                assertEquals(0, form.selected());
+                assertEquals(none, form.effects());
+            }
+        }
+    }
+
     @Test void commonThreeFromListToOfflineCopy() throws Exception {
         var sheet = read(THREE, false);
         assertEquals("MOOC.course.term.term.QUIZ.quiz-7.SUBMISSION", sheet.target().item().localId());
