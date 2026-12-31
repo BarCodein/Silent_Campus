@@ -1,6 +1,8 @@
 # 开发任务索引
 
-**[第七轮分工及开关](../agents/round7/README.md)**　优先保障[一次性钉钉群观察](../agents/round7/agent-a/FIELD.md)。另行推进后台任务分流、MOOC 公开课、题面转换与手写排版对照。以[本轮验收约定](../agents/round7/ACCEPTANCE.md)为准，历史记录不构成开工许可。
+**[第八轮验收](../agents/round8/agent-a/REPORT.md)**　[本轮已关闭](../agents/round8/README.md)。MOOC 本人辅助已识别本人及唯一目标链接，单卡边界、期次和自动认证仍待解。个人微信与 QQ 仅验证合成窗口及离线提醒。五款字体、三个开源项目与可选字库完成实验，正式渲染未切换。
+
+**[第七轮归档](../agents/round7/ACCEPTANCE.md)**　[后续单线记录](night-20261231.md)含期次修复、字体更新及一次性观察结果。旧计划和一次性授权均不续用。
 
 **[第六轮验收](../agents/round6/ACCEPTANCE.md)**　雨课堂真实工作区重启后 31 条记录与同期网页一致，真实新增待观察。MOOC 公开课手动可见，正式入口仍需解决认证交接、本人和期次识别。复杂题面为独立核心模块，排版和通知均为实验。参阅[运行状态](../agents/round6/README.md)，下方为历史记录。
 
