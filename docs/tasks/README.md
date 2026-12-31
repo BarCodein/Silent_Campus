@@ -1,5 +1,7 @@
 # 开发任务索引
 
+**[第十三轮验收](../agents/round13/agent-a/REPORT.md)**　已归档。MOOC 本人辅助已核清同期开课、12 项清单及截止，自动恢复和正式实站绑定待验。合成题面与模拟回执已联调。[手写数学公式对照](../research/formula-r13.md)仅供选型。
+
 **[第十二轮验收](../agents/round12/agent-a/REPORT.md)**　已归档。MOOC 本人辅助读取 10 条，真实全量仍待验证。离线名单、解答适配和批量执行通过。[手写生成模型对照](../research/handwriting-r12.md)仅供选型。
 
 **[第十一轮验收](../agents/round11/agent-a/REPORT.md)**　已归档。MOOC 新版清单入口离线通过，真实读取待验。微信与 QQ 暂缓接入。[硬笔样张](../research/paper-r11.md)供选型。按[影响范围验收](../agents/round11/ACCEPTANCE.md)。
