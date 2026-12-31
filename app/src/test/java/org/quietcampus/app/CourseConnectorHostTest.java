@@ -213,6 +213,47 @@ class CourseConnectorHostTest {
         }
     }
 
+    static SyntheticCourses weeklyCourse(Instant deadline) {
+        return new SyntheticCourses("mooc") {
+            @Override public Session open(Context context) {
+                return new SampleSession(context) {
+                    @Override public Page pull(SourceKey key, Optional<String> cursor) throws InputFailure {
+                        if (failure != null) throw new InputFailure(failure);
+                        return new Page(List.of(
+                                new RawItem(new ItemKey(key, "w1-quiz"), 1, RawItem.Kind.QUIZ,
+                                        "第一周单元测验", "", CLOCK.instant(), Optional.of(deadline), RawItem.Progress.UNKNOWN),
+                                new RawItem(new ItemKey(key, "w1-work"), 1, RawItem.Kind.ASSIGNMENT,
+                                        "第一周作业", "", CLOCK.instant(), Optional.of(deadline), RawItem.Progress.OPEN)),
+                                Optional.of("week-1"), false);
+                    }
+                };
+            }
+        };
+    }
+
+    @Test void weeklyAssessmentsKeepSeparateIdentitiesAndUnknownProgressAfterRestart() throws Exception {
+        var deadline = CLOCK.instant().plusSeconds(7200);
+        var weekly = weeklyCourse(deadline);
+        List<RawItem> first;
+        try (var host = start(List.of(weekly))) {
+            screen.settled();
+            assertTrue(host.delegation().isEmpty());
+            var snapshot = bind(host, PUBLIC);
+            first = snapshot.items();
+            assertEquals(2, first.size());
+            assertTrue(first.stream().allMatch(i -> i.key().source().equals(PUBLIC.source)
+                    && i.dueAt().equals(Optional.of(deadline))));
+            assertEquals(1, first.stream().filter(i -> i.progress() == RawItem.Progress.UNKNOWN).count());
+            assertEquals(first, refresh(host).items());
+        }
+        weekly.failure = InputFailure.Reason.LOGIN_REQUIRED;
+        try (var host = start(List.of(weekly))) {
+            var snapshot = screen.settled();
+            assertEquals(SourceState.Status.LOGIN_REQUIRED, snapshot.states().get(PUBLIC.source).status());
+            assertEquals(first, snapshot.items());
+        }
+    }
+
     @Test void independentEntriesAndPausedScopeSurviveReplayAndRestart() throws Exception {
         List<Task> before;
         try (var host = start(factories)) {

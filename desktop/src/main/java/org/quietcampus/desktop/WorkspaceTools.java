@@ -53,6 +53,7 @@ final class WorkspaceTools {
     private WorkspaceSettings base;
     private FocusStats stats;
     private boolean dirty;
+    private final PracticeDelegationPanel delegation;
 
     WorkspaceTools(Set<WorkspaceCommand.Kind> available, Consumer<WorkspaceCommand> submit, BooleanProperty busy,
                    Runnable showSettings, WorkspaceServices services, Clock clock, BiConsumer<String, Boolean> feedback) {
@@ -98,6 +99,9 @@ final class WorkspaceTools {
             urgentImportant.setDisable(true);
             editor.getChildren().add(7, paragraph("钉钉优先使用会话规则。开启通知后，私聊和白名单群即时提醒。请在“来源”中管理群名单。下方关键词不改变钉钉的投递方式。", "accent-text"));
         }
+        delegation = services.delegation().map(api ->
+                new PracticeDelegationPanel(api, services.runner(), busy, clock, feedback)).orElse(null);
+        if (delegation != null) form.getChildren().add(delegation);
         if (services.backup() != null) {
             form.getChildren().add(new WorkspaceBackup(services.backup(), services.backupChooser(), busy, feedback));
         }
@@ -164,7 +168,10 @@ final class WorkspaceTools {
     }
 
     ScrollPane focus() { return focus; }
-    BorderPane settings() { return preferences; }
+    BorderPane settings() {
+        if (delegation != null) delegation.tick();
+        return preferences;
+    }
 
     void update(WorkspaceSnapshot data, ZonedDateTime now) {
         boolean changed = !data.settings().equals(latest);
@@ -213,6 +220,7 @@ final class WorkspaceTools {
     }
 
     void tick(ZonedDateTime now) {
+        if (delegation != null) delegation.tick();
         if (stats == null) {
             return;
         }

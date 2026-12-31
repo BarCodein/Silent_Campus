@@ -6,6 +6,7 @@ import org.quietcampus.domain.Task;
 
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -32,6 +33,20 @@ public interface WorkspaceHost extends AutoCloseable {
 
     /** 仅离线示例显式开放。关闭工作区时由宿主同时释放示例扩展。 */
     default Optional<WorkspaceExtensions> extensions() { return Optional.empty(); }
+
+    /** Explicitly offline. Personal workspaces never provide this service. */
+    interface Delegation {
+        enum Mode { MANUAL, ALLOWED, EXPIRED, COMPLETED, CHECK }
+        record Entry(RawItem item, Mode mode, Optional<Instant> until, boolean configurable) {}
+        record Summary(List<Entry> entries, int newReports) {
+            public Summary { entries = List.copyOf(entries); }
+        }
+        CompletionStage<Summary> inspect();
+        CompletionStage<Summary> change(Entry expected, boolean allow);
+        CompletionStage<Summary> simulate();
+    }
+
+    default Optional<Delegation> delegation() { return Optional.empty(); }
 
     /** Host-supplied storage for local work. Personal mode does not enable the lab. */
     default Optional<WorkspaceStudy> study() { return Optional.empty(); }

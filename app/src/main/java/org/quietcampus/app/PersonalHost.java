@@ -502,6 +502,22 @@ final class PersonalHost implements WorkspaceHost {
         return Optional.ofNullable(extensions);
     }
 
+    @Override public Optional<Delegation> delegation() {
+        if (!sync.practice()) return Optional.empty();
+        var demo = new PracticeDelegation(db, clock);
+        return Optional.of(new Delegation() {
+            @Override public CompletionStage<Summary> inspect() {
+                return submit(demo::inspect);
+            }
+            @Override public CompletionStage<Summary> change(Entry expected, boolean allow) {
+                return submit(() -> demo.change(expected, allow));
+            }
+            @Override public CompletionStage<Summary> simulate() {
+                return submit(demo::simulate);
+            }
+        });
+    }
+
     @Override public Optional<WorkspaceStudy> study() {
         if (!sync.practice()) return Optional.empty();
         var notebooks = new StudyDraftStore(db);

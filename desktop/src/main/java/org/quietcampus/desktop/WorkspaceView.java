@@ -100,6 +100,7 @@ final class WorkspaceView {
     private final WorkspaceServices services;
     private StudyWindow studyWindow;
     private CourseWindow courseWindow;
+    private final Set<SourceKey> expandedCourses = new java.util.HashSet<>();
     private RawItem openEvidence;
     private Task openTask;
     private final Set<WorkspaceCommand.Kind> available;
@@ -423,6 +424,12 @@ final class WorkspaceView {
             manage.disableProperty().bind(busy);
             var panel = new VBox(8, label("课程与课堂", "section-title"),
                     paragraph("分别核对 MOOC 和雨课堂。课堂日志仅供回顾。", "small"), manage);
+            expandedCourses.retainAll(data.states().keySet());
+            for (var course : agenda.sources()) {
+                if (course.key().pluginId().equals("mooc") && course.key().scope().equals("mooc")) {
+                    addAssessments(panel, course, data);
+                }
+            }
             panel.getStyleClass().add("source-card");
             ((VBox) reading.health().getContent()).getChildren().add(2, panel);
         });
@@ -490,6 +497,53 @@ final class WorkspaceView {
                 reading.detail().requestFocus();
             }
         }
+    }
+
+    private void addAssessments(VBox panel, SourceHealth course, WorkspaceSnapshot data) {
+        var records = data.items().stream()
+                .filter(item -> item.key().source().equals(course.key()))
+                .filter(item -> item.kind() == RawItem.Kind.QUIZ || item.kind() == RawItem.Kind.ASSIGNMENT)
+                .sorted(java.util.Comparator.comparing((RawItem item) -> item.dueAt().orElse(Instant.MAX))
+                        .thenComparing(RawItem::title)).toList();
+        var activity = course.activity();
+        String note = activity.paused() ? "同步已暂停" : activity.syncing() ? "正在同步"
+                : course.current() ? "" : "同步未完成";
+        panel.getChildren().add(paragraph(course.name(), "section-title"));
+        if (!note.isEmpty()) panel.getChildren().add(paragraph(note + "，以下仅为本机记录。", "muted"));
+        if (records.isEmpty()) {
+            panel.getChildren().add(paragraph("本机暂无测验或作业记录。", "muted"));
+            return;
+        }
+        long quizzes = records.stream().filter(row -> row.kind() == RawItem.Kind.QUIZ).count();
+        var rows = new VBox(6);
+        rows.setId("mooc-assessments");
+        rows.setVisible(expandedCourses.contains(course.key()));
+        rows.managedProperty().bind(rows.visibleProperty());
+        var toggle = button("", "显示或收起本机测验与作业记录", "text-button");
+        toggle.setId("mooc-assessments-toggle");
+        String counts = "测验 " + quizzes + " 项 · 作业 " + (records.size() - quizzes) + " 项";
+        toggle.textProperty().bind(javafx.beans.binding.Bindings.when(rows.visibleProperty())
+                .then("收起 · " + counts).otherwise("查看 · " + counts));
+        Runnable populate = () -> {
+            if (!rows.getChildren().isEmpty()) return;
+            for (var item : records) {
+                String status = switch (item.progress()) {
+                    case UNKNOWN -> "进度未知";
+                    case OPEN -> "待完成";
+                    case DONE -> "已完成";
+                };
+                String due = item.dueAt().map(t -> "截止 " + TimeLabels.full(t, clock.getZone()))
+                        .orElse("截止时间未知");
+                rows.getChildren().addAll(paragraph(item.title(), "body"), paragraph(due + " · " + status, "muted"));
+            }
+        };
+        if (rows.isVisible()) populate.run();
+        toggle.setOnAction(event -> {
+            if (expandedCourses.add(course.key())) populate.run();
+            else expandedCourses.remove(course.key());
+            rows.setVisible(expandedCourses.contains(course.key()));
+        });
+        panel.getChildren().addAll(toggle, rows);
     }
 
     private Button pauseButton(SourceHealth source) {

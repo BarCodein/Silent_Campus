@@ -38,12 +38,15 @@ final class PracticeCampus implements PullInput, QuizInput, ActionOutput, Submis
     private record Form(RawItem item, Readback readback, Runnable check) {}
 
     PracticeCampus(Clock clock) {
-        var now = clock.instant();
+        this(clock.instant(), true);
+    }
+
+    PracticeCampus(java.time.Instant now, boolean timed) {
         items = List.of("quiz", "assignment", "manual").stream().map(id ->
                 new RawItem(new ItemKey(SOURCE, id), 1, id.equals("assignment")
                         ? RawItem.Kind.ASSIGNMENT : RawItem.Kind.QUIZ,
                         id.equals("assignment") ? "匀速运动作业" : "课堂测验", "", now,
-                        Optional.of(now.plusSeconds(120)), RawItem.Progress.OPEN)).toList();
+                        timed ? Optional.of(now.plusSeconds(120)) : Optional.empty(), RawItem.Progress.OPEN)).toList();
     }
 
     @Override public String id() { return SOURCE.pluginId(); }
