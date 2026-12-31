@@ -13,7 +13,13 @@
 
 能力不足或确定失败时及时恢复人工提醒。提交结果不明时保留防重记录，仅查回执，无法核实时只提示去原平台核对结果，禁止盲目重发或误报完成。失败处理是异常恢复，不引入第三种日常交互流程。
 
-## 当前阶段 · 第九轮已归档
+## 当前阶段 · 第十轮已归档
+
+第十轮 CLOSED，见[最终验收](docs/agents/round10/agent-a/REPORT.md)。后续纯电脑优先验证 Android 模拟器。尚未获准安装、变更 Windows 功能、登录账号或读取真实通知。既往启动词不续用，下一轮另按用户批准的任务书执行。下文为历史分工。
+
+参阅[任务与启动词](docs/agents/round10/README.md)。PREPARED 不启动调研、开发、构建或实机。仅经用户批准且入口改为 RUNNING 后按[隔离规则](docs/agents/round10/DELIVERY.md)和[验收标准](docs/agents/round10/ACCEPTANCE.md)执行。A 负责验收，复用原 Astra B 做 MOOC。用户在 DSH 启动 C 做硬笔化对照、D 做通知前置检查。用户已批准 A 调研个人微信与 QQ 后台接收路线。周余低于 10% 暂停。无新增个人账号、专用窗口或通知读取授权。
+
+## 历史阶段 · 第九轮已归档
 
 第九轮已 CLOSED，见[验收记录](docs/agents/round9/agent-a/REPORT.md)与[状态及权限记录](docs/agents/round9/README.md)。下列分工为历史记录。旧提示词、专用窗口及单次实机授权不能复用。后续轮次另按用户批准的任务书启动。收到停止指令立即停。
 
