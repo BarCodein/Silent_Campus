@@ -1,0 +1,13 @@
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":1,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":2,"event":"ARRIVE","id":"e1","kind":"DIRECT","delayMs":15}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":3,"event":"ARRIVE","id":"e1","kind":"GROUP","delayMs":5}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":4,"event":"UPDATE","id":"e2","kind":"GROUP","delayMs":10}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":5,"event":"ARRIVE","id":"e2","kind":"DIRECT","delayMs":20}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":6,"event":"REMOVE","id":"e3","kind":"GROUP","delayMs":8}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":7,"event":"ARRIVE","id":"e3","kind":"DIRECT","delayMs":9}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":8,"event":"ARRIVE","id":"e4","kind":"UNKNOWN","delayMs":7}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":9,"event":"ARRIVE","id":"e4","kind":"DIRECT","delayMs":12}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":10,"event":"ARRIVE","id":"e5","kind":"GROUP","delayMs":18}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":11,"event":"ARRIVE","id":"e6","kind":"DIRECT","delayMs":11}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":12,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":13,"event":"ARRIVE","id":"e5","kind":"DIRECT","delayMs":4}

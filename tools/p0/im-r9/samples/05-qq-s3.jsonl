@@ -1,0 +1,8 @@
+{"v":1,"platform":"QQ","channel":"UIA","session":3,"seq":1,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":3,"seq":2,"event":"ARRIVE","id":"e20","kind":"DIRECT","delayMs":15}
+{"v":1,"platform":"QQ","channel":"UIA","session":3,"seq":3,"event":"ARRIVE","id":"e21","kind":"GROUP","delayMs":20}
+{"v":1,"platform":"QQ","channel":"UIA","session":1,"seq":99,"event":"ARRIVE","id":"e22","kind":"DIRECT","delayMs":30}
+{"v":1,"platform":"QQ","channel":"UIA","session":3,"seq":5,"event":"REVOKE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":3,"seq":6,"event":"BASELINE","id":"","kind":"UNKNOWN","delayMs":0}
+{"v":1,"platform":"QQ","channel":"UIA","session":3,"seq":7,"event":"ARRIVE","id":"e23","kind":"GROUP","delayMs":10}
+{"v":1,"platform":"QQ","channel":"UIA","session":3,"seq":8,"event":"UPDATE","id":"e24","kind":"DIRECT","delayMs":11}

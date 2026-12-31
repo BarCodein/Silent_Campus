@@ -1,0 +1,13 @@
+step	atMs	action	arg1	arg2	arg3
+1	500	arrive	e2	DIRECT	-
+2	1300	unread	3	-	-
+3	2100	update	e2	DIRECT	-
+4	2900	reuse	e2	e3	DIRECT
+5	3700	batch	e4|DIRECT	e5|GROUP	-
+6	4500	hide	-	-	-
+7	5300	hidden-arrive	e6	DIRECT	-
+8	6100	hidden-reuse	e6	e8	DIRECT
+9	6900	show	-	-	-
+10	7700	rebuild	-	-	-
+11	8500	arrive	e7	DIRECT	-
+12	9700	arrive	e8	GROUP	-
