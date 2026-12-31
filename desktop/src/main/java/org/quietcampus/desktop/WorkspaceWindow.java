@@ -110,6 +110,12 @@ public final class WorkspaceWindow {
         public CompletionStage<Void> closed() { return closed.minimalCompletionStage(); }
 
         /** 独立离线入口可在 open 返回后立即标注合成工作区。该标识不会切换数据或授予权限。 */
+        public void exerciseResult(WorkspaceCourses.Exercise status) {
+            onFx(() -> {
+                if (!ending.get()) view.exerciseResult(status);
+            });
+        }
+
         public void markOffline() {
             offline = true;
             if (Platform.isFxApplicationThread() && ready.isDone() && !ending.get()) {

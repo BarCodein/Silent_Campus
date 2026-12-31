@@ -112,6 +112,31 @@ final class DeepSeekStudy implements StudyAssistant {
         }
     }
 
+    // Avoid starting a last attempt if the local model setup is missing or out of budget.
+    boolean exerciseAvailable() {
+        if (directory == null || !java.nio.file.Files.isRegularFile(directory.resolve("deepseek.dpapi"),
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+        try {
+            return StudyBudget.cost(MAX_BYTES + 1024, 3072) <= StudyBudget.LIMIT - StudyBudget.used(directory);
+        } catch (IOException unavailable) {
+            return false;
+        }
+    }
+
+    String solveExercise(QuizExchange exchange, long limitMicroYuan, Runnable guard)
+            throws Failure, InterruptedException {
+        var request = prepare(exchange.markdown(), QuizExchange.instruction(), 3072, Function.identity());
+        if (request.preview().maximumMicroYuan() > limitMicroYuan) throw new Failure(Reason.LIMIT);
+        guard.run();
+        try {
+            return request.run().draft();
+        } catch (Failure | InterruptedException stop) {
+            throw stop;
+        } catch (Exception unavailable) {
+            throw new Failure(Reason.UNAVAILABLE);
+        }
+    }
+
     private <T> Request<T> prepare(String markdown, String instruction, int maxOutput,
                                    Function<String, T> decode) throws Failure {
         String scan = Normalizer.normalize(markdown.substring(markdown.indexOf('\n') + 1), Normalizer.Form.NFKC);

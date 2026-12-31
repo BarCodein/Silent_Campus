@@ -46,11 +46,22 @@ final class CourseConnectorHost implements AutoCloseable {
         @Override public String toString() { return "Import[private]"; }
     }
 
+    @FunctionalInterface interface ExerciseRunner {
+        MoocDelegation.Decision run(PrivateWorkspace db, Context context, org.quietcampus.domain.RawItem item,
+                MoocDelegation.Permit permit, java.util.function.BooleanSupplier active)
+                throws InputFailure, InterruptedException;
+    }
+
     // Each lookup owns its diagnostic sink. A late browser callback cannot label a later request.
     record PublicMooc(Function<BiConsumer<String, Integer>, CourseConnector> create,
                       BiFunction<BiConsumer<String, Integer>, Predicate<String>, CourseConnector> arrive,
-                      OwnerReader reader)
+                      OwnerReader reader, ExerciseRunner exercise)
             implements CourseConnector {
+        PublicMooc(Function<BiConsumer<String, Integer>, CourseConnector> create,
+                   BiFunction<BiConsumer<String, Integer>, Predicate<String>, CourseConnector> arrive,
+                   OwnerReader reader) {
+            this(create, arrive, reader, null);
+        }
         PublicMooc(Function<BiConsumer<String, Integer>, CourseConnector> create,
                    BiFunction<BiConsumer<String, Integer>, Predicate<String>, CourseConnector> arrive) {
             this(create, arrive, null);
@@ -329,6 +340,16 @@ final class CourseConnectorHost implements AutoCloseable {
                     String.join("\n", match.accountLabel(), match.course(), match.group())), Set.of());
         });
         return new Approval(Map.of(slot.source, slot.title(match)), choice.list());
+    }
+
+    boolean hasPublicExercise() {
+        return !closed && ports.get(Slot.PUBLIC.platform).hasPublicExercise();
+    }
+
+    MoocDelegation.Decision exercise(org.quietcampus.domain.RawItem item, MoocDelegation.Permit permit,
+                                     java.util.function.BooleanSupplier active)
+            throws InputFailure, InterruptedException {
+        return ports.get(Slot.PUBLIC.platform).exercise(db, item, permit, active);
     }
 
     boolean canPreview(SourceKey source) {

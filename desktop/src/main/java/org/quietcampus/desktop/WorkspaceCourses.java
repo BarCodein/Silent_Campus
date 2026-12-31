@@ -8,8 +8,17 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 
-/** Personal courses have no access to the study notebook, model or export capabilities. */
+/** List refresh and preview never authorize solving. Only a separate explicit enrollment can do so. */
 public interface WorkspaceCourses {
+    enum Exercise { UNAVAILABLE, ELIGIBLE, RUNNING, MANUAL, CHECK_PLATFORM, COMPLETED }
+
+    /** A cached view, safe on the FX thread. */
+    default Exercise exercise(RawItem item) { return Exercise.UNAVAILABLE; }
+
+    /** A one-item, one-attempt enrollment. Completion means queued, not submitted. */
+    default CompletionStage<Boolean> enrollExercise(RawItem item) {
+        return java.util.concurrent.CompletableFuture.completedStage(false);
+    }
     enum State { AVAILABLE, ENABLED, NO_DRIVER, INVALID_BINDING }
     record Option(String id, String label, State state) {}
     record Summary(int quizzes, int assignments, int reviews, int deadlines, int unknown, boolean refresh) {

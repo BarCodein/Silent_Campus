@@ -96,6 +96,8 @@ class CourseConnectorHostTest {
     private static final class Screen implements PersonalHost.Screen {
         final LinkedBlockingQueue<WorkspaceSnapshot> frames = new LinkedBlockingQueue<>();
         final LinkedBlockingQueue<String> alerts = new LinkedBlockingQueue<>();
+        final LinkedBlockingQueue<WorkspaceCourses.Exercise> exerciseReports = new LinkedBlockingQueue<>();
+        @Override public void exercise(WorkspaceCourses.Exercise status) { exerciseReports.add(status); }
         @Override public void publish(WorkspaceSnapshot snapshot) { frames.add(snapshot); }
         @Override public void message(String id, ItemKey item) { if (item.source().equals(LESSON.source)) alerts.add(id); }
         @Override public void task(String id, UUID task) { }
@@ -292,6 +294,7 @@ class CourseConnectorHostTest {
         boolean partial;
         boolean conflict;
         boolean updateStatus;
+        boolean expiredQuiz;
 
         CourseConnectorHost.PublicMooc connector() {
             return new CourseConnectorHost.PublicMooc(sink -> automatic, null, this);
@@ -310,6 +313,7 @@ class CourseConnectorHostTest {
             for (int i = 0; i < count; i++) {
                 boolean quiz = i % 2 == 0;
                 var due = CLOCK.instant().plusSeconds(86400L * (2 + i / 2) + (i == 0 ? revision * 60 : 0));
+                if (expiredQuiz && i == 2) due = CLOCK.instant().minusSeconds(60);
                 rows.add(new RawItem(new ItemKey(source, "week-" + i), i == 0 ? revision : 1,
                         quiz ? RawItem.Kind.QUIZ : RawItem.Kind.ASSIGNMENT,
                         "第" + (i / 2 + 1) + "周" + (quiz ? "单元测验" : i < 8 ? "单元作业" : "综合作业"),
@@ -335,6 +339,37 @@ class CourseConnectorHostTest {
         assertEquals(List.of("HOME_READY", "DIRECTORY_READY", "LIST_READY"), steps);
         assertTrue(read.problem().isEmpty(), read.problem()::toString);
         return read.value().orElseThrow();
+    }
+
+    @Test void ownerImportStaysReadOnlyUntilAnExactOneItemEnrollment() throws Exception {
+        var reader = new OwnerList();
+        reader.expiredQuiz = true;
+        var runs = new AtomicInteger();
+        var connector = new CourseConnectorHost.PublicMooc(sink -> reader.automatic, null, reader,
+                (db, context, item, permit, active) -> {
+                    assertTrue(active.getAsBoolean());
+                    assertEquals(item.key(), permit.item());
+                    assertEquals(item.revision(), permit.revision());
+                    assertEquals(List.of(PUBLIC.source), context.bindings().stream().map(CourseConnector.Binding::source).toList());
+                    runs.incrementAndGet();
+                    return new MoocDelegation.Decision(MoocDelegation.Result.COMPLETED, true);
+                });
+        try (var host = start(List.of(connector))) {
+            screen.settled();
+            var api = host.courses().orElseThrow();
+            assertTrue(get(api.confirm(readList(api).ticket(), "合成账号")).value().orElseThrow());
+            var data = screen.settled();
+            var item = data.items().stream().filter(MoocDelegation::eligible).findFirst().orElseThrow();
+            assertEquals(WorkspaceCourses.Exercise.ELIGIBLE, api.exercise(item));
+            assertFalse(get(api.enrollExercise(data.items().stream()
+                    .filter(i -> i.kind() == RawItem.Kind.ASSIGNMENT).findFirst().orElseThrow())));
+            assertEquals(0, runs.get());
+            assertTrue(get(api.enrollExercise(item)));
+            assertEquals(WorkspaceCourses.Exercise.COMPLETED, screen.exerciseReports.poll(5, TimeUnit.SECONDS));
+            assertFalse(get(api.enrollExercise(item)));
+            assertEquals(1, runs.get());
+            assertEquals(WorkspaceCourses.Exercise.COMPLETED, api.exercise(item));
+        }
     }
 
     @Test void ownerImportOneWindowAndEncryptedReplaySurviveFailedAutomaticLogin() throws Exception {

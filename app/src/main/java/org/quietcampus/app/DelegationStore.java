@@ -28,7 +28,7 @@ final class DelegationStore {
         this.db = db;
     }
 
-    private static String key(ItemKey item) {
+    static String key(ItemKey item) {
         var s = item.source();
         // Length prefixes keep separators in platform identifiers unambiguous.
         var data = new StringBuilder();

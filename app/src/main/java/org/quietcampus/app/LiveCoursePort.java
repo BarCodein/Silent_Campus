@@ -139,6 +139,26 @@ final class LiveCoursePort implements PullInput, QuizDiscovery, AutoCloseable {
                 .anyMatch(slot -> slot != Slot.LESSON && slot.source.equals(source));
     }
 
+    boolean hasPublicExercise() {
+        return factory instanceof PublicMooc platform && platform.exercise() != null && !closed && !invalid && !missing
+                && bindings.containsKey(Slot.PUBLIC);
+    }
+
+    MoocDelegation.Decision exercise(org.quietcampus.storage.PrivateWorkspace db, RawItem item,
+                                     MoocDelegation.Permit permit, java.util.function.BooleanSupplier active)
+            throws InputFailure, InterruptedException {
+        return serial(() -> {
+            if (!hasPublicExercise() || !MoocDelegation.eligible(item)) throw new InputFailure(INVALID_DATA);
+            release();
+            var bound = bindings.get(Slot.PUBLIC);
+            if (invalid || !active.getAsBoolean()) throw new InputFailure(UNAVAILABLE);
+            var context = new Context(profile, bound.accountLabel(), java.util.List.of(Slot.PUBLIC.binding(bound)),
+                    clock, ARRIVAL_LIMIT);
+            return ((PublicMooc) factory).exercise().run(db, context, item, permit,
+                    () -> !closed && active.getAsBoolean());
+        });
+    }
+
     private Session current(SourceKey source) throws InputFailure {
         var allowed = bindings;
         if (allowed.keySet().stream().noneMatch(slot -> slot.source.equals(source))) {

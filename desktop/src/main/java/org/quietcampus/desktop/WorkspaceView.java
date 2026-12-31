@@ -543,6 +543,7 @@ final class WorkspaceView {
                 String due = item.dueAt().map(t -> "截止 " + TimeLabels.full(t, clock.getZone()))
                         .orElse("截止时间未知");
                 rows.getChildren().addAll(paragraph(item.title(), "body"), paragraph(due + " · " + status, "muted"));
+                services.courses().ifPresent(api -> addExercise(rows, course, api, item));
             }
         };
         if (rows.isVisible()) populate.run();
@@ -552,6 +553,50 @@ final class WorkspaceView {
             rows.setVisible(expandedCourses.contains(course.key()));
         });
         panel.getChildren().addAll(toggle, rows);
+    }
+
+    private void addExercise(VBox rows, SourceHealth course, WorkspaceCourses api, RawItem item) {
+        var state = api.exercise(item);
+        if (state == WorkspaceCourses.Exercise.UNAVAILABLE) return;
+        if (state != WorkspaceCourses.Exercise.ELIGIBLE) {
+            rows.getChildren().add(paragraph(exerciseText(state), "small"));
+            return;
+        }
+        if (!course.current() || course.activity().paused() || course.activity().syncing()
+                || item.dueAt().filter(clock.instant()::isAfter).isEmpty()) return;
+        var authorize = button("加入自动处理名单", "仅允许本次处理" + item.title(), "theme", () -> {
+            var accept = new javafx.scene.control.ButtonType("授权一次");
+            var dialog = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.CONFIRMATION,
+                    "仅限已截止、不计分的本次练习。可能用掉最后一次机会。"
+                    + "程序将向 DeepSeek 发送去标识的纯文字题干和选项，费用上限 1 元。"
+                    + "答案完整时自动回填并交卷一次，网页可能自动保存。请在官网核对结果不明的操作。",
+                    javafx.scene.control.ButtonType.CANCEL, accept);
+            dialog.initOwner(scene.getWindow());
+            dialog.setTitle("确认自动处理");
+            dialog.setHeaderText(course.name() + "\n" + item.title());
+            dialog.getDialogPane().setPrefWidth(480);
+            if (dialog.showAndWait().orElse(null) != accept) return;
+            services.runner().query(() -> api.enrollExercise(item), queued -> {
+                if (!Boolean.TRUE.equals(queued)) message("未加入自动处理名单，请核对课程状态。", true);
+            });
+        });
+        authorize.setId("enroll-mooc-exercise");
+        authorize.disableProperty().bind(busy);
+        rows.getChildren().add(authorize);
+    }
+
+    private static String exerciseText(WorkspaceCourses.Exercise status) {
+        return switch (status) {
+            case RUNNING -> "正在后台处理本次练习。";
+            case MANUAL -> "自动处理已停止，未交卷。请到官网核对剩余次数。";
+            case CHECK_PLATFORM -> "操作结果待核对。请查看官网提交记录，程序不会重试。";
+            case COMPLETED -> "本次交卷已获平台记录确认。";
+            default -> throw new IllegalArgumentException();
+        };
+    }
+
+    void exerciseResult(WorkspaceCourses.Exercise status) {
+        message(exerciseText(status), status != WorkspaceCourses.Exercise.COMPLETED);
     }
 
     private Button pauseButton(SourceHealth source) {

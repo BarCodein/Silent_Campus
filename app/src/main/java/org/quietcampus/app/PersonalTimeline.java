@@ -318,6 +318,18 @@ final class PersonalTimeline {
         persist();
     }
 
+    Optional<TaskStore.Snapshot> exerciseTask(RawItem item) {
+        var matches = updates.snapshot().stream().filter(task -> task.status() == Task.Status.OPEN
+                && task.evidence().equals(List.of(item.key())) && !processor.isFollowUp(task)).limit(2).toList();
+        return matches.size() == 1 ? Optional.of(requireCurrent(matches.getFirst())) : Optional.empty();
+    }
+
+    void completeExercise(TaskStore.Snapshot expected) {
+        if (db.tasks().find(expected.task().id()).filter(expected::equals).isPresent()) {
+            new LocalTaskActions(db.tasks()).setStatus(expected.task(), Task.Status.COMPLETED);
+        }
+    }
+
     void apply(WorkspaceCommand.Status command) {
         requireVisible(command.task());
         new LocalTaskActions(db.tasks()).setStatus(command.task(), command.target());

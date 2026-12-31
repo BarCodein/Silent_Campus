@@ -60,6 +60,7 @@ final class PersonalHost implements WorkspaceHost {
     private static final String COURSE_OPT_IN = "practice.courses.v1";
     interface Screen extends PersonalReminders.Sink {
         void publish(WorkspaceSnapshot snapshot);
+        default void exercise(WorkspaceCourses.Exercise result) {}
     }
 
     private final java.util.concurrent.ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(
@@ -184,6 +185,7 @@ final class PersonalHost implements WorkspaceHost {
             public void publish(WorkspaceSnapshot value) { handle.publish(value); }
             public void task(String id, UUID task) { handle.notifyUrgent(id, task); }
             public void message(String id, ItemKey key) { handle.notifyUrgent(id, key); }
+            public void exercise(WorkspaceCourses.Exercise result) { handle.exerciseResult(result); }
         }));
         return handle;
     }
@@ -225,7 +227,9 @@ final class PersonalHost implements WorkspaceHost {
 
     private WorkspaceSnapshot current() {
         lastConnections = connections();
-        return timeline.snapshot(paused, busy, focus.snapshot(), lastConnections);
+        var snapshot = timeline.snapshot(paused, busy, focus.snapshot(), lastConnections);
+        if (courseActions != null) courseActions.observeExercise(snapshot.items());
+        return snapshot;
     }
 
     private WorkspaceSnapshot publish() {
@@ -448,6 +452,11 @@ final class PersonalHost implements WorkspaceHost {
         private final CourseRequests requests;
         private final SourceKey mooc = CourseConnectorHost.Slot.PUBLIC.source;
         private volatile UUID ownerRequest;
+        private record ExerciseRow(RawItem item, Exercise status) {}
+        private volatile ExerciseRow exerciseRow;
+        private volatile UUID exerciseRequest;
+        private final MoocDelegation history = new MoocDelegation(db, clock,
+                new DeepSeekStudy()::solveExercise, (label, count) -> {});
         private java.util.concurrent.ScheduledFuture<?> expiry;
 
         CourseActions(CourseConnectorHost teaching) {
@@ -461,12 +470,78 @@ final class PersonalHost implements WorkspaceHost {
 
         @Override public boolean supportsOwnerList() { return teaching.supportsOwnerList(); }
 
-        boolean reserved(SourceKey source) { return source.equals(mooc) && ownerRequest != null; }
+        boolean reserved(SourceKey source) {
+            return source.equals(mooc) && (ownerRequest != null || exerciseRequest != null);
+        }
+
+        void observeExercise(List<RawItem> items) {
+            if (exerciseRequest != null) return;
+            var matches = items.stream().filter(MoocDelegation::eligible).limit(2).toList();
+            if (matches.size() != 1 || !teaching.hasPublicExercise()) {
+                exerciseRow = null;
+                return;
+            }
+            var item = matches.getFirst();
+            var previous = exerciseRow;
+            if (previous != null && previous.item().equals(item)) return;
+            Exercise state = history.previous(item).map(result -> Exercise.valueOf(result.name()))
+                    .orElse(Exercise.ELIGIBLE);
+            exerciseRow = new ExerciseRow(item, state);
+        }
+
+        @Override public Exercise exercise(RawItem item) {
+            var row = exerciseRow;
+            return row != null && row.item().equals(item) ? row.status() : Exercise.UNAVAILABLE;
+        }
+
+        @Override public CompletionStage<Boolean> enrollExercise(RawItem item) {
+            return submit(() -> {
+                var id = UUID.randomUUID();
+                if (item == null || !MoocDelegation.eligible(item)) return false;
+                var task = timeline.exerciseTask(item);
+                synchronized (PersonalHost.this) {
+                    if (closing || reserved(mooc) || busy.contains(mooc) || paused.contains(mooc)
+                            || exercise(item) != Exercise.ELIGIBLE || !teaching.hasPublicExercise()
+                            || !clock.instant().isAfter(item.dueAt().orElseThrow())
+                            || db.inbox().state(mooc).status() != SourceState.Status.CURRENT
+                            || !db.inbox().items(mooc).contains(item) || history.previous(item).isPresent()) return false;
+                    exerciseRequest = id;
+                    exerciseRow = new ExerciseRow(item, Exercise.RUNNING);
+                }
+                var permit = new MoocDelegation.Permit(item.key(), item.revision(), clock.instant().plusSeconds(900));
+                CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return teaching.exercise(item, permit, () -> !closing && id.equals(exerciseRequest)
+                                && task.map(t -> db.tasks().find(t.task().id()).filter(t::equals).isPresent()).orElse(true));
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    } catch (InputFailure | RuntimeException | LinkageError unavailable) {
+                        return null;
+                    }
+                }, previews).whenComplete((decision, failure) -> submit(() -> {
+                    if (!id.equals(exerciseRequest)) return null;
+                    exerciseRequest = null;
+                    var result = decision == null ? history.previous(item).orElse(MoocDelegation.Result.MANUAL)
+                            : decision.result();
+                    var status = Exercise.valueOf(result.name());
+                    exerciseRow = new ExerciseRow(item, status);
+                    if (status == Exercise.COMPLETED) task.ifPresent(timeline::completeExercise);
+                    publish();
+                    if (screen != null && (status != Exercise.COMPLETED || decision != null && decision.newReport())) {
+                        screen.exercise(status);
+                    }
+                    return null;
+                }));
+                publish();
+                return true;
+            });
+        }
 
         @Override public CompletionStage<Result<Candidate>> readWithOwner(UUID request,
                                                                           java.util.function.Predicate<String> confirm) {
             synchronized (PersonalHost.this) {
-                if (closing || request == null || confirm == null || !supportsOwnerList() || ownerRequest != null) {
+                if (closing || request == null || confirm == null || !supportsOwnerList() || reserved(mooc)) {
                     return CompletableFuture.completedStage(Result.failed(Problem.UNAVAILABLE));
                 }
                 ownerRequest = request;
@@ -569,11 +644,16 @@ final class PersonalHost implements WorkspaceHost {
 
         void cancelSource(SourceKey source) {
             synchronized (PersonalHost.this) {
-                if (reserved(source)) cancel(ownerRequest);
+                if (source.equals(mooc)) {
+                    if (ownerRequest != null) cancel(ownerRequest);
+                    exerciseRequest = null;
+                    exerciseRow = null;
+                }
                 requests.cancelSource(source);
             }
         }
         void cancelAll() {
+            exerciseRequest = null;
             if (ownerRequest != null) cancel(ownerRequest);
             requests.cancelAll();
         }
