@@ -177,9 +177,73 @@ class MoocOwnerListTest {
                 selection(prior).clock(), Duration.ofSeconds(30)));
     }
 
-    @Test void exerciseIsExplicitAndDoesNotTurnOldHistoryIntoAReceipt() throws Exception {
+    @Test void thirdWeekOnlyReportsBoundDetailsAndCannotStart() throws Exception {
         var prior = read(null);
-        var selected = prior.page().items().stream().filter(i -> i.title().equals("第2周 单元测验")).findFirst().orElseThrow();
+        var items = prior.page().items();
+        var selected = items.stream().filter(i -> i.title().equals("第3周 单元测验")).findFirst().orElseThrow();
+        var assignment = items.stream().filter(i -> i.title().equals("第3周 单元作业")).findFirst().orElseThrow();
+        var match = prior.match();
+        var access = Set.of(CourseConnector.Access.TASKS, CourseConnector.Access.PREVIEW);
+        var binding = new CourseConnector.Binding(SOURCE, "mooc", match.course(), match.group(), access);
+        var other = new CourseConnector.Binding(SOURCE, "mooc", "合成其他课", match.group(), access);
+        var context = new CourseConnector.Context(profile, match.accountLabel(), List.of(binding),
+                selection(prior).clock(), Duration.ofSeconds(30));
+        var wrong = new CourseConnector.Context(profile, match.accountLabel(), List.of(other),
+                selection(prior).clock(), Duration.ofSeconds(30));
+        requests.clear();
+        assertThrows(InputFailure.class, () -> MoocExercise.open(wrong, selected, (k,v) -> fail(), this::serve));
+        assertThrows(InputFailure.class, () -> MoocExercise.open(context, assignment, (k,v) -> fail(), this::serve));
+        var second = items.stream().filter(i -> i.title().equals("第2周 单元测验")).findFirst().orElseThrow();
+        assertThrows(InputFailure.class, () -> MoocExercise.open(context, second, (k,v) -> fail(), this::serve, true));
+        assertTrue(requests.isEmpty());
+        home = "<button onclick=\"window.open('" + CENTER + "#/home/course')\">我的课程</button>";
+        html += """
+                <script>
+                let b=document.querySelector('article[data-quiz-id="3"] button');
+                b.onclick=()=>{b.outerHTML='<p>有效提交次数 0/2 截止后不计分</p><a href="/forbidden">前往作答</a>'};
+                </script>
+                """;
+        var recording = new ArrayList<String>();
+        try (var status = MoocExercise.open(context, selected, (k,v) -> recording.add(k + "=" + v), this::serve)) {
+            assertTrue(recording.containsAll(List.of("ATTEMPTS_KNOWN=1", "USED=0", "TOTAL=2", "REMAINING=2",
+                    "SCORE_KNOWN=1", "NO_SCORE_HINT=1", "DETAIL_VERIFIED=1")));
+            assertTrue(status.supportedActions().isEmpty());
+            assertTrue(status.locate(selected).isEmpty());
+            assertThrows(InputFailure.class, () -> status.begin(() -> fail()));
+            var request = new ActionOutput.Request(UUID.randomUUID(), selected.key(), "mooc.quiz.submit", Map.of());
+            assertEquals(ActionOutput.Outcome.REJECTED, status.execute(request));
+        }
+        assertEquals(List.of(HOME, CENTER, PANEL, LIST), requests);
+    }
+
+    @Test void thirdWeekAndScoringRequireExplicitEvidence() throws Exception {
+        for (String title : List.of("第三周 单元测试", "第３周：单元测验", "第 3 周　单元 测试"))
+            assertTrue(MoocExercise.thirdWeek(title));
+        for (String title : List.of("第十三周单元测验", "第3周单元作业", "第3周单元测试补考", "第二周单元测验"))
+            assertFalse(MoocExercise.thirdWeek(title));
+        assertEquals(-1, MoocExercise.Details.parse("测验已关闭").used());
+        assertEquals(MoocExercise.Scoring.UNGRADED, MoocExercise.scoring("不再计入课程总成绩"));
+        assertEquals(MoocExercise.Scoring.GRADED, MoocExercise.scoring("本次计入课程成绩"));
+        for (String hint : List.of("已截止", "不计入排名", "不计分，仍计分", "是否计入成绩"))
+            assertEquals(MoocExercise.Scoring.UNKNOWN, MoocExercise.scoring(hint));
+        for (String hint : List.of("限时", "倒计时", "已有草稿", "诚信声明", "签署", "仍计分", "将计入总分", "继续作答")) {
+            String visible = "有效提交次数 1/2 截止后不计分 " + hint;
+            assertFalse(MoocExercise.thirdEligible(MoocExercise.Details.parse(visible), visible));
+        }
+    }
+
+    @Test void exerciseIsExplicitAndDoesNotTurnOldHistoryIntoAReceipt() throws Exception {
+        exerciseLifecycle(2);
+    }
+
+    @Test void thirdWeekNeedsAnExplicitAttemptAndFreshReceipt() throws Exception {
+        exerciseLifecycle(3);
+    }
+
+    private void exerciseLifecycle(int week) throws Exception {
+        var prior = read(null);
+        String title = "第" + week + "周 单元测验";
+        var selected = prior.page().items().stream().filter(i -> i.title().equals(title)).findFirst().orElseThrow();
         try (var unused = background(prior)) {
             assertTrue(requests.isEmpty());
         }
@@ -190,29 +254,30 @@ class MoocOwnerListTest {
                 selection(prior).clock(), Duration.ofSeconds(30));
         html += """
                 <script>
-                let b=document.querySelector('article[data-quiz-id="2"] button');
+                let b=document.querySelector('article[data-quiz-id="%d"] button');
                 b.onclick=()=>{b.outerHTML='<p>有效提交次数 1/2 截止后不计分</p><a target="_blank" href="/attempt">前往作答</a>'};
                 </script>
-                """;
+                """.formatted(week);
         var recording = new ArrayList<String>();
         try (var session = MoocExercise.open(context, selected, (k,v) -> recording.add(k + "=" + v), route -> {
             if (!route.request().url().equals(HOME + "attempt")) { serve(route); return; }
             route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody("""
-                    <script>window.webUser={id:1}</script><h1>第2周 单元测验</h1>共1题
+                    <script>window.webUser={id:1}</script><h1>%s</h1>共1题
                     <section><div class="j-title j-richTxt">合成题干</div><ul>
                     <li><input type=radio name=r><span class=f-richEditorText>甲</span></li>
                     <li><input type=radio name=r><span class=f-richEditorText>乙</span></li>
                     <li><input type=radio name=r><span class=f-richEditorText>丙</span></li>
                     <li><input type=radio name=r><span class=f-richEditorText>丁</span></li></ul></section>
                     <button>提交</button>
-                    """));
-        })) {
+                    """.formatted(title)));
+        }, week == 3)) {
             assertTrue(session.locate(selected).isEmpty());
             assertTrue(recording.contains("REMAINING=1"));
             session.begin(() -> {});
             assertTrue(recording.contains("NEW_TABS=1"));
             assertTrue(recording.contains("ATTEMPT_WAIT=1"));
             assertTrue(recording.contains("ATTEMPT_OWNER=1"));
+            assertTrue(recording.containsAll(List.of("ATTEMPT_TITLE=1", "ATTEMPT_VISIBLE_RADIOS=4", "ATTEMPT_MEDIA=0")));
             assertThrows(InputFailure.class, () -> session.begin(() -> fail()));
             var sheet = session.read(session.locate(selected).orElseThrow());
             var q = sheet.questions().getFirst();

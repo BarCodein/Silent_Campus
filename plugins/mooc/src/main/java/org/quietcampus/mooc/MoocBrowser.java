@@ -115,7 +115,7 @@ final class MoocBrowser implements Pages {
         return true;
     }
 
-    private static boolean challengeVisible(Page page) {
+    static boolean challengeVisible(Page page) {
         return page.getByText(Pattern.compile("^(安全验证|请完成安全验证|请完成验证|滑动验证|拖动滑块完成验证)$"))
                 .filter(new Locator.FilterOptions().setVisible(true)).count() > 0;
     }
@@ -225,7 +225,7 @@ final class MoocBrowser implements Pages {
                 .filter(new Locator.FilterOptions().setVisible(true));
     }
 
-    private static boolean login(Page page) {
+    static boolean login(Page page) {
         return page.getByText(Pattern.compile("^登录\\s*[|/]\\s*注册$"))
                 .filter(new Locator.FilterOptions().setVisible(true)).count() > 0
                 || named(page, AriaRole.BUTTON, "登录/注册").count() > 0;
@@ -1121,21 +1121,27 @@ final class MoocBrowser implements Pages {
         verifyCourse(binding, true);
     }
 
+    boolean attemptDestination(Page attempt, Binding b) {
+        String address = attempt.url();
+        if (!restoring || offering == null || !offering.group().equals(b.group())
+                || attempt.context() != browser || !address.startsWith(HOME)
+                || address.toLowerCase(Locale.ROOT).contains("spoc")) return false;
+        var uri = URI.create(address);
+        if (uri.getRawPath().startsWith("/mooc/learn/")
+                && !uri.getRawPath().startsWith("/mooc/learn/" + offering.slug() + "/")) return false;
+        for (String parameter : Objects.toString(uri.getRawQuery(), "").split("&")) {
+            if (parameter.startsWith("tid=") || parameter.startsWith("termId="))
+                if (!parameter.substring(parameter.indexOf('=') + 1).equals(offering.termId())) return false;
+        }
+        return true;
+    }
+
     void verifyAttempt(Page attempt, Binding b) throws InputFailure, InterruptedException {
-        require(restoring && offering != null && offering.group().equals(b.group())
-                && attempt.context() == browser && attempt.url().startsWith(HOME)
-                && !attempt.url().toLowerCase(Locale.ROOT).contains("spoc"));
+        require(attemptDestination(attempt, b));
         verify(center);
         require(original.equals(currentDirectory()) && !challenge(attempt));
         verify(attempt);
-        require(MoocIdentity.ownerMarker(attempt, original.account()) == 1);
-        var uri = URI.create(attempt.url());
-        if (uri.getRawPath().startsWith("/mooc/learn/"))
-            require(uri.getRawPath().startsWith("/mooc/learn/" + offering.slug() + "/"));
-        for (String parameter : Objects.toString(uri.getRawQuery(), "").split("&")) {
-            if (parameter.startsWith("tid=") || parameter.startsWith("termId="))
-                require(parameter.substring(parameter.indexOf('=') + 1).equals(offering.termId()));
-        }
+        require(MoocIdentity.ownerMarker(attempt, original.account()) == 1 && attemptDestination(attempt, b));
     }
 
     Page receiptList(Binding b) throws InputFailure, InterruptedException {

@@ -58,6 +58,40 @@ class MoocQuestionFragmentsTest {
         if (driver != null) driver.close();
     }
 
+    @Test void attemptWaitSeparatesHiddenNativeInputsFromVisibleChoicesAndFrames() {
+        try (var offline = new OfflinePage("""
+                <div class="j-title j-richTxt">合成题干<svg></svg></div>
+                <label><input type=radio hidden>甲</label><input type=radio hidden id=b><label for=b>乙</label>
+                <input type=radio hidden><iframe srcdoc="<input type=radio>"></iframe>
+                """)) {
+            var page = offline.page;
+            assertEquals(0, page.locator("input[type=radio]:visible").count());
+            assertEquals(MoocExercise.Arrival.READY, MoocExercise.arrival(page));
+            var counts = new java.util.HashMap<String, Integer>();
+            MoocExercisePaper.describe(page, "", counts::put);
+            assertEquals(3, counts.get("RADIOS"));
+            assertEquals(0, counts.get("VISIBLE_RADIOS"));
+            assertEquals(2, counts.get("HIDDEN_LABELED"));
+            assertEquals(1, counts.get("FRAMES"));
+            assertEquals(1, counts.get("MEDIA"));
+            assertEquals(0, page.locator(":checked").count());
+            page.setContent("<button>登录/注册</button>");
+            assertEquals(MoocExercise.Arrival.LOGIN, MoocExercise.arrival(page));
+            page.setContent("<dialog open>确认</dialog>");
+            assertEquals(MoocExercise.Arrival.DIALOG, MoocExercise.arrival(page));
+            page.setContent("<p>安全验证</p><input type=radio>");
+            assertEquals(MoocExercise.Arrival.CHALLENGE, MoocExercise.arrival(page));
+            page.setContent("<iframe></iframe>");
+            assertEquals(MoocExercise.Arrival.WAIT, MoocExercise.arrival(page));
+            for (String blocker : List.of("本次计分", "诚信承诺", "限时作答", "<iframe></iframe>")) {
+                page.setContent("<h1>合成标题</h1>" + blocker);
+                var paper = new MoocExercisePaper(page, QUIZ_TARGET, "合成标题", (k,v) -> fail());
+                invalid(paper::verifyDocument);
+            }
+            assertEquals(0, offline.requests.get());
+        }
+    }
+
     @Test void commonFixturePreservesQuestionOrderStableIdsAndExactPlainText() throws Exception {
         try (var offline = new OfflinePage(COMMON_QUIZ)) {
             var sheet = MoocQuestionFragments.read(offline.page, QUIZ_TARGET);

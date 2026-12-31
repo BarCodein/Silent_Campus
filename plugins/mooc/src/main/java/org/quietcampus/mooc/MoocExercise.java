@@ -23,10 +23,13 @@ import static org.quietcampus.mooc.MoocConnector.*;
 public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoCloseable {
     private static final SourceKey SOURCE = new SourceKey("mooc", "courses", "mooc");
     private static final Pattern COUNT = Pattern.compile("有效提交次数[：:]?(\\d{1,5})/(\\d{1,5})(?!\\d)");
-    private static final Pattern WEEK = Pattern.compile("第\\s*[二2２]\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
+    private static final Pattern SECOND = Pattern.compile("第\\s*[二2２]\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
+    private static final Pattern THIRD = Pattern.compile("第\\s*[三3３]\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
     private final Context context;
     private final Binding binding;
     private final RawItem selected;
+    private enum Mode { SECOND_ATTEMPT, THIRD_STATUS, THIRD_ATTEMPT }
+    private final Mode mode;
     private final BiConsumer<String, Integer> sink;
     private final MoocBrowser browser;
     private Page list;
@@ -47,10 +50,12 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     private Outcome outcome = Outcome.UNKNOWN;
     private boolean closed;
 
-    private MoocExercise(Context context, RawItem selected, BiConsumer<String, Integer> sink, MoocBrowser browser) {
+    private MoocExercise(Context context, RawItem selected, BiConsumer<String, Integer> sink, MoocBrowser browser,
+                         Mode mode) {
         this.context = context;
         this.binding = context.bindings().getFirst();
         this.selected = selected;
+        this.mode = mode;
         this.sink = sink;
         this.browser = browser;
     }
@@ -62,6 +67,18 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
 
     static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics,
                              MoocBrowser.Replay replay) throws InputFailure, InterruptedException {
+        return open(context, selected, diagnostics, replay, false);
+    }
+
+    /** A separately authorized command. Opening never starts an attempt. */
+    public static MoocExercise openThirdWeekAttempt(Context context, RawItem selected,
+                                                     BiConsumer<String, Integer> diagnostics)
+            throws InputFailure, InterruptedException {
+        return open(context, selected, diagnostics, null, true);
+    }
+
+    static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics,
+                             MoocBrowser.Replay replay, boolean thirdAttempt) throws InputFailure, InterruptedException {
         require(context != null && selected != null && diagnostics != null && context.bindings().size() == 1);
         var b = context.bindings().getFirst();
         require(b.source().equals(SOURCE) && b.section().equals("mooc") && b.course().contains("近代物理")
@@ -70,8 +87,12 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 && b.access().contains(Access.TASKS)
                 && Set.of(Access.TASKS, Access.PREVIEW).containsAll(b.access()));
         require(selected.key().source().equals(SOURCE) && selected.kind() == RawItem.Kind.QUIZ
-                && selected.revision() > 0 && selected.dueAt().isPresent() && secondWeek(selected.title()));
-        var session = new MoocExercise(context, selected, diagnostics, MoocBrowser.restore(replay));
+                && selected.revision() > 0 && selected.dueAt().isPresent()
+                && (secondWeek(selected.title()) || thirdWeek(selected.title())));
+        require(!thirdAttempt || thirdWeek(selected.title()) && b.access().contains(Access.PREVIEW));
+        Mode mode = thirdAttempt ? Mode.THIRD_ATTEMPT :
+                thirdWeek(selected.title()) ? Mode.THIRD_STATUS : Mode.SECOND_ATTEMPT;
+        var session = new MoocExercise(context, selected, diagnostics, MoocBrowser.restore(replay), mode);
         session.check();
         acquire(context.profile());
         boolean ready = false;
@@ -91,6 +112,10 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     static boolean secondWeek(String title) {
         return Normalizer.normalize(title, Normalizer.Form.NFKC)
                 .replaceAll("[\\p{Z}\\s:·、._-]+", "").matches("第[二2]周单元(?:测试|测验)");
+    }
+
+    static boolean thirdWeek(String title) {
+        return title.matches("(?U)" + THIRD.pattern());
     }
 
     private void check() throws InterruptedException, InputFailure {
@@ -114,7 +139,10 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
 
     private Details inspectRow(boolean receipt) throws InterruptedException, InputFailure {
         check();
-        row = MoocBrowser.blocks(list, false).filter(new Locator.FilterOptions().setHasText(WEEK));
+        boolean statusOnly = mode == Mode.THIRD_STATUS;
+        require(!statusOnly || !receipt);
+        row = MoocBrowser.blocks(list, false).filter(new Locator.FilterOptions().setHasText(
+                mode == Mode.SECOND_ATTEMPT ? SECOND : THIRD));
         log("WEEK_MATCHES", row.count());
         require(row.count() == 1);
         try (var a = MoocAssessmentRows.single(list, row); var b = MoocAssessmentRows.single(list, row)) {
@@ -143,15 +171,16 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         require(row.innerText().strip().lines().findFirst().orElse("").strip().equals(selected.title()));
         control.click(new Locator.ClickOptions().setTimeout(5000));
         log("DETAIL_CLICK", 1);
-        list.waitForCondition(() -> !expand.isVisible() && row.count() == 1 && !row.innerText().contains("正在读取")
+        list.waitForCondition(() -> dialog || !expand.isVisible() && row.count() == 1 && !row.innerText().contains("正在读取")
                         && (row.innerText().contains("有效提交次数") || row.innerText().contains("前往作答")
-                        || row.innerText().contains("测验已关闭")),
+                        || row.innerText().contains("测验已关闭") || statusOnly && button("收起详情").isVisible()),
                 new Page.WaitForConditionOptions().setTimeout(9000));
+        require(!dialog);
         browser.verifyExercise(binding);
         require(row.count() == 1 && row.innerText().strip().lines().findFirst().orElse("").strip().equals(selected.title()));
         String visible = row.innerText();
         var detail = Details.parse(visible);
-        if (!receipt) verifiedRow = MoocSnapshot.hash(visible);
+        if (!receipt && !statusOnly) verifiedRow = MoocSnapshot.hash(visible);
         log("PAST_DUE", context.clock().instant().isAfter(selected.dueAt().orElseThrow()) ? 1 : 0);
         log("ATTEMPTS_KNOWN", detail.used >= 0 ? 1 : 0);
         if (detail.used >= 0) {
@@ -159,7 +188,15 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             log("TOTAL", detail.total);
             log("REMAINING", detail.total - detail.used);
         }
-        log("NO_SCORE_HINT", detail.noScore ? 1 : 0);
+        if (mode != Mode.SECOND_ATTEMPT) {
+            var scoring = scoring(visible);
+            log("SCORE_KNOWN", scoring == Scoring.UNKNOWN ? 0 : 1);
+            if (scoring != Scoring.UNKNOWN) log("NO_SCORE_HINT", scoring == Scoring.UNGRADED ? 1 : 0);
+        } else log("NO_SCORE_HINT", detail.noScore ? 1 : 0);
+        if (statusOnly) {
+            log("DETAIL_VERIFIED", 1);
+            return detail;
+        }
         log("TIMER_HINT", detail.timer ? 1 : 0);
         log("AUTOSAVE_HINT", detail.autoSave ? 1 : 0);
         log("COMMITMENT_HINT", detail.commitment ? 1 : 0);
@@ -173,6 +210,21 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
 
     private Locator button(String name) {
         return row.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName(name).setExact(true));
+    }
+
+    enum Scoring { UNKNOWN, GRADED, UNGRADED }
+
+    static Scoring scoring(String visible) {
+        // A missing hint, conflicting hints and an exclusion from rankings prove nothing about grades.
+        String text = visible.replaceAll("[\\s\\p{Z}]+", "");
+        if (text.matches(".*(?:是否|可能|未必|并非|不是|不能保证).{0,8}(?:计分|计入|算分|纳入|成绩).*")) return Scoring.UNKNOWN;
+        String negative = "不(?:再)?(?:参与计分|计分|算分|记录成绩|影响成绩|(?:计入|纳入)(?:本次|该次|课程|最终|总|本课程|本课|测验|测试)*(?:成绩|得分|分数|总分|评分))";
+        String rest = text.replaceAll(negative, "");
+        boolean ungraded = !rest.equals(text);
+        boolean graded = rest.matches(".*(?:计入|纳入|计分|算分|记录成绩|影响成绩).*");
+        if (rest.matches(".*不(?:计入|纳入).*")) return Scoring.UNKNOWN;
+        if (graded == ungraded) return Scoring.UNKNOWN;
+        return graded ? Scoring.GRADED : Scoring.UNGRADED;
     }
 
     record Details(int used, int total, boolean noScore, boolean timer, boolean autoSave, boolean commitment) {
@@ -205,17 +257,24 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 && text.matches(".*(?:不计分|不算分|不再计分|不记录成绩|不影响成绩|不(?:再)?(?:计入|纳入).{0,12}(?:成绩|分数|得分|评分|总分)).*");
     }
 
+    static boolean thirdEligible(Details detail, String visible) {
+        return eligible(detail, visible) && scoring(visible) == Scoring.UNGRADED
+                && !visible.replaceAll("[\\s\\p{Z}]+", "").matches(
+                        ".*(?:计时|限时|剩余时间|继续作答|恢复作答|已有答案|已作答|承诺|签署|同意|计入考核).*");
+    }
+
     /** Explicit single-use command, separate from passive discovery. The host must have
      * reserved this start and obtained consent even for the last remaining attempt. */
     public void begin(Runnable startGuard) throws InputFailure, InterruptedException {
         check();
-        require(!started && startGuard != null && binding.access().contains(Access.PREVIEW));
+        require(mode != Mode.THIRD_STATUS && !started && startGuard != null && binding.access().contains(Access.PREVIEW));
         started = true;
         try {
             browser.verifyExercise(binding);
             var visible = row.innerText();
             require(verifiedRow.equals(MoocSnapshot.hash(visible)) && initial.equals(Details.parse(visible)));
-            boolean eligible = eligible(initial, visible) && context.clock().instant().isAfter(selected.dueAt().orElseThrow());
+            boolean eligible = context.clock().instant().isAfter(selected.dueAt().orElseThrow())
+                    && (mode == Mode.THIRD_ATTEMPT ? thirdEligible(initial, visible) : eligible(initial, visible));
             log("ELIGIBLE", eligible ? 1 : 0);
             require(eligible && !dialog);
             var entry = entry();
@@ -231,6 +290,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             check();
             startGuard.run();
             check();
+            browser.verifyExercise(binding);
             require(!dialog && verifiedRow.equals(MoocSnapshot.hash(row.innerText())) && location.equals(list.url()));
             log("START_ISSUED", 1);
             entry.click(new Locator.ClickOptions().setTimeout(6000));
@@ -247,14 +307,13 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             attempt = added.isEmpty() ? list : added.getFirst();
             if (attempt != list) {
                 var opener = attempt.opener();
+                log("OPENER_PRESENT", opener == null ? 0 : 1);
                 log("OPENER_MATCH", opener == list ? 1 : 0);
                 require(opener == null || opener == list);
             }
             require(attempt != list || !attempt.url().equals(location));
             awaitAttempt();
             log("ATTEMPT_ARRIVAL", 1);
-            verifyAttempt();
-            log("ATTEMPT_OWNER", 1);
             var alias = new Target(selected.key(), selected.revision(), "active." + UUID.randomUUID());
             var live = new MoocExercisePaper(attempt, alias, selected.title(), this::log);
             live.verifyDocument();
@@ -268,35 +327,66 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         }
     }
 
+    enum Arrival { WAIT, CHALLENGE, LOGIN, DIALOG, READY }
+
+    static Arrival arrival(Page page) {
+        if (MoocBrowser.challengeVisible(page)) return Arrival.CHALLENGE;
+        if (MoocBrowser.login(page)) return Arrival.LOGIN;
+        if (page.locator("dialog:visible,[role=dialog]:visible,[aria-modal=true]:visible,.m-dialog:visible").count() > 0)
+            return Arrival.DIALOG;
+        if (page.locator("[aria-busy=true]:visible,.loading:visible").count() > 0) return Arrival.WAIT;
+        // An active form can use styled labels instead of visible native inputs.
+        // This only ends the wait. It grants no read or write capability.
+        return page.locator(".j-title .j-richTxt:visible,.j-title.j-richTxt:visible").count() > 0
+                && page.locator("input[type=radio],input[type=checkbox],textarea:visible,[role=radio]:visible").count() > 0
+                ? Arrival.READY : Arrival.WAIT;
+    }
+
     private void awaitAttempt() throws InputFailure, InterruptedException {
         log("ATTEMPT_WAIT", 1);
+        boolean timedOut = false;
+        var signal = new Arrival[]{Arrival.WAIT};
         try {
-            attempt.waitForCondition(() -> dialog || attempt.isClosed() || !attempt.url().equals("about:blank")
-                            && (!attempt.url().startsWith("https://www.icourse163.org/")
-                            || attempt.locator("input[type=radio]:visible,dialog:visible,[role=dialog]:visible,"
-                                    + "[aria-modal=true]:visible,.m-dialog:visible").count() > 0),
-                    new Page.WaitForConditionOptions().setTimeout(16000));
+            attempt.waitForCondition(() -> {
+                if (dialog || attempt.isClosed() || Thread.currentThread().isInterrupted()) return true;
+                if ("about:blank".equals(attempt.url())) return false;
+                if (!browser.attemptDestination(attempt, binding)) return true;
+                signal[0] = arrival(attempt);
+                if (signal[0] == Arrival.READY)
+                    return Boolean.TRUE.equals(attempt.evaluate("() => window.webUser != null"));
+                return signal[0] != Arrival.WAIT;
+            }, new Page.WaitForConditionOptions().setTimeout(16000));
         } catch (com.microsoft.playwright.TimeoutError timeout) {
+            timedOut = true;
             log("ATTEMPT_TIMEOUT", 1);
-            if ("about:blank".equals(attempt.url())) log("ATTEMPT_BLANK", 1);
-            else {
-                // No second click or reload. Only count controls on a verified target.
-                browser.verifyAttempt(attempt, binding);
-                log("TIMEOUT_OWNER", 1);
-                require(attempt.getByText(selected.title()).first().isVisible());
-                log("TIMEOUT_TITLE", 1);
-                log("TIMEOUT_PROMPTS", attempt.locator(".j-title .j-richTxt:visible,.j-title.j-richTxt:visible").count());
-                log("TIMEOUT_RADIOS", attempt.locator("input[type=radio]").count());
-                log("TIMEOUT_CHECKBOXES", attempt.locator("input[type=checkbox]:visible").count());
-                log("TIMEOUT_FRAMES", attempt.locator("iframe:visible").count());
-            }
-            throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
         }
+        check();
         if (attempt.isClosed()) log("ATTEMPT_CLOSED", 1);
         require(!attempt.isClosed() && !dialog);
+        if ("about:blank".equals(attempt.url())) log("ATTEMPT_BLANK", 1);
         boolean official = attempt.url().startsWith("https://www.icourse163.org/");
         log("ATTEMPT_OFFICIAL", official ? 1 : 0);
-        require(official);
+        boolean destination = official && browser.attemptDestination(attempt, binding);
+        log("ATTEMPT_DESTINATION", destination ? 1 : 0);
+        require(destination);
+        var state = signal[0];
+        if (state != Arrival.WAIT) log("ATTEMPT_" + state.name(), 1);
+        if (state == Arrival.LOGIN) throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+        require(state != Arrival.CHALLENGE && state != Arrival.DIALOG);
+        String prefix = timedOut ? "TIMEOUT_" : "ATTEMPT_";
+        log(prefix + "MARKER_PRESENT", Boolean.TRUE.equals(attempt.evaluate("() => window.webUser != null")) ? 1 : 0);
+        try {
+            verifyAttempt();
+        } catch (InputFailure failure) {
+            log(prefix + "OWNER", 0);
+            throw failure;
+        }
+        log(prefix + "OWNER", 1);
+        boolean title = MoocExercisePaper.matchesTitle(attempt, selected.title());
+        log(prefix + "TITLE", title ? 1 : 0);
+        require(title);
+        MoocExercisePaper.describe(attempt, prefix, this::log);
+        available(!timedOut && state == Arrival.READY);
     }
 
     private void verifyAttempt() throws InputFailure, InterruptedException {
@@ -311,7 +401,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     @Override public Origin origin() { return Origin.LIVE; }
     @Override public int apiMajor() { return API_MAJOR; }
     @Override public Set<String> supportedActions() {
-        return closed ? Set.of() : Set.of("mooc.quiz.fill", "mooc.quiz.submit");
+        return closed || mode == Mode.THIRD_STATUS ? Set.of() : Set.of("mooc.quiz.fill", "mooc.quiz.submit");
     }
 
     @Override public Optional<Target> locate(RawItem item) throws InputFailure, InterruptedException {

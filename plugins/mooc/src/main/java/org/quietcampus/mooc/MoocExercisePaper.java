@@ -32,13 +32,45 @@ final class MoocExercisePaper {
         this.title = title;
     }
 
+    static boolean matchesTitle(Page page, String title) {
+        return Boolean.TRUE.equals(page.evaluate("""
+                title => {
+                    const norm = s => s.normalize('NFKC').replace(/[\\s:·、._-]+/g,'');
+                    return norm(document.body.innerText).includes(norm(title));
+                }
+                """, title));
+    }
+
+    // Only on the verified, titled top-level document. Never enter a frame or return text or attributes.
+    static void describe(Page page, String prefix, BiConsumer<String, Integer> log) {
+        var counts = (Map<?, ?>) page.evaluate("""
+                () => {
+                    const nodes = s => [...document.querySelectorAll(s)];
+                    const visible = e => e.getClientRects().length && !e.closest('[hidden],[inert],[aria-hidden=true]')
+                        && e.checkVisibility({checkVisibilityCSS:true, checkOpacity:true});
+                    const count = s => nodes(s).filter(visible).length;
+                    const radios = nodes('input[type=radio]');
+                    const hidden = radios.filter(r=>!visible(r));
+                    return {PROMPTS:count('.j-title .j-richTxt,.j-title.j-richTxt'), RADIOS:radios.length,
+                        VISIBLE_RADIOS:radios.length-hidden.length, DISABLED_RADIOS:radios.filter(r=>r.matches(':disabled')).length,
+                        HIDDEN_LABELED:hidden.filter(r=>[...r.labels].some(l=>l.control===r && visible(l))).length,
+                        ROLE_RADIOS:count('[role=radio]'), CHECKBOXES:count('input[type=checkbox],[role=checkbox]'),
+                        EDITORS:count('textarea,[contenteditable=true]'), FRAMES:count('iframe'),
+                        MEDIA:nodes(':is(.j-title,.f-richEditorText) :is(img,svg,canvas,math)').length};
+                }
+                """);
+        counts.forEach((k,v) -> log.accept(prefix + k, ((Number) v).intValue()));
+    }
+
     private static final String CHECK = """
             (doc, title) => {
                 const norm = s => s.normalize('NFKC').replace(/[\\s:·、._-]+/g,'');
                 const text = norm(document.body.innerText);
                 return doc === document && text.includes(norm(title)) &&
-                    !/诚信承诺|本人承诺|本人同意|学术诚信|诚信声明|承诺书|签署|我已阅读|缴费|剩余时间|倒计时|自动交卷|自动提交|开始计时|安全验证/.test(text)
-                    && !document.querySelector('input[type=checkbox],textarea,[contenteditable=true],[role=checkbox]');
+                    !/承诺|本人同意|学术诚信|诚信声明|签署|我已阅读|缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证|草稿|已作答[1-9]/.test(text)
+                    && !/(?<!不)(?<!不再)(计入|纳入|计分|算分|影响成绩|记录成绩)/.test(text)
+                    && !document.querySelector('input[type=checkbox],textarea,[contenteditable=true],[role=checkbox],[role=radio]:not(input[type=radio])')
+                    && ![...document.querySelectorAll('iframe')].some(f=>f.getClientRects().length && f.checkVisibility());
             }
             """;
 
