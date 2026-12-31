@@ -70,6 +70,40 @@ class MoocDirectoryTest {
         return USER + ACCOUNT + TAB + "<main id=list>" + cards + "</main>";
     }
 
+    // Build the inner links after HTML parsing, as the client-rendered panel does.
+    static String panel(String term) {
+        return """
+                <div class=course-card-wrapper><div class=box>
+                  <a class=j-course-card-box target=_blank
+                     onclick="window.open(event.target.matches('.title span.text') ? '/learn/sample?tid=7' : '/forbidden')">
+                    <div class=img><img width=24 height=24 alt=合成近代物理></div>
+                    <div class=body>
+                      <div class=common-info-wrapper>
+                        <div class=title><div class=text><span class=text>合成近代物理</span></div></div>
+                        <div class=school><i>合成学校</i></div>
+                      </div>
+                      <div class=personal-info>
+                        <div class=course-progress><div class=status>
+                          <div class=text><i>查看进度</i></div><div class=score><i></i></div>
+                        </div></div>
+                        <div class=course-status>2027年1月1日学期结束</div>
+                        @term@
+                      </div>
+                    </div>
+                  </a>
+                </div></div>
+                <script>
+                  for (const marker of document.currentScript.previousElementSibling.querySelectorAll('i')) {
+                      const action=document.createElement('a');
+                      action.setAttribute('href',marker.closest('.score') ? '/learn/elsewhere?tid=8' : '/forbidden');
+                      action.textContent=marker.textContent;
+                      action.style='display:inline-block;width:12px;height:12px';
+                      marker.replaceWith(action);
+                  }
+                </script>
+                """.replace("@term@", term);
+    }
+
     private void fulfill(Route route) {
         String url = route.request().url();
         if (url.equals(HOME) && abortHome) {
@@ -111,6 +145,29 @@ class MoocDirectoryTest {
         assertEquals(1, counts.get("CLOSE"));
         assertFalse(counts.containsKey("DETAIL"));
         assertFalse(counts.containsKey("BLOCK_DOCUMENT"));
+    }
+
+    @Test void publicCourseFragmentRequiresTheExactOwnedCenter() throws Exception {
+        String approved = HOME + CENTER + "#/home/course";
+        assertTrue(MoocBrowser.homeAddress(approved, true));
+        assertFalse(MoocBrowser.homeAddress(approved, false));
+        for (String fragment : List.of("", "#/home", "#/course", "#/learn", "#/myCourse/")) {
+            assertTrue(MoocBrowser.homeAddress(HOME + CENTER + fragment, true));
+        }
+        for (String invalid : List.of(approved + "/", approved + "s", approved + "?next=1",
+                approved + "/other", approved.replace("/home/", "/home%2F"),
+                approved.replace("/course", "/%63ourse"),
+                approved.replace("#/home", "#/spoc"), approved.replace("www.", "other."),
+                approved.replace("https:", "http:"), approved.replace("home.htm", "personal.htm"),
+                approved.replace("userId=1", "userId=0"), approved.replace("userId=1", "userId=1&userId=1"),
+                approved.replace("userId=1", "userId=1&next=1"), approved.replace("?userId=1", ""))) {
+            assertFalse(MoocBrowser.homeAddress(invalid, true), invalid);
+        }
+        home = home.replace(CENTER, CENTER + "#/home/course");
+        smoke();
+        assertEquals(List.of(HOME, HOME + CENTER), requests);
+        // The browser retains the fragment locally. A script can still change it after a valid request.
+        rejected(directory(CARD) + "<script>location.hash='/home/courses'</script>", INVALID_DATA);
     }
 
     @Test void smokeIsDirectoryOnlyEvenOnClientCardsAndAmbiguity() throws Exception {
@@ -574,6 +631,66 @@ class MoocDirectoryTest {
         assertEquals(1, counts.get("CLOSE"));
         assertFalse(counts.containsKey("DETAIL"));
         assertFalse(counts.containsKey("TIMEOUT"));
+    }
+
+    @Test void publicPanelOpensOnlyItsTitleAfterAnIndependentTermMatch() throws Exception {
+        home = home.replace(CENTER, CENTER + "#/home/course");
+        center = directory(panel("<span class=term>第1期</span>"));
+        try (var session = open()) {
+            assertEquals(2, session.pull(BINDING.source(), Optional.empty()).items().size());
+            assertEquals(List.of(HOME, HOME + CENTER, HOME + COURSE), requests);
+            assertFalse(counts.containsKey("BLOCK_DOCUMENT"));
+        }
+        rejected(directory(panel("")), INVALID_DATA);
+        assertEquals(1, counts.get("TERM_MISSING"));
+        assertFalse(counts.containsKey("DETAIL"));
+    }
+
+    @Test void rescheduleAfterLoginAndTermFailuresKeepsTheCommittedPeerCursor() throws Exception {
+        var key = BINDING.source();
+        center = directory(panel("<span class=term>第1期</span>"));
+        rows = """
+                <article data-homework-id=7><h4>单元作业</h4>
+                  <div>提交截止时间：2026/12/01 08:00</div><p>本人已提交</p>
+                  <div>互评截止时间：2026/12/05 08:00</div><p>本人未互评</p>
+                </article>
+                """;
+        Optional<String> saved;
+        List<RawItem> before;
+        try (var session = open()) {
+            var first = session.pull(key, Optional.empty());
+            saved = first.nextCursor();
+            before = first.items();
+            assertTrue(saved.isPresent());
+            assertEquals(2, before.size());
+            var validCenter = center;
+            center = validCenter.replace("第1期", "第2期");
+            assertEquals(INVALID_DATA, assertThrows(InputFailure.class, () -> session.pull(key, saved)).reason());
+            assertEquals(1, counts.get("DETAIL"));
+            center = validCenter;
+            String authorized = identity;
+            identity = "<button>登录/注册</button>";
+            assertEquals(LOGIN_REQUIRED, assertThrows(InputFailure.class, () -> session.pull(key, saved)).reason());
+            assertEquals(1, counts.get("RECORDS"));
+            identity = authorized;
+        }
+        rows = rows.replace("12/01", "12/03");
+        try (var session = open()) {
+            var changed = session.pull(key, saved);
+            assertEquals(2, changed.items().size());
+            for (var old : before) {
+                var current = changed.items().stream().filter(i -> i.key().equals(old.key())).findFirst().orElseThrow();
+                if (old.title().endsWith("互评")) {
+                    assertEquals(old, current);
+                    assertEquals(RawItem.Progress.OPEN, current.progress());
+                } else {
+                    assertEquals(2, current.revision());
+                    assertEquals(RawItem.Progress.DONE, current.progress());
+                    assertEquals(Instant.parse("2026-12-03T00:00:00Z"), current.dueAt().orElseThrow());
+                }
+            }
+            assertEquals(changed, session.pull(key, changed.nextCursor()));
+        }
     }
 
     @Test void paginationAppearingDuringFinalRowReadCannotAdvanceTheCursor() throws Exception {

@@ -15,8 +15,18 @@ final class MoocTerm {
             + "|-[0-9]{1,2}-[0-9]{1,2}|/[0-9]{1,2}/[0-9]{1,2}|\\.[0-9]{1,2}\\.[0-9]{1,2})";
     private static final Pattern RANGE = Pattern.compile("^(?:(?:开课时间|学期时间|课程时间|起止日期)\\s*[：:]?\\s*)?"
             + "(" + DATE + ")\\s*(?:至|到|[-~—–～])\\s*(" + DATE + ")$");
+    private static final Pattern END = Pattern.compile(DATE);
 
     private MoocTerm() {}
+
+    // The panel's status shows an end date. It can contradict an interval, never supply one.
+    static void checkEnd(String status, String term, Clock clock) throws InputFailure {
+        var end = END.matcher(status);
+        if (!end.find()) return;
+        LocalDate value = date(end.group());
+        require(!end.find() && !value.isBefore(LocalDate.now(clock)));
+        if (term.contains(" 至 ")) require(term.endsWith(" 至 " + value));
+    }
 
     static String interval(String text, Clock clock) throws InputFailure {
         String result = "";

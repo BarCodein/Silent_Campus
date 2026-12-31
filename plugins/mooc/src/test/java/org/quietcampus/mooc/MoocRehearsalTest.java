@@ -215,6 +215,7 @@ class MoocRehearsalTest {
             invalid(() -> MoocIdentity.read(page, true, Optional.empty(), ignored -> {}));
             assertEquals(2, page.locator(".j-userName").count());
             for (String change : List.of("document.querySelector('a').href='/learn/other?tid=2'",
+                    "location.hash='/home/course/other'",
                     "window.webUser.id=2", "document.querySelector('button').setAttribute('aria-selected','false')",
                     "document.querySelector('button').setAttribute('aria-hidden','true')",
                     "document.querySelector('section').className='pagination'")) {
@@ -223,6 +224,51 @@ class MoocRehearsalTest {
                 var failure = assertThrows(InputFailure.class, () -> MoocBrowser.cards(page, query).unique(query, false),
                         change);
                 assertEquals(InputFailure.Reason.INVALID_DATA, failure.reason());
+            }
+        }
+    }
+
+    @Test void panelControlsCannotSupplyIdentityOrPeriodAndCoversNeedDirectEvidence() throws Exception {
+        try (var context = browser.newContext(new Browser.NewContextOptions().setOffline(true).setAcceptDownloads(false))) {
+            context.route("**/*", r -> r.abort());
+            var page = context.newPage();
+            var query = new org.quietcampus.api.CourseConnector.Selection(java.nio.file.Path.of(".").toAbsolutePath().normalize(),
+                    "mooc", "近代物理", Optional.empty(), Optional.empty(), CLOCK, java.time.Duration.ofSeconds(10));
+            String center = "https://www.icourse163.org/home.htm?userId=1";
+            String owner = "<script>window.webUser={id:1,nickName:'本人'}</script><h2>本人</h2>"
+                    + "<button aria-selected=true>MOOC课程</button>";
+            page.route(center, r -> r.fulfill(new com.microsoft.playwright.Route.FulfillOptions()
+                    .setContentType("text/html; charset=utf-8").setBody(owner)));
+            page.navigate(center + "#/home/course");
+            String range = "<p class=term>2026-09-01 至 2027-01-01</p>";
+            String panel = MoocDirectoryTest.panel(range);
+            page.setContent(owner + panel);
+            assertEquals(4, page.locator("a:visible").count());
+            var parsed = MoocBrowser.cards(page, query).unique(query, false);
+            assertEquals("合成近代物理", parsed.name());
+            assertEquals("2026-09-01 至 2027-01-01", parsed.group());
+            assertEquals("", parsed.link());
+            String cover = "<section><a href='/learn/demo?tid=7'><img width=20 height=20 alt=合成近代物理></a>"
+                    + "<a href='/learn/demo?tid=7'>合成近代物理</a>距学期结束" + range + "</section>";
+            page.setContent(owner + cover);
+            assertEquals("2026-09-01 至 2027-01-01", MoocBrowser.cards(page, query).unique(query, false).group());
+            for (String invalid : List.of(
+                    panel.replace(range, "").replace("查看进度", "第3期"),
+                    panel.replace("class=term", "class=term hidden"),
+                    panel.replace("2027-01-01", "2027-02-01"),
+                    panel.replace(range, "") + "<section>" + range + "</section>",
+                    panel.replace(range, range + "<span class=term>第1期</span>"),
+                    panel.replace("alt=合成近代物理", "alt=其他课"),
+                    panel.replace("class=school", "class=other"),
+                    panel.replace("class=school", "class=j-course-card-box"),
+                    panel.replace(range, "<span class=term>已结束</span>"),
+                    panel.replace("class=box", "class=other"),
+                    panel + panel.replace(range, "<span class=term>第2期</span>"),
+                    cover.replaceFirst("tid=7", "tid=8"), cover.replaceFirst("tid=7", "termId=7"),
+                    cover.replace("?tid=7", ""), cover.replace("<img", "<img hidden"),
+                    cover.replace("<img", "另一门课<img"), cover.replace("<img", "<img onclick='return false'"))) {
+                page.setContent(owner + invalid);
+                invalid(() -> MoocBrowser.cards(page, query).unique(query, false));
             }
         }
     }

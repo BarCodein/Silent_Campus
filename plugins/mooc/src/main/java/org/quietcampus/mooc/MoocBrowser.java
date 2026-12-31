@@ -95,8 +95,15 @@ final class MoocBrowser implements Pages {
 
     private boolean publicCourse() { return query.section().equals("mooc"); }
 
-    private static boolean homeAddress(String url) {
+    private boolean homeAddress(String url) {
+        return homeAddress(url, publicCourse());
+    }
+
+    static boolean homeAddress(String url, boolean primary) {
         if (!url.startsWith(HOME)) return false;
+        if (primary && url.substring(HOME.length()).matches("home\\.htm\\?userId=[1-9][0-9]{0,23}#/home/course")) {
+            return true;
+        }
         return url.equals(HOME) || url.substring(HOME.length()).matches(
                 "(?:home|user|personal)(?:\\.htm|/index\\.htm)?(?:\\?userId=[0-9]+)?"
                         + "(?:#/?(?:home|course|learn|myCourse)?/?)?");
@@ -348,7 +355,7 @@ final class MoocBrowser implements Pages {
         if (!publicCourse()) IDENTITY.emit(sink, 1);
         else require(initialAccount.equals(account(center, query)));
         if (links(center, query.courseHint()).count() > 0) visible(LIST_VISIBLE);
-        original = cards(center, query);
+        original = cards(center, query, this::visible);
         if (publicCourse()) {
             require(initialAccount.equals(original.account()) && active(tab));
             verify(center);
@@ -548,9 +555,15 @@ final class MoocBrowser implements Pages {
     }
 
     static Directory cards(Page center, Selection query) throws InputFailure {
+        return cards(center, query, ignored -> {});
+    }
+
+    private static Directory cards(Page center, Selection query, Consumer<Signal> diagnostics) throws InputFailure {
+        boolean primary = query.section().equals("mooc");
+        // A fragment change does not generate a request for the network guard to inspect.
+        if (primary) require(homeAddress(center.url(), true));
         String owner = account(center, query);
         var tab = category(center, query.section());
-        boolean primary = query.section().equals("mooc");
         verifyTab(center, tab, primary);
         var cards = new ArrayList<Card>();
         var targets = links(center, query.courseHint());
@@ -563,7 +576,7 @@ final class MoocBrowser implements Pages {
                             (!t || document.getElementById(t.getAttribute('aria-controls'))?.contains(e));
                     }
                     """, tab.elementHandle())));
-            String name = link.innerText().strip();
+            String name = (primary ? MoocPublicCard.entry(link) : link).innerText().strip();
             if (!name.contains(query.courseHint())) continue;
             var publicCard = primary ? MoocPublicCard.read(link, query.clock()) : null;
             String info = primary ? publicCard.status() : link.locator("xpath=../..").innerText();
@@ -580,8 +593,10 @@ final class MoocBrowser implements Pages {
                 courseKey(address);
             }
             String label = primary ? publicCard.term() : legacyLabel(link, info.replace(name, ""), address);
-            if (primary) require(!label.isBlank() && name.equals(publicCard.name())
-                    && address.equals(publicCard.address()));
+            if (primary) {
+                if (label.isBlank()) diagnostics.accept(TERM_MISSING);
+                require(!label.isBlank() && name.equals(publicCard.name()) && address.equals(publicCard.address()));
+            }
             cards.add(new Card(name, label, false, address));
         }
         if (primary) {
@@ -589,6 +604,7 @@ final class MoocBrowser implements Pages {
             verifyTab(center, tab, true);
             require(initial.size() == targets.count());
             complete(center);
+            require(homeAddress(center.url(), true));
         }
         return new Directory(owner, query.section(), List.copyOf(cards));
     }
@@ -630,13 +646,17 @@ final class MoocBrowser implements Pages {
             require(publicCourse());
             var target = links(center, card.name()).filter(new Locator.FilterOptions().setHasNotText(
                     Pattern.compile("已结课|已结束")));
-            require(target.count() == 1 && target.innerText().strip().equals(card.name()));
-            String href = target.getAttribute("href");
-            require(href == null || href.isBlank());
+            require(target.count() == 1);
+            var current = MoocPublicCard.read(target, query.clock());
+            var title = MoocPublicCard.entry(target);
+            var node = title.elementHandle();
+            require(current.name().equals(card.name()) && node.innerText().strip().equals(card.name())
+                    && current.term().equals(card.group()) && current.address().isEmpty()
+                    && current.status().contains("学期结束") && !current.status().contains("未开课"));
             check();
             clientCard = true;
             openingCard = true;
-            course = center.waitForPopup(target::click);
+            course = center.waitForPopup(node::click);
             require(!openingCard && expectedCourse != null);
         } else {
             expectedCourse = courseKey(card.link());

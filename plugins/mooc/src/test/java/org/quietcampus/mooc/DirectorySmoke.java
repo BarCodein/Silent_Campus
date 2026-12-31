@@ -23,7 +23,7 @@ public final class DirectorySmoke {
             "BOOTSTRAP_SCRIPT", "STATIC_HOST_UNMATCHED", "OTHER_SOURCE_SCRIPT",
             "PAGE_ERROR", "REDIRECT_BLOCKED", "LOGIN_REDIRECT_BLOCKED", "QUERY_REDIRECT_BLOCKED", "NOT_MODIFIED",
             "HOME_302", "MEMBER_LOGIN_PATH", "OTHER_AUTH_PATH", "CHALLENGE_HINT", "IDENTITY_MISSING", "IDENTITY_AMBIGUOUS",
-            "EMPTY_VISIBLE", "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");
+            "EMPTY_VISIBLE", "TERM_MISSING", "MATCH_COUNT", "ROW_COUNT", "TIMEOUT");
 
     static String diagnosticLine(String key, Integer count) {
         if (key == null || count == null || count < 0 || !DIAGNOSTIC_KEYS.contains(key)) return null;
