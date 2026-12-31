@@ -1,0 +1,10 @@
+manifest	expectedCapable	expectedReason
+capable-sparse.appxmanifest	true	CAPABLE_SPARSE_STATIC_ONLY
+missing-identity.appxmanifest	false	NO_PACKAGE_IDENTITY
+missing-listener-capability.appxmanifest	false	NO_LISTENER_CAPABILITY
+wrong-namespace-listener.appxmanifest	false	CAPABILITY_WRONG_NAMESPACE
+missing-run-full-trust.appxmanifest	false	NO_RUN_FULL_TRUST
+missing-target-device.appxmanifest	false	NO_TARGET_DEVICE_FAMILY
+missing-application.appxmanifest	false	NO_APPLICATION
+missing-external-content.appxmanifest	false	NO_EXTERNAL_LOCATION_CONTENT
+unpackaged.manifest	false	NO_PACKAGE_IDENTITY
