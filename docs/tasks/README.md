@@ -1,5 +1,7 @@
 # 开发任务索引
 
+**[第十六轮验收](../agents/round16/agent-a/REPORT.md)**　第三周实站核对本人、测验标题后，等题面超时。未交卷，扣次未知，不再重试。[授权记录](../agents/round16/README.md) · [双页混排](../research/pen-mix-r16.md) · [字形缓存](../research/pen-cache-r16.md) · [笔迹盲评](../agents/round16/agent-e/REPORT.md)
+
 **[第十五轮验收](../agents/round15/agent-a/REPORT.md)**　MOOC 清单已能自动刷新 6 项测验、6 项作业。第二周测验实站止于新标签页，未交卷，复查有效提交仍为 1/2，禁止自动重开。[授权记录](../agents/round15/README.md) · [双页混排](../research/pen-mix-r15.md) · [字形缓存](../research/pen-cache-r15.md) · [笔迹对照](../research/holograph-r15.md)
 
 **[第十四轮验收](../agents/round14/agent-a/REPORT.md)**　已归档，实站后续见上。[笔画对照](../research/pen-mix-r14.md) · [吞吐与缓存](../research/pen-speed-r14.md) · [Holograph 复现与目录隔离事件](../research/holograph-r14.md)
