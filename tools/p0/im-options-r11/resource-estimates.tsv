@@ -1,0 +1,41 @@
+item	classification	value	unit	status	basis	source_ids	notes
+host_os_best_experience	OFFICIAL_REQUIREMENT	64-bit Windows 10 or higher	-	OFFICIAL	Android Emulator best experience requirements	S01	更高API或更大屏幕可能需要更多
+host_ram_best_experience	OFFICIAL_REQUIREMENT	16	GB	OFFICIAL	Android Emulator best experience requirements	S01	不是本轮实测；低于此值也可能运行但不流畅
+host_disk_best_experience	OFFICIAL_REQUIREMENT	16	GB	OFFICIAL	Android Emulator best experience requirements	S01	更高API或更大屏幕可能需要更多
+studio_plus_emulator_min_ram	OFFICIAL_REQUIREMENT	Studio单独8；Studio+模拟器16	GB	OFFICIAL	Android Studio Windows系统需求	S05	如使用Studio；推荐32GB
+studio_plus_emulator_disk	OFFICIAL_REQUIREMENT	Studio单独8；Studio+模拟器16	GB	OFFICIAL	Android Studio Windows系统需求	S05	推荐32GB以上SSD
+emulator_min_free_disk_at_start	OFFICIAL_REQUIREMENT	5	GB	OFFICIAL	模拟器启动时空闲磁盘检查	S09	启动门槛，不等于完整首次占用
+guest_ram_option_range	OFFICIAL_OPTION_RANGE	1536-8192	MB	OFFICIAL	旧emulator -memory选项范围	S02	不是推荐值；本次D未运行
+windows_commit_behavior	OFFICIAL_BEHAVIOR	requests full guest memory at startup	-	OFFICIAL	Windows启动提交说明	S09	提交容量不等于专用工作集实测
+quick_boot_first_start	OFFICIAL_STATEMENT	first start must cold boot; later starts may load snapshot	-	OFFICIAL	快照文档	S03	首次启动可能需要交互/较长时间
+quick_boot_speed_claim	OFFICIAL_STATEMENT	up to 10	times faster than cold boot	OFFICIAL	快照文档；非本机测量	S03	在快照有效且可加载时；更新会使快照失效
+first_emulator_launch_expectation	OFFICIAL_STATEMENT	might take a minute or so	-	OFFICIAL	模拟器文档	S01	本机未测；不得当作A机耗时
+api37_play_protect_caveat	OFFICIAL_CAVEAT	unpatched API37 may fail Google sign-in and Google apps; update API37 rev5+ or avoid	-	OFFICIAL	模拟器故障排查	S09	建议首个基线用API36或36.1，不用未修补API37
+download_android_cli_windows	OFFICIAL_METADATA	5008024	bytes	OFFICIAL_HEAD_ONLY	Windows Android CLI直接下载HEAD；Last-Modified 2026-12-12	S06,S38	仅读取HEAD，未下载正文或安装；页面未给出CLI版本号
+download_cmdline_tools_latest_windows	OFFICIAL_METADATA	148405829	bytes	OFFICIAL_METADATA	Android SDK repository2-3.xml；cmdline-tools revision 24.0	S36	旧式SDK命令行工具归档；new CLI为另一路径
+download_emulator_windows_current	OFFICIAL_METADATA	452737573	bytes	OFFICIAL_METADATA	Android SDK repository2-3.xml；emulator revision 37.4.5，文件emulator-windows_x64-17302827.zip	S36	元数据同时列出37.3.10的456613348字节归档；精确版本需固定
+download_platform_tools_windows_current	OFFICIAL_METADATA	8186951	bytes	OFFICIAL_METADATA	Android SDK repository2-3.xml；platform-tools revision 37.0.4，文件platform-tools_r37.0.4-win.zip	S36	元数据同时列出37.0.3的8188601字节归档
+download_google_play_image_api36_1_x86_64	OFFICIAL_METADATA	2001299692	bytes	OFFICIAL_METADATA	Play系统镜像元数据；android-36.1 x86_64，revision 4	S37	解压与AVD/userdata/snapshot占用未测
+download_google_play_image_api36_x86_64	OFFICIAL_METADATA	1924689206	bytes	OFFICIAL_METADATA	Play系统镜像元数据；android-36 x86_64，revision 7	S37	解压与AVD/userdata/snapshot占用未测
+download_optional_platform_android36	OFFICIAL_METADATA	65878410	bytes	OFFICIAL_METADATA	Android SDK repository2-3.xml	S36	仅在自行构建Android采集桥时需要
+download_optional_build_tools_36_windows	OFFICIAL_METADATA	58699878	bytes	OFFICIAL_METADATA	Android SDK repository2-3.xml中的Windows build-tools 36.0.0	S36	未计Gradle、AndroidX或Studio
+computed_download_runtime_api36_1	ANALYSIS_SUM	2610630045	bytes	COMPUTED_FROM_OFFICIAL_SIZES	cmdline-tools latest Windows + emulator Windows + platform-tools Windows + API36.1 Play x86_64镜像	S36,S37	约2.43GiB或2.61GB；不含CLI替代路径、Studio、解压、AVD、快照
+computed_download_runtime_api36	ANALYSIS_SUM	2534019559	bytes	COMPUTED_FROM_OFFICIAL_SIZES	cmdline-tools latest Windows + emulator Windows + platform-tools Windows + API36 Play x86_64镜像	S36,S37	约2.36GiB或2.53GB；不含Studio、解压、AVD、快照
+computed_download_with_platform_buildtools_api36_1	ANALYSIS_SUM	2735208333	bytes	COMPUTED_FROM_OFFICIAL_SIZES	前一求和再加platforms;android-36和Windows build-tools 36.0.0	S36,S37	约2.55GiB；仅自行构建采集桥的粗略下载量；不含Gradle依赖
+prior_host_visible_ram	PRIOR_LOCAL_READONLY	31	GiB	MEASURED_PRIOR_A_ROUND10	A第十轮报告	S39	D本轮未复测；官方最低体验16GB
+prior_host_cpu	PRIOR_LOCAL_READONLY	16 cores/22 threads	-	MEASURED_PRIOR_A_ROUND10	第十轮A研究	S40	D本轮未复测；不据此推断虚拟化扩展可用
+prior_host_d_free_space	PRIOR_LOCAL_READONLY	232	GiB	MEASURED_PRIOR_A_ROUND10	A第十轮报告	S39	D本轮未复测
+prior_host_c_free_space	PRIOR_LOCAL_READONLY	27	GiB	MEASURED_PRIOR_A_ROUND10	A第十轮报告	S39	D本轮未复测；不足以据此声称可安全装C盘
+prior_host_hypervisor_platform	PRIOR_LOCAL_READONLY	Disabled (InstallState=2)	-	MEASURED_PRIOR_A_ROUND10	A第十轮报告	S39	启用WHPX需管理员和重启；本轮未改
+prior_host_virtual_machine_platform	PRIOR_LOCAL_READONLY	Enabled	-	MEASURED_PRIOR_A_ROUND10	A第十轮报告	S39	不能代替WHPX开启状态
+prior_host_virtualization_flags	PRIOR_LOCAL_READONLY	false/ambiguous	-	MEASURED_PRIOR_A_ROUND10	第十轮A研究	S40	不足以单独断定固件；安装后需按官方检查
+prior_host_sdk_emulator_adb	PRIOR_LOCAL_READONLY	not found	-	MEASURED_PRIOR_A_ROUND10	A第十轮报告	S39	非穷尽其他目录；未安装
+target_added_working_set	ACCEPTANCE_TARGET	<=100	MB	TARGET_NOT_MEASUREMENT	第十一轮验收表：两平台合计新增监听组件平均专用工作集目标	S42	目标不是实测；整机工作集和专用工作集口径需记录
+target_added_cpu	ACCEPTANCE_TARGET	<=1	%	TARGET_NOT_MEASUREMENT	第十一轮验收表：归一化平均CPU目标	S42	整机22线程口径须由A统一
+proposed_guest_ram_baseline	ANALYSIS_PROPOSAL	2048	MB	PROPOSAL_NOT_MEASURED	先记录官方profile默认值；若获批且需要覆盖，可用此作为空机首轮试验值	S02,S42	不是Google或腾讯推荐值；可能不适合现代Play镜像或QQ，需实测
+proposed_guest_vcpu_baseline	ANALYSIS_PROPOSAL	2	vCPU	PROPOSAL_NOT_MEASURED	空机低资源起点；AVD支持多核配置	S08	不是Google推荐值；不稳定或CPU超目标时可尝试官方默认或更高值但须记录
+actual_d_idle_memory	NOT_TESTED	NOT_TESTED	MB	NOT_TESTED	本轮没有安装或启动模拟器	S42	不填零
+actual_d_idle_cpu	NOT_TESTED	NOT_TESTED	%	NOT_TESTED	本轮没有安装或启动模拟器	S42	不填零
+actual_d_cold_start	NOT_TESTED	NOT_TESTED	seconds	NOT_TESTED	本轮没有安装或启动模拟器	S01,S03	不以上述官方泛化描述代替A机实测
+actual_d_snapshot_restore	NOT_TESTED	NOT_TESTED	seconds	NOT_TESTED	本轮没有安装或启动模拟器	S03	恢复和应用登录保持均未测
+actual_d_disk_increment	NOT_TESTED	NOT_TESTED	bytes	NOT_TESTED	本轮没有安装或启动模拟器	S01,S09	不填零
