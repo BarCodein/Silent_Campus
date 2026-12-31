@@ -1,0 +1,17 @@
+[
+  {
+    "id": "max-command",
+    "title": "\\max 下标快捷写法",
+    "latex": "v_{\\max} = A\\omega"
+  },
+  {
+    "id": "ge-command",
+    "title": "\\ge 居大于等于命令",
+    "latex": "t \\ge 0"
+  },
+  {
+    "id": "bigl-command",
+    "title": "\\bigl / \\bigr 定界符",
+    "latex": "\\bigl( x \\bigr)"
+  }
+]

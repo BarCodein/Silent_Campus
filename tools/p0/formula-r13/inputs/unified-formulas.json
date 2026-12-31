@@ -1,0 +1,47 @@
+[
+  {
+    "id": "x-of-t",
+    "title": "位移",
+    "latex": "x(t) = A\\cos(\\omega t + \\varphi)"
+  },
+  {
+    "id": "v-max",
+    "title": "速度幅值",
+    "latex": "v_{\\mathrm{max}} = A\\omega"
+  },
+  {
+    "id": "amplitude",
+    "title": "振幅与单位",
+    "latex": "A = 0.08\\,\\mathrm{m}"
+  },
+  {
+    "id": "acceleration",
+    "title": "加速度与位移",
+    "latex": "a = -\\omega^{2} x"
+  },
+  {
+    "id": "period",
+    "title": "周期",
+    "latex": "T = 2\\pi\\sqrt{\\frac{m}{k}}"
+  },
+  {
+    "id": "nested-fraction",
+    "title": "嵌套分数",
+    "latex": "\\frac{1}{1 + \\frac{1}{x}} = \\frac{x}{x + 1}"
+  },
+  {
+    "id": "definite-integral",
+    "title": "定积分",
+    "latex": "\\int_{0}^{T} v(t)\\,\\mathrm{d}t = \\Delta x"
+  },
+  {
+    "id": "matrix",
+    "title": "矩阵",
+    "latex": "\\begin{pmatrix} m & 0 \\\\ 0 & M \\end{pmatrix}"
+  },
+  {
+    "id": "piecewise",
+    "title": "分段函数",
+    "latex": "s(t) = \\begin{cases} A\\cos(\\omega t), & t \\ge 0 \\\\ 0, & t < 0 \\end{cases}"
+  }
+]
