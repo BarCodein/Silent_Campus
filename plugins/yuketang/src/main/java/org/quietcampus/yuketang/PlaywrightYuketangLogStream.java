@@ -200,10 +200,7 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
                 }
                 String title = lines.getFirst();
                 // A list row can include answer snippets. Retain only the classroom title.
-                String key = firstNonBlank(
-                        PlaywrightPageSupport.attribute(row, "data-lesson-id"),
-                        PlaywrightPageSupport.attribute(row, "data-log-id"),
-                        PlaywrightPageSupport.attribute(row, "data-id"));
+                String key = rowKey(row);
                 if (key.isEmpty()) {
                     key = "content-" + YuketangLiveKeys.sha256(text).substring(0, 32);
                 }
@@ -218,6 +215,13 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
         return result;
     }
 
+    private static String rowKey(Locator row) {
+        return firstNonBlank(
+                PlaywrightPageSupport.attribute(row, "data-lesson-id"),
+                PlaywrightPageSupport.attribute(row, "data-log-id"),
+                PlaywrightPageSupport.attribute(row, "data-id"));
+    }
+
     private List<YuketangLogRowView> headingRows() throws InputFailure {
         try {
             Locator headings = panel.getByRole(AriaRole.HEADING,
@@ -230,8 +234,7 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
             if (count > 2_000) {
                 throw new IllegalStateException("Incomplete rows");
             }
-            List<Locator> elements = new ArrayList<>();
-            List<String> titles = new ArrayList<>();
+            List<YuketangLogRowView> rows = new ArrayList<>();
             for (int index = 0; index < count; index++) {
                 Locator heading = headings.nth(index);
                 if (!heading.isVisible()) {
@@ -241,27 +244,13 @@ final class PlaywrightYuketangLogStream implements YuketangLogStream {
                 if (title.isEmpty()) {
                     throw new IllegalStateException("Incomplete rows");
                 }
-                elements.add(heading);
-                titles.add(title);
+                rows.add(new YuketangLogRowView(rowKey(heading), PlaywrightPageSupport.revision(heading),
+                        title, "课堂日志"));
             }
-            if (titles.isEmpty()) {
-                return List.of();
+            if (rows.stream().anyMatch(row -> row.lessonKey().isEmpty())) {
+                YuketangLogContext.fillMissingKeys(panel.ariaSnapshot(), rows);
             }
-            List<YuketangLogContext.Row> parsed = YuketangLogContext.parse(
-                    panel.ariaSnapshot(), titles);
-            List<YuketangLogRowView> result = new ArrayList<>();
-            for (int index = 0; index < parsed.size(); index++) {
-                Locator heading = elements.get(index);
-                YuketangLogContext.Row row = parsed.get(index);
-                String key = firstNonBlank(
-                        PlaywrightPageSupport.attribute(heading, "data-lesson-id"),
-                        PlaywrightPageSupport.attribute(heading, "data-log-id"),
-                        PlaywrightPageSupport.attribute(heading, "data-id"),
-                        row.key());
-                result.add(new YuketangLogRowView(key, PlaywrightPageSupport.revision(heading),
-                        row.title(), "课堂日志"));
-            }
-            return List.copyOf(result);
+            return List.copyOf(rows);
         } catch (RuntimeException failure) {
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
         }

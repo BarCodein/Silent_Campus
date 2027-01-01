@@ -276,6 +276,22 @@ class YuketangDirectoryTest {
             assertNotEquals(batch.rows().get(0).lessonKey(), batch.rows().get(1).lessonKey());
             assertFalse(batch.endMarkerSeen());
         });
+        String mixed = html.replace("09:30</div><h2>", "</div><h2 data-id='stable'>");
+        withPage(mixed, (page, blocked) -> {
+            try (var stream = new PlaywrightYuketangLogStream(page, page.locator("#classroom"),
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop())) {
+                var rows = stream.next().rows();
+                assertEquals(2, rows.size());
+                assertTrue(rows.getFirst().lessonKey().startsWith("logctx-"));
+                assertEquals("stable", rows.getLast().lessonKey());
+            }
+        });
+        withPage(mixed.replace(" data-id='stable'", ""), (page, blocked) -> {
+            try (var stream = new PlaywrightYuketangLogStream(page, page.locator("#classroom"),
+                    ConnectorTestSupport.header(), YuketangDiagnostics.noop())) {
+                assertThrows(InputFailure.class, stream::next);
+            }
+        });
         String wrongFilter = html.replace("<label><input type='radio' name='filter'>试卷</label>",
                         "<label><input type='radio' name='filter' checked>试卷</label>")
                 .replace("<label><input type='radio' name='filter' checked>课堂</label>",
