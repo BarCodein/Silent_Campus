@@ -1,5 +1,7 @@
 # 开发任务索引
 
+**[第 27 轮 · 单线精简执行中](../agents/round27/README.md)**　[整改清单](../agents/round27/CHECKLIST.md) · [整晚后备队列](../agents/round27/agent-a/START.md) · [分批提交计划](../agents/round27/DELIVERY.md) · [验收标准](../agents/round27/ACCEPTANCE.md)。A 独自执行，自动化优先，其他模块只处理特别关注问题和重大缺陷。旧并行计划已撤销。
+
 **[第 26 轮 · 离线重构已归档](../agents/round26/README.md)**　[验收报告](../agents/round26/agent-a/REPORT.md) · [源码导读](../agents/round26/SOURCE-MAP.md) · [结构与拦截处置](../agents/round26/DECISIONS.md)。第四周续答到独立回执、重启防重已通过合成验证。未访问实站，未启动下一轮。
 
 **[第 25 轮 · 已归档](../agents/round25/README.md)**　[验收结果](../agents/round25/agent-a/REPORT.md) · [接口与归属](../agents/round25/DELIVERY.md) · [MOOC 控件](../agents/round25/agent-b/REPORT.md) · [整题截图](../agents/round25/agent-c/REPORT.md) · [主观作业](../agents/round25/agent-d/REPORT.md) · [手写导出](../agents/round25/agent-e/REPORT.md)。第四周原草稿无头续答与回执核验通过，新卷首次无头作答待验。
