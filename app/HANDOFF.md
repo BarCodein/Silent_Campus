@@ -1,5 +1,11 @@
 # QuietCampus 应用交接
 
+## 第 26 轮 · 续答、防重与结果显示
+
+入口仍在「来源 → 课程与课堂」。跟踪按钮状态先看 ExerciseHostRows 和 PersonalHost，跟踪单次授权与恢复看 MoocDelegation 和 ExerciseHostJournal。原操作号、数据库和已认领标记沿用。对新发生的第二次作答中断，回填前记录 NOT_SENT，执行中记录 UNKNOWN，不能凭中断直接重发。旧 PENDING 保留，已过检查点的操作只能查回执。D26-01、02、07 的原始反例在最终批均通过。
+
+LiveMoocExercise 继续发整题图，StudyVision 共用题目映射。手写导出按请求和产物拆分，取消后的子进程与暂存清理由渲染线程收尾。跨模块复现、合成流程的边界和未验项见[本轮验收](../docs/agents/round26/agent-a/REPORT.md)与[源码导读](../docs/agents/round26/SOURCE-MAP.md)。
+
 ## 2027-01-02 · 第四周原草稿无头续答及第二次回执
 
 - 正式个人工作区从来源页核对 SPOC 后，由本人点击「授权继续草稿并交卷」。主程序经后台浏览器恢复 9 题，10 张整题图请求深度思考一次，已有 9 题一致，只点选第 10 题。整卷比对五次均一致，前两次 SPOC 核对均与原记录匹配。检查点成功写入一次，交卷和确认各点击一次。首次事后只读查到有效次数 2/2，逐次回执验证通过，日志依次出现 RECEIPT_CONFIRMED、JOURNAL_CONFIRMED、RESULT_COMPLETED，耗时 110.267 秒。未复现旧拦截。未验证刷新后末题草稿保留，也不能据此判定旧故障原因。

@@ -1,5 +1,14 @@
 # 中国大学 MOOC 与 SPOC 交接
 
+## 第 26 轮 · 执行、确认与查分
+
+- [分线证据与复现](../../docs/agents/round26/agent-b/REPORT.md)仅来自断网合成页。本轮保留公开签名、异常、动作和操作号。课程入口先用 `lookup` 核对折叠列表的稳定任务键、标题、类型和截止时间，再只读 SPOC。允许提交后进度变化。项目若换了标识，须先核对绑定和新任务，不能把同名成绩归给旧任务。
+- `MoocExercise` 在同一工作线程管理一个操作。首次用 `openGraded` 或有头的 `openSupervised`。已核对 1/2 后，获准新开才用 `openRetake`。获准续原草稿用 `resumeRetake`，不重新开卷，已有选择与计划冲突时不写，完全匹配只补空。旧的 `openGradedRecovery` 与 `openGradedRecoveryDryRun` 是零次提交的有头诊断，后者仍可能自动保存。原第二至四周特定入口与历史卷独立。
+- 宿主按原顺序调用 `begin → currentQuestions → questionScreenshots → stageSelections → execute → receipt`，用 try-with-resources 关闭。重复 execute 不重发。中断继续上抛，关闭时先关浏览器和驱动再释放占用。是否有检查点、续答是否已认领、重启后是否只查由宿主日志决定。
+- `MoocSubmission` 负责提交控件、检查点、guard、一次点击及按需确认。停交在最终复核后、检查点前。原生弹窗仅接受本次点击期间同页的明确交卷提示，首个警告也消耗确认机会。网页弹窗仍复核本人、去向、截止与当前勾选。任何点击均不能判定已受理。
+- `MoocAttemptRecords` 维护进卷前与提交前的同一份记录基线。独立读取仍经 `MoocBrowser.spocRecord → SpocReceipt.read`，校验本人、课期、地址、标题、截止和同一区块唯一表头。有效提交次数和上限取详情，次数、测试分钟、该次得分取同一逐次行，满分取同一详情。第二次低分不能用历史最高分代替。只有新记录匹配才设置 verifiedReceipt。结果不明时保留防重，重启仅 lookup 并按检查点复核。
+- 主观作业可复用同线程会话、绑定校验、取消和未知结果处理原则。答题控件、附件或富文本保存、提交确认、迟交和批改状态需另验。不能用单多选勾选读回或测验分数表证明作业已交。
+
 ## 第 25 轮 · 动态题数与单多选
 
 - 新测验继续使用 `openGraded → begin → currentQuestions → questionScreenshots`。题序、选项均从 0 开始。每个 `MoocReview.Question` 的第四个参数为 `QuizInput.Kind`，三参构造默认 SINGLE。题数由当前完整题块确定，除历史卷外不设十题要求，单题支持 2 至 26 项。历史 Batch 仍是十题四选的本地比对。

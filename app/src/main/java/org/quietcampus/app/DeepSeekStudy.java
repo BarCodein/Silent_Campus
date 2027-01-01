@@ -153,8 +153,9 @@ final class DeepSeekStudy implements StudyAssistant {
         var input = ReviewVision.encode(questions);
         if (SENSITIVE.matcher(Normalizer.normalize(input.text(), Normalizer.Form.NFKC)).find())
             throw new Failure(Reason.SENSITIVE);
-        return preparePayload("历史卷 · 10 道单选 · " + input.images() + " 幅图", ReviewVision.INSTRUCTION,
-                input.blocks(), input.images(), input.encodedBytes(), 3072, ReviewVision::decode);
+        return preparePayload("历史卷 · " + input.fields().size() + " 道单选 · " + input.images() + " 幅图",
+                ReviewVision.INSTRUCTION, input.blocks(), input.images(), input.encodedBytes(), 3072,
+                text -> input.decode(text));
     }
 
     private <T> Request<T> preparePayload(String markdown, String instruction, Object content, int images,
@@ -173,10 +174,10 @@ final class DeepSeekStudy implements StudyAssistant {
         var input = ReviewVision.screenshots(questions, screenshots);
         if (SENSITIVE.matcher(Normalizer.normalize(input.text(), Normalizer.Form.NFKC)).find())
             throw new Failure(Reason.SENSITIVE);
-        var fields = questions.stream().map(q -> new ReviewVision.Field(q.kind(), q.choices().size())).toList();
-        return preparePayload("单元测验 · " + input.images() + " 张整题截图", ReviewVision.screenInstruction(input.images()),
+        return preparePayload("单元测验 · " + input.images() + " 张整题截图",
+                ReviewVision.screenInstruction(input.fields().size()),
                 input.blocks(), input.images(), input.encodedBytes(), 16384,
-                text -> ReviewVision.decode(text, fields, badQuestion), true);
+                text -> input.decode(text, badQuestion), true);
     }
 
     private <T> Request<T> preparePayload(String markdown, String instruction, Object content, int images,

@@ -1,22 +1,17 @@
 package org.quietcampus.app;
 
-import com.google.gson.Strictness;
-import com.google.gson.stream.JsonReader;
-import com.google.gson.stream.JsonToken;
 import org.quietcampus.api.QuizInput.Kind;
 import org.quietcampus.desktop.StudyAssistant.Failure;
 import org.quietcampus.desktop.StudyAssistant.Reason;
 import org.quietcampus.mooc.MoocReview.Part;
 import org.quietcampus.mooc.MoocReview.Question;
 
-import java.io.IOException;
-import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntConsumer;
 
 /** Local text checks, historical fragments and image-only live quizzes. */
 final class ReviewVision {
@@ -38,42 +33,67 @@ final class ReviewVision {
         return String.format(java.util.Locale.ROOT, SCREEN_INSTRUCTION, count, count);
     }
 
-    record Input(List<Map<String, Object>> blocks, String text, int images, int encodedBytes) {
+    record Input(List<Map<String, Object>> blocks, String text, int images, int encodedBytes,
+                 List<StudyVision.Field> fields) {
+        Input {
+            fields = List.copyOf(fields);
+        }
+
         @Override public String toString() { return "ReviewInput[private]"; }
+
+        Map<Integer, String> decode(String value) {
+            return StudyVision.decode(value, fields);
+        }
+
+        Map<Integer, String> decode(String value, IntConsumer badQuestion) {
+            return StudyVision.decode(value, fields, badQuestion);
+        }
     }
 
+    private final List<StudyVision.Field> fields;
     private final List<Map<String, Object>> blocks = new ArrayList<>();
     private final StringBuilder scan = new StringBuilder();
     private int images;
     private int encodedBytes;
 
-    private ReviewVision() {}
+    private ReviewVision(List<StudyVision.Field> fields) {
+        this.fields = fields;
+    }
 
     static Input encode(List<Question> questions) throws Failure {
-        if (questions.size() != 10) throw new Failure(Reason.INCOMPLETE);
-        var out = new ReviewVision();
+        var fields = StudyVision.historyFields();
+        if (questions.size() != fields.size()) throw new Failure(Reason.INCOMPLETE);
+        if (!StudyVision.fits(questions, fields)) throw new Failure(Reason.INVALID);
+        var out = new ReviewVision(fields);
         for (int i = 0; i < questions.size(); i++) {
             Question q = questions.get(i);
-            if (q.index() != i || q.kind() != Kind.SINGLE || q.choices().size() != 4) throw new Failure(Reason.INVALID);
-            out.field("\nQ" + (i + 1) + " 题干\n", q.prompt());
-            for (int j = 0; j < 4; j++) out.field("\n选项 " + (char) ('A' + j) + "\n", q.choices().get(j));
+            out.field("\n" + StudyVision.label(i) + " 题干\n", q.prompt());
+            for (int j = 0; j < fields.get(i).choices(); j++) {
+                out.field("\n选项 " + (char) ('A' + j) + "\n", q.choices().get(j));
+            }
         }
-        return new Input(List.copyOf(out.blocks), out.scan.toString(), out.images, out.encodedBytes);
+        return new Input(List.copyOf(out.blocks), out.scan.toString(), out.images, out.encodedBytes, fields);
     }
 
     static Input screenshots(List<Question> questions, List<Part> shots) throws Failure {
         if (questions.isEmpty() || shots.size() != questions.size()) throw new Failure(Reason.INCOMPLETE);
-        var out = new ReviewVision();
+        List<StudyVision.Field> fields;
+        try {
+            fields = StudyVision.fields(questions);
+        } catch (IllegalArgumentException invalid) {
+            throw new Failure(Reason.INVALID);
+        }
+        var out = new ReviewVision(fields);
         for (int i = 0; i < questions.size(); i++) {
             var q = questions.get(i);
             var shot = shots.get(i);
-            if (q.index() != i || !shot.text().isEmpty()) throw new Failure(Reason.INVALID);
+            if (!shot.text().isEmpty()) throw new Failure(Reason.INVALID);
             // Original strings remain local for the sensitive-data check, even for an image-only send.
             out.scanField(q.prompt());
             q.choices().forEach(out::scanField);
             out.image(shot.png());
         }
-        return new Input(List.copyOf(out.blocks), out.scan.toString(), out.images, out.encodedBytes);
+        return new Input(List.copyOf(out.blocks), out.scan.toString(), out.images, out.encodedBytes, fields);
     }
 
     private void scanField(List<Part> parts) {
@@ -115,21 +135,13 @@ final class ReviewVision {
     }
 
     static Map<Integer, String> decode(String text) {
-        return decode(text, java.util.Collections.nCopies(10, new Field(Kind.SINGLE, 4)));
+        return StudyVision.decode(text);
     }
 
     // Keep only the answer shape in the decoder, not the original images or option text.
     record Field(Kind kind, int choices) {
         String check(String letters) {
-            if (letters.isEmpty() || letters.length() > choices
-                    || kind == Kind.SINGLE && letters.length() != 1) throw invalid();
-            char[] sorted = letters.toCharArray();
-            java.util.Arrays.sort(sorted);
-            for (int i = 0; i < sorted.length; i++) {
-                if (sorted[i] < 'A' || sorted[i] >= 'A' + choices
-                        || i > 0 && sorted[i] == sorted[i - 1]) throw invalid();
-            }
-            return new String(sorted);
+            return new StudyVision.Field(kind, choices).check(letters);
         }
     }
 
@@ -137,38 +149,8 @@ final class ReviewVision {
         return decode(text, fields, ignored -> {});
     }
 
-    static Map<Integer, String> decode(String text, List<Field> fields, java.util.function.IntConsumer badQuestion) {
-        int question = 0;
-        try (var reader = new JsonReader(new StringReader(text))) {
-            reader.setStrictness(Strictness.STRICT);
-            reader.beginObject();
-            var result = new HashMap<Integer, String>();
-            while (reader.hasNext()) {
-                String name = reader.nextName();
-                if (!name.matches("Q[1-9][0-9]*")) throw invalid();
-                int index = Integer.parseInt(name.substring(1)) - 1;
-                if (index >= fields.size()) throw invalid();
-                question = index + 1;
-                if (reader.peek() != JsonToken.STRING || result.containsKey(index)) throw invalid();
-                result.put(index, fields.get(index).check(reader.nextString()));
-                question = 0;
-            }
-            reader.endObject();
-            if (reader.peek() != JsonToken.END_DOCUMENT) throw invalid();
-            for (int i = 0; i < fields.size(); i++) {
-                if (!result.containsKey(i)) {
-                    question = i + 1;
-                    throw invalid();
-                }
-            }
-            return Map.copyOf(result);
-        } catch (IOException | RuntimeException malformed) {
-            if (question > 0) badQuestion.accept(question);
-            throw invalid();
-        }
-    }
-
-    private static IllegalArgumentException invalid() {
-        return new IllegalArgumentException("Invalid or incomplete review response");
+    static Map<Integer, String> decode(String text, List<Field> fields, IntConsumer badQuestion) {
+        var shared = fields.stream().map(field -> new StudyVision.Field(field.kind(), field.choices())).toList();
+        return StudyVision.decode(text, shared, badQuestion);
     }
 }

@@ -459,75 +459,42 @@ final class PersonalHost implements WorkspaceHost {
         private final CourseRequests requests;
         private final SourceKey mooc = CourseConnectorHost.Slot.PUBLIC.source;
         private volatile UUID ownerRequest;
-        private record PairedRow(Exercise state, String receipt, boolean resumable,
-                                 boolean confirmable, String address, boolean stoppedBeforeDispatch) {}
-        private volatile Map<RawItem, PairedRow> linked = Map.of();
-        private volatile Optional<String> pairedList = Optional.empty();
+        private volatile ExerciseHostRows exercises = ExerciseHostRows.EMPTY;
 
-        private void updateLinked(RawItem item, Exercise status, String receipt) {
-            updateLinked(item, status, receipt, false, "");
-        }
-
-        private void updateLinked(RawItem item, Exercise status, String receipt,
-                                  boolean confirmable, String address) {
-            var next = new HashMap<>(linked);
-            next.put(item, new PairedRow(status, receipt, status != Exercise.RUNNING && status != Exercise.RECORDED
-                    && status != Exercise.OWNER_CONFIRMED && history.canResume(item), confirmable, address,
-                    status == Exercise.CHECK_PLATFORM && history.stoppedBeforeDispatch(item)));
-            linked = Map.copyOf(next);
-        }
-
-        @Override public boolean supportsSpoc(RawItem item) { return linked.containsKey(item); }
+        @Override public boolean supportsSpoc(RawItem item) { return exercises.rows().containsKey(item); }
         @Override public boolean supportsExpiredPractice(RawItem item) {
-            var snapshot = linked;
+            var snapshot = exercises.rows();
             return snapshot.containsKey(item) && MoocDelegation.eligible(item)
                     && item.dueAt().filter(clock.instant()::isAfter).isPresent()
                     && snapshot.keySet().stream().filter(MoocDelegation::eligible).limit(2).count() == 1;
         }
         @Override public Optional<String> spocAddress(RawItem item) {
-            return supportsSpoc(item) ? pairedList : Optional.empty();
+            var snapshot = exercises;
+            return snapshot.rows().containsKey(item) ? snapshot.address() : Optional.empty();
         }
-        @Override public boolean canResumeSpoc(RawItem item) {
-            var row = linked.get(item);
-            return row != null && row.resumable();
-        }
+        @Override public boolean canResumeSpoc(RawItem item) { return exercises.row(item).resumable(); }
         @Override public boolean canRetakeSpoc(RawItem item) {
-            var row = linked.get(item);
-            return row != null && (row.state() == Exercise.RECORDED
-                    || row.state() == Exercise.CHECK_PLATFORM && row.stoppedBeforeDispatch() && !row.confirmable())
-                    && !row.address().isBlank()
-                    && pairedList.filter(row.address()::equals).isPresent()
-                    && item.dueAt().filter(clock.instant()::isBefore).isPresent();
+            return exercises.retakeAddress(item, clock.instant()).isPresent();
         }
         @Override public CompletionStage<Boolean> retakeSpoc(RawItem item) {
-            var row = linked.get(item);
-            if (row == null || !canRetakeSpoc(item)) return CompletableFuture.completedStage(false);
-            return queueExercise(item, row.address(), false, false, true);
+            return exercises.retakeAddress(item, clock.instant())
+                    .map(address -> queueExercise(item, address, ExerciseAction.RETAKE))
+                    .orElseGet(() -> CompletableFuture.completedStage(false));
         }
-        @Override public String receipt(RawItem item) {
-            var row = linked.get(item);
-            return row == null ? "" : row.receipt();
-        }
+        @Override public String receipt(RawItem item) { return exercises.row(item).receipt(); }
         @Override public boolean stoppedBeforeDispatch(RawItem item) {
-            var row = linked.get(item);
-            return row != null && row.stoppedBeforeDispatch();
+            return exercises.row(item).stoppedBeforeDispatch();
         }
         @Override public boolean canConfirmSpoc(RawItem item) {
-            var row = linked.get(item);
-            return row != null && row.confirmable() && row.state() == Exercise.CHECK_PLATFORM;
+            return exercises.confirmationAddress(item).isPresent();
         }
         @Override public CompletionStage<Boolean> confirmSpoc(RawItem item) {
-            if (item == null) return CompletableFuture.completedStage(false);
-            var row = linked.get(item);
-            if (row == null || !row.confirmable() || row.state() != Exercise.CHECK_PLATFORM
-                    || row.address() == null || row.address().isEmpty())
-                return CompletableFuture.completedStage(false);
-            return queueExercise(item, row.address(), true, true);
+            return exercises.confirmationAddress(item)
+                    .map(address -> queueExercise(item, address, ExerciseAction.CONFIRM))
+                    .orElseGet(() -> CompletableFuture.completedStage(false));
         }
-        private volatile UUID exerciseRequest;
-        private volatile ExerciseUpdate lastExercise;
         @Override public Optional<ExerciseUpdate> exerciseUpdate() {
-            return Optional.ofNullable(lastExercise);
+            return Optional.ofNullable(exercises.update());
         }
         private final MoocDelegation history = new MoocDelegation(db, clock,
                 new DeepSeekStudy()::solveExercise, (label, count) -> {});
@@ -545,7 +512,7 @@ final class PersonalHost implements WorkspaceHost {
         @Override public boolean supportsOwnerList() { return teaching.supportsOwnerList(); }
 
         boolean reserved(SourceKey source) {
-            return source.equals(mooc) && (ownerRequest != null || exerciseRequest != null);
+            return source.equals(mooc) && (ownerRequest != null || exercises.request() != null);
         }
 
         void restoreCompletions() {
@@ -558,83 +525,44 @@ final class PersonalHost implements WorkspaceHost {
         }
 
         void observeExercise(List<RawItem> items) {
-            if (exerciseRequest != null) return;
-            pairedList = teaching.hasPublicExercise() ? SpocPairing.address(db) : Optional.empty();
-            var next = new HashMap<RawItem,PairedRow>();
-            if (teaching.hasPublicExercise()) {
-                for (var item : items) {
-                    if (!MoocDelegation.paired(item)) continue;
-                    var row = linked.get(item);
-                    if (row == null) {
-                        var closed = ExerciseClosure.find(db, item);
-                        if (closed.isPresent()) {
-                            var saved = closed.get();
-                            row = new PairedRow(Exercise.OWNER_CONFIRMED,
-                                    "人工确认时平台显示有效提交 " + saved.used() + "/" + saved.total() + "。",
-                                    false, false, "", false);
-                        } else {
-                            var status = history.previous(item).map(result -> Exercise.valueOf(result.name()))
-                                    .orElse(Exercise.ELIGIBLE);
-                            row = new PairedRow(status, recoveryHint(item, status), history.canResume(item), false, "",
-                                    status == Exercise.CHECK_PLATFORM && history.stoppedBeforeDispatch(item));
-                        }
-                    }
-                    next.put(item, row);
-                }
-            }
-            linked = Map.copyOf(next);
+            if (exercises.request() != null) return;
+            exercises = teaching.hasPublicExercise() ? exercises.refresh(items, db, history) : ExerciseHostRows.EMPTY;
         }
 
-        private String recoveryHint(RawItem item, Exercise state) {
-            return state == Exercise.MANUAL || state == Exercise.CHECK_PLATFORM ? history.recoveryHint(item) : "";
-        }
-
-        @Override public Exercise exercise(RawItem item) {
-            var pair = linked.get(item);
-            return pair == null ? Exercise.UNAVAILABLE : pair.state();
-        }
+        @Override public Exercise exercise(RawItem item) { return exercises.row(item).state(); }
 
         @Override public CompletionStage<Boolean> enrollExercise(RawItem item) {
-            return queueExercise(item, null, false);
+            return queueExercise(item, null, ExerciseAction.AUTOMATE);
         }
 
         @Override public CompletionStage<Boolean> spocExercise(RawItem item, String address, boolean lookup) {
             if (item == null || !supportsSpoc(item) || !org.quietcampus.mooc.SpocReceipt.validAddress(address))
                 return CompletableFuture.completedStage(false);
-            return queueExercise(item, address, lookup);
+            return queueExercise(item, address, lookup ? ExerciseAction.LOOKUP : ExerciseAction.AUTOMATE);
         }
 
-        private CompletionStage<Boolean> queueExercise(RawItem item, String address, boolean lookup) {
-            return queueExercise(item, address, lookup, false);
-        }
-
-        private CompletionStage<Boolean> queueExercise(RawItem item, String address, boolean lookup, boolean confirm) {
-            return queueExercise(item, address, lookup, confirm, false);
-        }
-
-        private CompletionStage<Boolean> queueExercise(RawItem item, String address, boolean lookup, boolean confirm,
-                                                        boolean retake) {
+        private CompletionStage<Boolean> queueExercise(RawItem item, String address, ExerciseAction requested) {
             return submit(() -> {
+                boolean confirm = requested == ExerciseAction.CONFIRM;
+                boolean lookup = confirm || requested == ExerciseAction.LOOKUP;
+                boolean retake = requested == ExerciseAction.RETAKE;
                 var id = UUID.randomUUID();
                 boolean paired = address != null;
                 if (item == null || !(paired ? supportsSpoc(item) : supportsExpiredPractice(item))) return false;
                 var prior = exercise(item);
                 if (confirm) {
-                    var row = linked.get(item);
-                    if (!lookup || prior != Exercise.CHECK_PLATFORM || row == null || !row.confirmable()
-                            || row.address() == null || !row.address().equals(address)
+                    if (exercises.confirmationAddress(item).filter(address::equals).isEmpty()
                             || history.previous(item).orElse(null) != MoocDelegation.Result.CHECK_PLATFORM
                             || ExerciseClosure.find(db, item).isPresent()) return false;
                 }
                 var until = clock.instant().plusSeconds(900);
-                boolean resume = paired && !lookup && canResumeSpoc(item) && history.canResume(item);
+                boolean resume = paired && requested == ExerciseAction.AUTOMATE && canResumeSpoc(item) && history.canResume(item);
                 var grant = paired ? (confirm
                         ? MoocDelegation.Permit.spocConfirm(item, until, address)
                         : MoocDelegation.Permit.spoc(item, until, address, lookup))
                         : new MoocDelegation.Permit(item.key(), item.revision(), until);
                 var permit = retake ? history.retakePermit(item, grant) : resume ? grant.supervised() : grant;
-                var action = confirm ? ExerciseAction.CONFIRM : lookup ? ExerciseAction.LOOKUP
-                        : retake ? ExerciseAction.RETAKE : resume ? ExerciseAction.RESUME : ExerciseAction.AUTOMATE;
+                var action = resume ? ExerciseAction.RESUME : requested;
                 var task = timeline.exerciseTask(item);
                 synchronized (PersonalHost.this) {
                     if (closing || reserved(mooc) || busy.contains(mooc) || paused.contains(mooc)
@@ -642,7 +570,7 @@ final class PersonalHost implements WorkspaceHost {
                             || db.inbox().state(mooc).status() != SourceState.Status.CURRENT
                             || !db.inbox().items(mooc).contains(item)) return false;
                     if (confirm && !canConfirmSpoc(item)) return false;
-                    if (retake && (!canRetakeSpoc(item) || !address.equals(linked.get(item).address()))) return false;
+                    if (retake && exercises.retakeAddress(item, clock.instant()).filter(address::equals).isEmpty()) return false;
                     if (!lookup && ExerciseClosure.find(db, item).isPresent()) return false;
                     if (!lookup && ((!retake && !resume && ((prior != Exercise.ELIGIBLE
                                     && prior != Exercise.LOGIN_REQUIRED) || !history.unstarted(item)))
@@ -651,15 +579,13 @@ final class PersonalHost implements WorkspaceHost {
                                 : !clock.instant().isAfter(item.dueAt().orElseThrow())))) return false;
                     if (paired && (!lookup || prior == Exercise.CHECK_PLATFORM))
                         task.ifPresent(expected -> timeline.linkExercise(item, expected));
-                    exerciseRequest = id;
-                    updateLinked(item, Exercise.RUNNING, "");
-                    lastExercise = new ExerciseUpdate(id, item, action, Exercise.RUNNING, false);
+                    exercises = exercises.running(id, item, action);
                 }
                 CompletableFuture.supplyAsync(() -> {
                     try {
                         synchronized (exerciseWork) {
-                            if (closing || !id.equals(exerciseRequest)) return null;
-                            return teaching.exercise(item, permit, () -> !closing && id.equals(exerciseRequest)
+                            if (closing || !id.equals(exercises.request())) return null;
+                            return teaching.exercise(item, permit, () -> !closing && id.equals(exercises.request())
                                     && task.map(t -> db.tasks().find(t.task().id()).filter(t::equals).isPresent()).orElse(true));
                         }
                     } catch (InterruptedException interrupted) {
@@ -669,39 +595,18 @@ final class PersonalHost implements WorkspaceHost {
                         return null;
                     }
                 }, previews).whenComplete((decision, failure) -> submit(() -> {
-                    if (!id.equals(exerciseRequest)) return null;
-                    exerciseRequest = null;
-                    var result = decision == null ? history.previous(item).orElse(MoocDelegation.Result.MANUAL)
-                            : decision.result();
-                    var status = Exercise.valueOf(result.name());
-                    boolean nowConfirmable = false;
-                    String nextAddress = "";
-                    if (confirm) {
-                        if (decision == null || decision.result() != MoocDelegation.Result.OWNER_CONFIRMED
-                                && decision.result() != MoocDelegation.Result.COMPLETED) status = prior;
-                    } else if (lookup) {
-                        if (decision == null || !decision.newReport()
-                                && decision.result() != MoocDelegation.Result.RECORDED) status = prior;
-                        nowConfirmable = status == Exercise.CHECK_PLATFORM && decision != null
-                                && decision.observedSubmission();
-                        if (nowConfirmable || decision != null && decision.retakeAvailable()) nextAddress = address;
+                    var running = exercises;
+                    if (!id.equals(running.request())) return null;
+                    var finished = running.finished(prior, address, decision, history);
+                    synchronized (PersonalHost.this) {
+                        if (running != exercises) return null;
+                        exercises = finished;
                     }
-                    String details = decision != null ? decision.receipt() : "";
-                    if (lookup && details.isEmpty()) details = "未能核对 SPOC 成绩，请检查列表地址和登录状态。";
-                    // A failed read-only preflight never consumed a grant or entered a paper.
-                    if (paired && !lookup && status == Exercise.MANUAL && history.unstarted(item)) {
-                        if (details.isBlank()) details = "尚未进入测验，可检查登录或模型配置后重新授权。";
-                        updateLinked(item, Exercise.ELIGIBLE, details);
-                    } else {
-                        if (!lookup) details += recoveryHint(item, status);
-                        updateLinked(item, status, details, nowConfirmable, nextAddress);
-                    }
+                    var status = finished.update().status();
                     if (status == Exercise.COMPLETED && decision != null && decision.newReport())
                         task.ifPresent(timeline::completeExercise);
                     if (confirm && status == Exercise.OWNER_CONFIRMED)
                         task.ifPresent(timeline::completeExercise);
-                    lastExercise = new ExerciseUpdate(id, item, action, status,
-                            lookup && decision != null && !decision.receipt().isBlank());
                     publish();
                     if (screen != null && (!lookup && status != Exercise.COMPLETED
                             || decision != null && decision.newReport() || confirm)) {
@@ -822,17 +727,13 @@ final class PersonalHost implements WorkspaceHost {
             synchronized (PersonalHost.this) {
                 if (source.equals(mooc)) {
                     if (ownerRequest != null) cancel(ownerRequest);
-                    exerciseRequest = null;
-                    lastExercise = null;
-                    linked = Map.of();
-                    pairedList = Optional.empty();
+                    exercises = ExerciseHostRows.EMPTY;
                 }
                 requests.cancelSource(source);
             }
         }
         void cancelAll() {
-            exerciseRequest = null;
-            lastExercise = null;
+            exercises = ExerciseHostRows.EMPTY;
             if (ownerRequest != null) cancel(ownerRequest);
             requests.cancelAll();
         }

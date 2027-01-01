@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -24,10 +25,16 @@ import java.util.stream.IntStream;
 final class LiveMoocExercise implements MoocDelegation.Session {
     private final MoocExercise exercise;
     private final BiConsumer<String,Integer> events;
+    private final Supplier<DeepSeekStudy> reasoning;
 
     private LiveMoocExercise(MoocExercise exercise, BiConsumer<String,Integer> events) {
+        this(exercise, events, DeepSeekStudy::forReasoning);
+    }
+
+    LiveMoocExercise(MoocExercise exercise, BiConsumer<String,Integer> events, Supplier<DeepSeekStudy> reasoning) {
         this.exercise = exercise;
         this.events = events;
+        this.reasoning = reasoning;
     }
 
     enum Opening { STANDARD, VISIBLE, RECOVER, RECOVER_HOLD }
@@ -235,7 +242,7 @@ final class LiveMoocExercise implements MoocDelegation.Session {
     }
     @Override public void solveAndStage(UUID operation, Runnable guard)
             throws InputFailure, InterruptedException, StudyAssistant.Failure {
-        solveAndStage(exercise, DeepSeekStudy.forReasoning(), operation, guard, events);
+        solveAndStage(exercise, reasoning.get(), operation, guard, events);
     }
 
     static void solveAndStage(MoocExercise exercise, DeepSeekStudy model, UUID operation, Runnable guard,

@@ -421,6 +421,47 @@ class CourseConnectorHostTest {
         }
     }
 
+    @Test void lookupEndsBusyStateAndOnlyFreshEvidenceOffersRetake() throws Exception {
+        var reader = new OwnerList();
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var connector = new CourseConnectorHost.PublicMooc(sink -> reader.automatic, null, reader,
+                (db, context, item, permit, active) -> {
+                    if (!permit.lookup() || calls.incrementAndGet() > 1)
+                        throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new InterruptedException();
+                    assertTrue(SpocPairing.remember(db, context, url));
+                    return new MoocDelegation.Decision(MoocDelegation.Result.RECORDED, false, "1/2", true, true);
+                });
+        try (var host = start(List.of(connector))) {
+            screen.settled();
+            var api = host.courses().orElseThrow();
+            assertTrue(get(api.confirm(readList(api).ticket(), "合成账号")).value().orElseThrow());
+            var quiz = screen.settled().items().stream().filter(MoocDelegation::paired).findFirst().orElseThrow();
+            assertTrue(get(api.spocExercise(quiz, url, true)));
+            var running = api.exerciseUpdate().orElseThrow();
+            assertEquals(WorkspaceCourses.ExerciseAction.LOOKUP, running.action());
+            assertEquals(WorkspaceCourses.Exercise.RUNNING, api.exercise(quiz));
+            assertFalse(get(api.retakeSpoc(quiz)));
+            release.countDown();
+            assertTrue(await(() -> api.canRetakeSpoc(quiz)
+                    && api.exerciseUpdate().orElseThrow().receiptRead()));
+            var recorded = api.exerciseUpdate().orElseThrow();
+            assertEquals(running.request(), recorded.request());
+            assertEquals(WorkspaceCourses.Exercise.RECORDED, recorded.status());
+            assertFalse(api.canConfirmSpoc(quiz));
+            assertTrue(get(api.spocExercise(quiz, url, true)));
+            assertTrue(await(() -> api.receipt(quiz).contains("未能核对")
+                    && api.exerciseUpdate().orElseThrow().status() == WorkspaceCourses.Exercise.RECORDED));
+            assertFalse(api.exerciseUpdate().orElseThrow().receiptRead());
+            assertFalse(get(api.retakeSpoc(quiz)));
+            assertEquals(2, calls.get());
+        } finally {
+            release.countDown();
+        }
+    }
+
     @Test void verifiedSpocListSurvivesRestartAcrossWeeksButNotAccountOrTermChanges() throws Exception {
         var reader = new OwnerList();
         String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";

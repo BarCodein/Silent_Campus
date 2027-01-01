@@ -49,4 +49,19 @@ class HandwritingRendererTest {
         assertInstanceOf(java.nio.file.FileAlreadyExistsException.class, failure.getCause());
         assertEquals("saved", Files.readString(old));
     }
+
+    @Test void cancelledExportReleasesInputOnWorkerBeforeJvmExit() throws Exception {
+        // No interpreter is needed. An absent input fails before any process can start.
+        var missing = dir.resolve("missing");
+        var renderer = new HandwritingRenderer(missing, missing);
+        var released = new java.util.concurrent.CompletableFuture<Thread>();
+        var task = renderer.render(missing, dir.resolve("job"), dir.resolve("cache"),
+                HandwritingRenderer.Style.C, 0, Duration.ofSeconds(3),
+                () -> released.complete(Thread.currentThread()));
+        task.cancel(true);
+        var worker = released.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertFalse(worker.isDaemon());
+        assertNotEquals(Thread.currentThread(), worker);
+        assertFalse(Files.exists(dir.resolve("job")));
+    }
 }

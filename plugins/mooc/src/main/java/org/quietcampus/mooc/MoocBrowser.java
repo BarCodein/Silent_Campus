@@ -10,6 +10,7 @@ import org.quietcampus.api.QuizInput;
 
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
@@ -42,6 +43,7 @@ final class MoocBrowser implements Pages {
     private BrowserContext browser;
     private Page center;
     private Page course;
+    private Path exerciseProfile;
     private Selection query;
     private Directory original;
     private Locator blocks;
@@ -1129,7 +1131,10 @@ final class MoocBrowser implements Pages {
 
     // Only the explicit single-exercise port can keep its bound list online.
     Page exerciseList(Context context, Binding binding) throws InputFailure, InterruptedException {
-        require(restoring && course == null);
+        require(restoring && course == null && exerciseProfile == null);
+        // The read-only lookup and the writer own the same profile until the driver is closed.
+        acquire(context.profile());
+        exerciseProfile = context.profile();
         var selection = new Selection(context.profile(), binding.section(), binding.course(),
                 Optional.of(binding.group()), Optional.of(context.accountLabel()), context.clock(), context.timeout());
         directory(selection).unique(selection, true, sink);
@@ -1376,6 +1381,10 @@ final class MoocBrowser implements Pages {
                 if (driver != null) driver.close();
             }
         } finally {
+            if (exerciseProfile != null) {
+                release(exerciseProfile);
+                exerciseProfile = null;
+            }
             if (interrupted) Thread.currentThread().interrupt();
         }
     }

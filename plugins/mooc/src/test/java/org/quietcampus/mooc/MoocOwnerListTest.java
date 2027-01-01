@@ -411,14 +411,31 @@ class MoocOwnerListTest {
     }
 
     @Test void gradedAttemptConfirmsExactlyOnceAgainstFreshSpocRow() throws Exception {
-        gradedAttempt(false);
+        gradedAttempt(Scenario.SINGLE);
     }
 
     @Test void mixedAttemptReadsBackEveryGroupAndConfirmsOnce() throws Exception {
-        gradedAttempt(true);
+        gradedAttempt(Scenario.MIXED);
     }
 
-    private void gradedAttempt(boolean mixed) throws Exception {
+    @Test void resumeRetakeReusesNineAndOnlyFillsTheGap() throws Exception {
+        gradedAttempt(Scenario.RESUME);
+    }
+
+    @Test void resumeRetakeLeavesConflictingDraftUntouched() throws Exception {
+        gradedAttempt(Scenario.CONFLICT);
+    }
+
+    @Test void freshRetakeStartsWithoutReusingADraft() throws Exception {
+        gradedAttempt(Scenario.RETAKE);
+    }
+
+    private enum Scenario { SINGLE, MIXED, RETAKE, RESUME, CONFLICT }
+
+    private void gradedAttempt(Scenario scenario) throws Exception {
+        boolean mixed = scenario == Scenario.MIXED || scenario == Scenario.RETAKE;
+        boolean resume = scenario == Scenario.RESUME || scenario == Scenario.CONFLICT;
+        boolean second = resume || scenario == Scenario.RETAKE;
         html = html.replace("2026/12/05", "2026/12/31");
         var prior = read(null);
         var item = prior.page().items().stream().filter(q -> q.title().equals("第5周 单元测验")).findFirst().orElseThrow();
@@ -433,6 +450,8 @@ class MoocOwnerListTest {
                 b.onclick=()=>{b.outerHTML='<p id="attempts">截止后不计分 独立完成 诚信声明</p><a target="_blank" href="/learn/sample-2?hiddenMenu=1&amp;tid=7#/learn/quiz?id=5">前往作答</a>';
                     setTimeout(()=>document.getElementById('attempts').prepend('有效提交次数 0/2 '), 650);}</script>
                 """;
+        if (second) html = html.replace("有效提交次数 0/2", "有效提交次数 1/2")
+                .replace("前往作答", resume ? "继续作答" : "再次作答");
         String list = HOME + "spoc/learn/sample-3?tid=9#/learn/testlist";
         var recording = new ArrayList<String>();
         var submissions = new java.util.concurrent.atomic.AtomicInteger();
@@ -446,6 +465,7 @@ class MoocOwnerListTest {
             paper.append("<div class='j-title j-richTxt'>合成题").append(i).append("</div><ul>");
             for (int k = 0; k < widths.get(i); k++)
                 paper.append("<li><input type=").append(multi ? "checkbox" : "radio").append(" name=r").append(i)
+                        .append(resume && i < 9 && k == 0 ? " checked" : "")
                         .append("><span class=f-richEditorText>").append("甲乙丙丁戊".charAt(k)).append("</span></li>");
             paper.append("</ul></section>");
         }
@@ -465,7 +485,10 @@ class MoocOwnerListTest {
         MoocBrowser.Replay replay = route -> {
             String url = route.request().url();
             String body;
-            if (url.equals(HOME+"learn/sample-2?hiddenMenu=1&tid=7")) body = !mixed ? start.toString() :
+            if (url.equals(HOME+"learn/sample-2?hiddenMenu=1&tid=7")) body = resume
+                    ? "<script>window.webUser={id:1};window.changes=[];document.onchange=e=>changes.push(e.target.name)</script>"
+                            + paper.toString().replace("fetch('/accept')", "if(changes.join() === 'r9') fetch('/accept')")
+                    : !mixed ? start.toString() :
                     start.toString().replace("fetch('/accept')",
                             "if ([...document.querySelectorAll('li input')].map(e=>+e.checked).join('')==='010101000001') fetch('/accept')");
             else if (url.equals(HOME+"accept")) { submissions.incrementAndGet(); body = "ok"; }
@@ -475,21 +498,28 @@ class MoocOwnerListTest {
                         <title>合成近代物理</title><script>window.webUser={id:1};window.moocTermDto={id:7}</script>
                         <section><h4 onclick="this.nextElementSibling.hidden=false">第五周单元测试</h4>
                         <div hidden>截止时间 2026/12/31 08:00 <p>有效提交次数 %s/2</p>%s</div></section>
-                        """.formatted(done ? 1 : 0, done ? """
+                        """.formatted((second ? 1 : 0) + (done ? 1 : 0), second || done ? """
                         <p>有效分数 35.00/50.00</p>
                         <table><tr><th>次数</th><th>测试时间</th><th>得分</th><th>操作</th></tr>
-                        <tr><td>1</td><td>2026/12/30 12:00</td><td>35.00（最终）</td><td>查看</td></tr></table>
-                        """ : "");
+                        <tr><td>1</td><td>2026/12/30 %s</td><td>35.00（最终）</td><td>查看</td></tr>%s</table>
+                        """.formatted(second ? "11:00" : "12:00", second && done ?
+                        "<tr><td>2</td><td>2026/12/30 12:00</td><td>30.00</td><td>查看</td></tr>" : "") : "");
             } else { serve(route); return; }
             route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody(body));
         };
-        try (var session = MoocExercise.openGraded(context, item, (k,v) -> recording.add(k+"="+v), list,
-                (sent,total) -> recording.add("checkpoint="+total), replay)) {
+        java.util.function.BiConsumer<String,Integer> log = (k,v) -> recording.add(k+"="+v);
+        java.util.function.BiConsumer<java.time.Instant,Integer> mark = (sent,total) -> recording.add("checkpoint="+total);
+        try (var session = switch (scenario) {
+            case RESUME, CONFLICT -> MoocExercise.resumeRetake(context, item, log, list, mark, replay);
+            case RETAKE -> MoocExercise.openRetake(context, item, log, list, mark, replay);
+            default -> MoocExercise.openGraded(context, item, log, list, mark, replay);
+        }) {
             assertThrows(InputFailure.class, () -> MoocExercise.openGraded(context, item, (k,v) -> {},
                     list, (sent,total) -> {}, replay));
             assertThrows(InputFailure.class, () -> MoocConnector.acquire(profile));
             session.begin(() -> {});
-            assertTrue(recording.containsAll(List.of("GRADED_INTRO_START_PAGE=1",
+            if (resume) assertTrue(recording.contains("GRADED_RECOVERY_CHECKED=9"));
+            else assertTrue(recording.containsAll(List.of("GRADED_INTRO_START_PAGE=1",
                     "GRADED_START_CHECKBOXES=1", "GRADED_START_BOX_CLICK=1",
                     "GRADED_START_BUTTONS=1", "GRADED_START_CLICK=1")));
             var questions = session.currentQuestions();
@@ -514,7 +544,17 @@ class MoocOwnerListTest {
                     assertEquals(1200, bitmap.getWidth());
                     assertTrue(bitmap.getHeight() > 300);
                 }
-                session.stageVisual(op, Collections.nCopies(10, 0), () -> {});
+                var answers = new ArrayList<>(Collections.nCopies(10, 0));
+                if (scenario == Scenario.CONFLICT) answers.set(8, 1);
+                session.stageVisual(op, answers, () -> {});
+            }
+            if (scenario == Scenario.CONFLICT) {
+                assertEquals(ActionOutput.Outcome.REJECTED, session.execute(request));
+                assertTrue(recording.contains("DRAFT_CONFLICT=1"));
+                assertFalse(recording.stream().anyMatch(e -> e.startsWith("FILL_CLICK=")
+                        || e.startsWith("checkpoint=") || e.startsWith("SUBMIT_ISSUED=")));
+                assertEquals(0, submissions.get());
+                return;
             }
             assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
             assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
@@ -530,7 +570,11 @@ class MoocOwnerListTest {
             assertEquals(2, Collections.frequency(recording, "SPOC_COUNTS_MATCH=1")); // before entry and submission
             assertEquals(1, Collections.frequency(recording, "checkpoint=2"));
             assertEquals(1, Collections.frequency(recording, "SUBMIT_CONFIRM_CLICK=1"));
-            assertTrue(session.verifiedReceipt().orElseThrow().display().contains("35.00/50.00"));
+            assertTrue(recording.indexOf("checkpoint=2") < recording.indexOf("SUBMIT_CLICK=1"));
+            assertTrue(recording.indexOf("SUBMIT_CLICK=1") < recording.indexOf("SUBMIT_CONFIRM_CLICK=1"));
+            assertTrue(recording.indexOf("SUBMIT_CONFIRM_CLICK=1") < recording.indexOf("RECEIPT_RECHECK=1"));
+            assertEquals(resume ? 9 : 0, recording.stream().filter(e -> e.startsWith("REUSED_SELECTION=")).count());
+            assertTrue(session.verifiedReceipt().orElseThrow().display().contains(second ? "30.00/50.00" : "35.00/50.00"));
         }
         MoocConnector.acquire(profile);
         MoocConnector.release(profile);
@@ -624,6 +668,47 @@ class MoocOwnerListTest {
         } catch (InputFailure failure) {
             throw new AssertionError("Setup events: " + recording, failure);
         }
+    }
+
+    @Test void lookupChecksOwnerAndStableTaskAndReleasesOnFailure() throws Exception {
+        var prior = read(null);
+        var item = prior.page().items().stream().filter(q -> q.title().equals("第5周 单元测验")).findFirst().orElseThrow();
+        try (var unused = background(prior)) { assertTrue(requests.isEmpty()); }
+        var match = prior.match();
+        var binding = new CourseConnector.Binding(SOURCE, "mooc", match.course(), match.group(),
+                Set.of(CourseConnector.Access.TASKS));
+        var context = new CourseConnector.Context(profile, match.accountLabel(), List.of(binding),
+                selection(prior).clock(), Duration.ofSeconds(60));
+        String list = HOME + "spoc/learn/sample-3?tid=9#/learn/testlist";
+        var owner = new java.util.concurrent.atomic.AtomicInteger(1);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        MoocBrowser.Replay replay = route -> {
+            if (!route.request().url().equals(list.split("#")[0])) {
+                serve(route);
+                return;
+            }
+            reads.incrementAndGet();
+            route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody("""
+                    <title>合成近代物理</title><script>window.webUser={id:%d};window.moocTermDto={id:7}</script>
+                    <section><h4>第五周单元测试</h4><p>截止时间 2026/12/05 08:00 有效提交次数 1/2</p>
+                    <p>有效分数 35.00/50.00</p>
+                    <table><tr><th>次数</th><th>测试时间</th><th>得分</th><th>操作</th></tr>
+                    <tr><td>1</td><td>2026/12/05 07:30</td><td>35.00（最终）</td><td>查看</td></tr></table></section>
+                    """.formatted(owner.get())));
+        };
+        var result = MoocExercise.lookup(context, item, list, null, (k,v) -> {}, replay);
+        assertEquals(1, result.used());
+        assertFalse(result.confirms(2, Samples.CLOCK.instant(), Samples.CLOCK.instant()));
+        owner.set(2);
+        assertThrows(InputFailure.class, () -> MoocExercise.lookup(context, item, list, null, (k,v) -> {}, replay));
+        owner.set(1);
+        html = html.replace("data-quiz-id=5", "data-quiz-id=55");
+        assertThrows(InputFailure.class, () -> MoocExercise.lookup(context, item, list, null, (k,v) -> {}, replay));
+        assertEquals(2, reads.get());
+        html = html.replace("data-quiz-id=55", "data-quiz-id=5").replace("article", "div");
+        assertEquals(result, MoocExercise.lookup(context, item, list, null, (k,v) -> {}, replay));
+        MoocConnector.acquire(profile);
+        MoocConnector.release(profile);
     }
 
     @Test void receiptRequiresSameAttemptMinuteAndScore() throws Exception {

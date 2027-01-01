@@ -797,6 +797,38 @@ class MoocQuestionFragmentsTest {
         assertFalse(failure.getMessage().contains("q7"));
     }
 
+    @Test void submissionStopsBeforeClickIfTheCheckpointOrNextGuardFails() throws Exception {
+        try (var input = new OfflinePage("<button onclick='window.clicked=true'>提交答案</button>", true)) {
+            for (boolean cancelled : List.of(false, true)) {
+                var submission = new MoocSubmission((key, count) -> {}, (sent, limit) -> {
+                    if (!cancelled) throw new IllegalStateException();
+                }, () -> true);
+                var button = submission.button(input.page, true);
+                assertThrows(IllegalStateException.class, () ->
+                        submission.dispatch(java.time.Instant.EPOCH, 2, button, true,
+                                () -> { throw new IllegalStateException(); }, () -> true));
+                assertEquals(cancelled ? "GUARD" : "CHECKPOINT", submission.phase());
+                assertNull(submission.submitted());
+                assertNull(input.page.evaluate("window.clicked"));
+            }
+        }
+    }
+
+    @Test void nativeConfirmationCannotBeRearmedAfterAWarning() throws Exception {
+        for (boolean warning : List.of(false, true)) {
+            String first = warning ? "confirm('还有1题未答，确定提交？');" : "";
+            try (var input = new OfflinePage("<button onclick=\"" + first
+                    + "window.accepted=confirm('确定提交答案吗？');this.hidden=true\">提交答案</button>", true)) {
+                var submission = new MoocSubmission((key, count) -> {}, (sent, limit) -> {}, () -> true);
+                input.context.onDialog(submission::onDialog);
+                submission.dispatch(java.time.Instant.EPOCH, 2, submission.button(input.page, true),
+                        true, () -> {}, () -> true);
+                assertEquals(warning, submission.blocked());
+                assertEquals(!warning, input.page.evaluate("window.accepted"));
+            }
+        }
+    }
+
     private static final class OfflinePage implements AutoCloseable {
         final BrowserContext context;
         final Page page;

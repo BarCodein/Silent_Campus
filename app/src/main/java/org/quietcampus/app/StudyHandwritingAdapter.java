@@ -107,23 +107,7 @@ public final class StudyHandwritingAdapter implements StudyHandwriting {
 
     /** Builds the only document text sent to the renderer: a Han title followed by the body. */
     static String markdownFor(String title, String body) {
-        if (title == null || title.isBlank()) throw new IllegalArgumentException("Missing handwriting title");
-        if (body == null || body.isBlank()) throw new IllegalArgumentException("Missing handwriting body");
-        String heading = title.strip();
-        if (!heading.codePoints().allMatch(StudyHandwritingAdapter::isHan)) {
-            throw new IllegalArgumentException("Handwriting title must contain Han characters only");
-        }
-        String text = body.replace("\r\n", "\n").replace('\r', '\n');
-        if (text.lines().anyMatch(line -> line.strip().startsWith("!["))) {
-            throw new IllegalArgumentException("Images are not supported in this handwriting export");
-        }
-        return "# " + heading + "\n\n" + text + (text.endsWith("\n") ? "" : "\n");
-    }
-
-    private static boolean isHan(int code) {
-        return (code >= 0x3400 && code <= 0x9FFF)
-                || (code >= 0x20000 && code <= 0x2A6DF)
-                || (code >= 0x2A700 && code <= 0x2EBEF);
+        return HandwritingExportRequest.markdownFor(title, body);
     }
 
     @Override public Job start(String title, String body, Path folder, Style style, long seed, Duration timeout) {
@@ -132,14 +116,13 @@ public final class StudyHandwritingAdapter implements StudyHandwriting {
         }
         if (timeout.isZero() || timeout.isNegative()) throw new IllegalArgumentException("Timeout must be positive");
         AdapterJob job = new AdapterJob();
-        Thread.ofVirtual().name("study-handwriting-adapter").start(() -> run(job, title, body, folder, style, seed, timeout));
+        Thread.ofPlatform().daemon(false).name("study-handwriting-adapter")
+                .start(() -> run(job, title, body, folder, style, seed, timeout));
         return job;
     }
 
     private void run(AdapterJob job, String title, String body, Path folder, Style style, long seed, Duration timeout) {
         Path inputDir = null;
-        boolean rendererCalled = false;
-        boolean rendererSettled = false;
         try {
             if (job.isCancelled()) throw new CancellationException();
             if (!filesAvailable()) throw new IOException("Handwriting configuration unavailable");
@@ -158,17 +141,10 @@ public final class StudyHandwritingAdapter implements StudyHandwriting {
             if (job.isCancelled()) throw new CancellationException();
             Path jobDir = nextJobDirectory(outFolder);
             Future<HandwritingRenderer.Export> future = renderer.render(input, jobDir, cache,
-                    HandwritingRenderer.Style.valueOf(style.name()), seed, timeout);
-            rendererCalled = true;
+                    HandwritingRenderer.Style.valueOf(style.name()), seed, timeout, () -> deleteInput(input.getParent()));
+            inputDir = null; // The renderer now owns cleanup even if cancellation preceded attach().
             job.attach(future);
-            HandwritingRenderer.Export rendered;
-            try {
-                rendered = future.get();
-            } catch (ExecutionException failure) {
-                rendererSettled = true;
-                throw failure;
-            }
-            rendererSettled = true;
+            var rendered = future.get();
             if (job.isCancelled()) throw new CancellationException();
             if (!job.complete(new Export(rendered.pages(), rendered.pdf(), rendered.manifest()))) {
                 throw new CancellationException();
@@ -186,10 +162,7 @@ public final class StudyHandwritingAdapter implements StudyHandwriting {
             if (job.isCancelled()) job.cancelComplete();
             else job.fail(failure);
         } finally {
-            // Only delete the temporary input when no renderer is using it and no cancellation raced it.
-            if (inputDir != null && !job.isCancelled() && (!rendererCalled || rendererSettled)) {
-                deleteTree(inputDir);
-            }
+            if (inputDir != null) deleteInput(inputDir);
         }
     }
 
@@ -202,14 +175,11 @@ public final class StudyHandwritingAdapter implements StudyHandwriting {
         throw new IOException("Too many handwriting exports in this second");
     }
 
-    private static void deleteTree(Path root) {
-        try (var paths = Files.walk(root)) {
-            paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException ignored) {
-                }
-            });
+    private static void deleteInput(Path root) {
+        try {
+            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return;
+            Files.deleteIfExists(root.resolve("input.md"));
+            Files.deleteIfExists(root);
         } catch (IOException ignored) {
         }
     }

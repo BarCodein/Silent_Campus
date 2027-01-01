@@ -414,18 +414,117 @@ final class MoocDelegationTest {
         }
     }
 
+    @Test void verifiedFirstRowAfterIntroAllowsSecondAndInterruptedFillingPreservesOnlyOneClaim() throws Exception {
+        var item = new RawItem(new ItemKey(quiz.key().source(), "interrupted"), 1, RawItem.Kind.QUIZ,
+                "第四周单元测试", "课程", clock.instant(), Optional.of(clock.instant().plusSeconds(3600)),
+                RawItem.Progress.UNKNOWN);
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var grant = MoocDelegation.Permit.spoc(item, permit.until(), url, false);
+        var lookup = MoocDelegation.Permit.spoc(item, permit.until(), url, true);
+        var first = new org.quietcampus.mooc.SpocReceipt.Record(1, 2, clock.instant(),
+                java.math.BigDecimal.TEN, java.math.BigDecimal.TEN);
+        try (var db = create()) {
+            db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
+                    SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
+            var history = queue(db);
+            var intro = new Page(item);
+            intro.stop = Optional.of(START_PAGE);
+            assertEquals(START_PAGE, history.run(item, grant, () -> true, () -> intro).result());
+            assertTrue(history.observeReceipt(item, lookup, first, () -> true).retakeAvailable());
+            assertEquals(0, intro.writes);
+            var beforeFill = new Page(item);
+            beforeFill.interruptBeforeFill = true;
+            var initial = history.retakePermit(item, grant);
+            try {
+                assertEquals(CHECK_PLATFORM, history.run(item, initial, () -> true, () -> beforeFill).result());
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally {
+                Thread.interrupted();
+            }
+            assertEquals(0, beforeFill.writes);
+            assertEquals(MANUAL, history.run(item, initial, () -> true, () -> fail()).result());
+            assertTrue(history.observeReceipt(item, lookup, first, () -> true).retakeAvailable());
+            assertFalse(history.retakePermit(item, grant).resumeDraft());
+            var second = new Page(item);
+            second.interrupt = true;
+            try {
+                assertEquals(CHECK_PLATFORM, history.run(item, history.retakePermit(item, grant),
+                        () -> true, () -> second).result());
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally {
+                Thread.interrupted();
+            }
+            assertEquals(0, second.writes);
+        }
+        try (var db = PrivateWorkspace.openExisting(root.resolve("demo.qc"), key)) {
+            var history = queue(db);
+            assertTrue(history.observeReceipt(item, lookup, first, () -> true).retakeAvailable());
+            var resume = history.retakePermit(item, grant);
+            assertTrue(resume.resumeDraft());
+            var page = new Page(item);
+            page.beforeSubmit = () -> history.checkpoint(item, resume, () -> true).accept(clock.instant(), 2);
+            page.interrupt = true;
+            try {
+                assertEquals(CHECK_PLATFORM, history.run(item, resume, () -> true, () -> page).result());
+            } finally {
+                Thread.interrupted();
+            }
+            assertFalse(history.stoppedBeforeDispatch(item));
+            assertFalse(history.observeReceipt(item, lookup, first, () -> true).retakeAvailable());
+            assertEquals(CHECK_PLATFORM, history.run(item, resume, () -> true, () -> fail()).result());
+        }
+    }
+
+    @Test void interruptedResumeWithoutDispatchNeverReclaimsTheSameDraft() throws Exception {
+        var item = new RawItem(new ItemKey(quiz.key().source(), "draft-stop"), 1, RawItem.Kind.QUIZ,
+                "第四周单元测试", "课程", clock.instant(), Optional.of(clock.instant().plusSeconds(3600)),
+                RawItem.Progress.UNKNOWN);
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var grant = MoocDelegation.Permit.spoc(item, permit.until(), url, false);
+        var lookup = MoocDelegation.Permit.spoc(item, permit.until(), url, true);
+        var first = new org.quietcampus.mooc.SpocReceipt.Record(1, 2, clock.instant(),
+                java.math.BigDecimal.ONE, java.math.BigDecimal.TEN);
+        MoocDelegation.Permit resume;
+        try (var db = create()) {
+            db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
+                    SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
+            var history = queue(db);
+            var page = new Page(item);
+            page.beforeSubmit = () -> { throw new IllegalStateException(); };
+            assertEquals(CHECK_PLATFORM, history.run(item, grant.retake(), () -> true, () -> page).result());
+            resume = history.retakePermit(item, grant);
+            assertTrue(resume.resumeDraft());
+            var early = new Page(item);
+            early.failBeforeFill = true;
+            assertEquals(CHECK_PLATFORM, history.run(item, resume, () -> true, () -> early).result());
+            assertEquals(0, early.writes);
+        }
+        try (var db = PrivateWorkspace.openExisting(root.resolve("demo.qc"), key)) {
+            var history = queue(db);
+            assertTrue(history.stoppedBeforeDispatch(item));
+            assertFalse(history.observeReceipt(item, lookup, first, () -> true).retakeAvailable());
+            assertEquals(CHECK_PLATFORM, history.run(item, resume, () -> true, () -> fail()).result());
+            assertEquals(CHECK_PLATFORM, history.run(item, history.retakePermit(item, grant),
+                    () -> true, () -> fail()).result());
+        }
+    }
+
     @Test void traceOnlyWritesKnownEventsAndBoundedCounts() throws Exception {
         var folder = root.resolve("trace");
         try (var trace = new MoocTrace(folder)) {
             trace.accept("READ_BACK", 10);
             trace.accept("WRITE_STOP_PHASE_SPOC_FRESH", 1);
+            trace.accept("ATTEMPT_CHECKBOXES", 4);
+            trace.accept("TIMEOUT_ROLE_RADIOS", 2);
+            trace.accept("ATTEMPT_PRIVATE", 1);
             trace.accept("WRITE_STOP_PHASE_PRIVATE", 1);
             trace.accept("READ_BACK", 123456789);
             trace.accept("https://private.example\nSUBMIT_CLICK", 1);
         }
         try (var files = java.nio.file.Files.list(folder)) {
             var lines = java.nio.file.Files.readAllLines(files.findFirst().orElseThrow());
-            assertEquals(List.of("READ_BACK=10", "WRITE_STOP_PHASE_SPOC_FRESH=1", "RUN_END=1"),
+            assertEquals(List.of("READ_BACK=10", "WRITE_STOP_PHASE_SPOC_FRESH=1",
+                            "ATTEMPT_CHECKBOXES=4", "TIMEOUT_ROLE_RADIOS=2", "RUN_END=1"),
                     lines.stream().map(line -> line.split(" ")[1]).toList());
         }
     }
@@ -577,13 +676,17 @@ final class MoocDelegationTest {
             assertEquals(List.of(new QuizDraft.Select("private-question", List.of("private-second"))), draft.values());
         }
         private Runnable beforeSubmit = () -> {};
-        public void solveAndStage(UUID operation, Runnable guard) {
+        private boolean interruptBeforeFill;
+        public void solveAndStage(UUID operation, Runnable guard) throws InterruptedException {
             guard.run();
+            if (interruptBeforeFill) throw new InterruptedException();
             if (failBeforeFill) throw new IllegalStateException();
             staged = operation;
         }
-        public Outcome execute(Request request) {
+        private boolean interrupt;
+        public Outcome execute(Request request) throws InterruptedException {
             beforeSubmit.run();
+            if (interrupt) throw new InterruptedException();
             assertEquals(staged, request.operationId());
             writes++;
             return Outcome.CONFIRMED;
