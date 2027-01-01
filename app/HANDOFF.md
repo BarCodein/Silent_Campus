@@ -1,5 +1,43 @@
 # QuietCampus 应用交接
 
+## 第六周 · 主程序实站验证未完成
+
+使用当前工作树离线构建 `app -am -Pcourse-web -DskipTests package`，由 `Main --personal` 进入「来源 → 课程与课堂」，通过目标单元测试的一次性授权启动。正式入口在进入作答前返回 `PLEDGE_AND_GRADE`。未代确认声明、未触发模型请求、回填或提交。随后同一应用的「核对 SPOC 成绩」已返回零次有效提交，与处理前一致。防重记录保留，未重新进卷。实站权限不延续。
+
+界面提示中的“与清单不一致”缺少依据。`MoocExercisePaper.entryStop` 只检测页面上的诚信声明和计分关键词，未对清单做冲突比较。此次验证仅证明应用内发起、入口停止和只读查分可用，自动交卷与新增回执关联仍待实站验证。
+
+## 第五周后 · 单次自动处理与成绩核对
+
+带网页组件的个人工作区进入「来源 → 课程与课堂」，展开已绑定的近代物理清单。对支持的单元测验选择「核对 SPOC 成绩」或「加入自动处理名单」，填写对应 SPOC 测验与作业列表网址。后者仅授权当前任务一次。未默认添加任何任务。
+
+WorkspaceView → PersonalHost → LiveMoocExercise → MoocDelegation。正式求解采用第五周实验的整题重排方式。每题一张 PNG，图中含 Q 题号、题干、题图和 A–D 选项。单次用户消息仅有 10 个高分辨率图片块，原始文字仅在本机参与排版和隐私检查。系统指令要求按题号返回 JSON，DeepSeek 启用高强度思考。历史复盘输入不变。新版只做了离线核验。加密工作区保存防重状态、提交前时刻、次数上限和列表地址摘要。重启后可用原地址只读复核。RECORDED 表示平台已有成绩，只有本次操作与独立回执相符才进入 COMPLETED。结果未知时不重交。
+
+基于 724f895 及既有工作树，JDK 25、Java 21 目标。测试 L2 定向共 16 项通过，77 秒。调整已有成绩显示与截止复查后仅复测应用和桌面相关 13 项，8.8 秒。未从桌面界面实站交卷。插件只读验证见 [MOOC 交接](../plugins/mooc/HANDOFF.md)。
+
+```powershell
+& .\mvnw.cmd -o -B -ntp "-Dmaven.repo.local=$PWD/.local/m2" '-Dqc.buildDir=target-r22receipt' -pl app -am '-Dsurefire.failIfNoSpecifiedTests=false' '-Dtest=WorkspaceTest#exerciseStopMessageDistinguishesTheStartPageFromSubmission,MoocOwnerListTest#exerciseIsExplicitAndDoesNotTurnOldHistoryIntoAReceipt+gradedAttemptConfirmsExactlyOnceAgainstFreshSpocRow+receiptRequiresSameAttemptMinuteAndScore,MoocDelegationTest,ReviewVisionTest' test
+```
+
+## 第十八轮后 · 第三周自动化小测
+
+2027-01-01，用户批准第三周单元测验的自动化实站全流程，模型费用上限 1 元。一次性宿主已走到图文模型作答、10 题回填读回、提交和确认点击；未取得平台独立成功回执。用户后续人工确认确认弹窗确实存在，且过期测验的有效提交次数不会随提交变化。**该测验保持防重 UNKNOWN，不再重试。**
+
+`MoocDelegation` 只在用户另行明确续次且此前记录均不阻止派发时允许新一代操作号，保留同一 effect/binding。普通工作区未开放第三周图文自动入口；完整实验宿主和日志在忽略目录 `target-round18/A/`。费用新增 20,352 微元，详见[报告](../docs/agents/round18/agent-a/REPORT.md)。
+
+## 第十六轮后 · 第三周历史卷试答
+
+2026-12-31 北京时间 21:49，单次调试入口通过[插件只读核对](../plugins/mooc/HANDOFF.md)后关闭官网专窗。仅在内存将 7 道已去标识的完整纯文字题及选项转为 Markdown，调用 DeepSeek 一次，按本地用量账本结算 2,796 微元（0.002796 元），两窗合计未超过 1 元。未发送图片、历史选择、成绩、解析或平台标识。
+
+模型返回的 7 项选择全部可解析。按原题序在独立的断网空白副本试填并逐项读回，7 项一致，3 道含图题未动，副本请求 0。仅验证选择与控件对应，未核对答案正确率。没有官网作答、交卷或回执，未标记任务完成。此单次调试不启用后台试答，不复用本次许可。
+
+## 第十六轮后 · MOOC 测验说明页
+
+实站定位见[插件交接](../plugins/mooc/HANDOFF.md)。本人操作的调试使用独立一次性记录，必须原操作同修订且未送出，不能清除旧记录、重试未知结果或覆盖原回执。普通工作区无自动重开入口。现场诊断版记录 MANUAL，费用增量 0，未回写事后推断。
+
+修复后 LiveMoocExercise 将说明页、独立完成、计分冲突、两者并存分别交给宿主。只保存停止类别，按操作标识关联到加密工作区。来源页对旧记录提示核对次数和作答规则，新记录按原因提示。新流程经过断网回放和临时库重开，未使用真实工作区重启验证。
+
+JDK 25 按 Java 21 增量编译。MoocDelegationTest，MoocOwnerListTest 的 introductionStopsBeforeTheSecondButtonWithoutTimingOut 和 thirdWeekNeedsAnExplicitAttemptAndFreshReceipt，MoocQuestionFragmentsTest 的 onlyOwnerEntryCountsAndInstructionsStayReadOnly，WorkspaceTest 的 exerciseStopMessageDistinguishesTheStartPageFromSubmission 合计 11/11 通过，24.081 秒。未跑全量回归。
+
 ## 第四轮 · B06-r1 集成候选
 
 入口仍为个人工作区的「来源」。私聊即时提醒，群聊按已保存规则处理。保存后显示读回的值，失败恢复原选择。仅在托盘启用且就绪时，最小化或关闭可留在后台。断线超过 24 小时的缺口提示保留至本窗口退出，旧历史请在钉钉核对。

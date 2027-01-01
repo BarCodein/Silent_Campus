@@ -33,6 +33,11 @@ final class MoocBrowser implements Pages {
             "(?:[a-zA-Z0-9-]+\\.)*(?:icourse163\\.org|edu-image\\.nosdn\\.127\\.net|"
                     + "edu-cms\\.nosdn\\.127\\.net|edu-ws\\.nosdn\\.127\\.net|"
                     + "edu-common\\.nosdn\\.127\\.net)");
+    List<MoocReview.Part> questionScreenshots(List<MoocReview.Question> questions)
+            throws InputFailure, InterruptedException {
+        return MoocQuestionLayout.render(driver, questions);
+    }
+
     private Playwright driver;
     private BrowserContext browser;
     private Page center;
@@ -57,6 +62,8 @@ final class MoocBrowser implements Pages {
     private final BiPredicate<String, BrowserContext> arrival;
     private final boolean includeOwnerList;
     private final boolean restoring;
+    private boolean ownerWindow;
+    private BooleanSupplier confirmHome;
     private Page homePage;
 
     private MoocEnrollment directoryLoad;
@@ -82,6 +89,18 @@ final class MoocBrowser implements Pages {
 
     static MoocBrowser restore(Replay replay) {
         return new MoocBrowser(replay, null, true);
+    }
+
+    static MoocBrowser visibleRestore() {
+        var browser = restore(null);
+        browser.ownerWindow = true;
+        return browser;
+    }
+
+    static MoocBrowser assistedRestore(BooleanSupplier confirmHome) {
+        var browser = visibleRestore();
+        browser.confirmHome = Objects.requireNonNull(confirmHome);
+        return browser;
     }
 
     private MoocBrowser(Replay replay, BiPredicate<String, BrowserContext> arrival, boolean includeOwnerList) {
@@ -317,7 +336,7 @@ final class MoocBrowser implements Pages {
         var options = browserOptions(query, replay != null);
         if (arrival != null || restoring) {
             require(publicCourse());
-            options.setHeadless(restoring || replay != null).setOffline(replay != null);
+            options.setHeadless(restoring && !ownerWindow || replay != null).setOffline(replay != null);
         }
         browser = driver.chromium().launchPersistentContext(query.profile(), options);
         browser.setDefaultTimeout(Math.min(25000, query.timeout().toMillis()));
@@ -433,6 +452,10 @@ final class MoocBrowser implements Pages {
         check();
         homePage = browser.newPage();
         homePage.navigate(HOME, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+        if (confirmHome != null) {
+            homePage.bringToFront();
+            if (!confirmHome.getAsBoolean()) throw new InterruptedException();
+        }
         var mine = named(homePage, AriaRole.BUTTON, "我的课程");
         homePage.waitForCondition(() -> challenge(homePage) || mine.isVisible() || login(homePage)
                 || !(HOME.equals(homePage.url()) || (HOME + "index.htm").equals(homePage.url())));
@@ -1136,12 +1159,52 @@ final class MoocBrowser implements Pages {
         return true;
     }
 
+    boolean gradedDestination(Page page, Binding binding) {
+        if (!attemptDestination(page, binding)) return false;
+        var uri = URI.create(page.url());
+        var query = Objects.toString(uri.getRawQuery(), "");
+        String term = "tid=" + offering.termId();
+        return uri.getRawPath().equals("/learn/" + offering.slug())
+                && (query.equals(term) || query.equals("hiddenMenu=1&" + term) || query.equals(term + "&hiddenMenu=1"))
+                && Objects.toString(uri.getRawFragment(), "").matches("/learn/quiz\\?id=[1-9][0-9]{0,23}");
+    }
+
     void verifyAttempt(Page attempt, Binding b) throws InputFailure, InterruptedException {
         require(attemptDestination(attempt, b));
         verify(center);
         require(original.equals(currentDirectory()) && !challenge(attempt));
         verify(attempt);
         require(MoocIdentity.ownerMarker(attempt, original.account()) == 1 && attemptDestination(attempt, b));
+    }
+
+    void verifyReview(Page page, Binding binding, java.util.function.BiConsumer<String,Integer> log)
+            throws InputFailure, InterruptedException {
+        log.accept("REVIEW_DESTINATION", attemptDestination(page, binding) ? 1 : 0);
+        require(attemptDestination(page, binding));
+        verify(center);
+        log.accept("REVIEW_CENTER", 1);
+        require(original.equals(currentDirectory()) && !challenge(page));
+        log.accept("REVIEW_DIRECTORY", 1);
+        check();
+        require(!loginVisible(page) && !blocked && page.url().startsWith(HOME));
+        int owner = MoocIdentity.ownerMarker(page, original.account());
+        log.accept("REVIEW_OWNER", owner == 1 ? 1 : 0);
+        require(owner == 1 && attemptDestination(page, binding));
+        // History has its own ten-question/forty-disabled-control completeness gate.
+        require(page.locator("[aria-busy=true]:visible,.loading:visible,.pagination:visible,[aria-label=分页]:visible").count()==0);
+    }
+
+    SpocReceipt.Record spocRecord(Binding binding, org.quietcampus.domain.RawItem item, String address)
+            throws InputFailure, InterruptedException {
+        check();
+        verify(center);
+        require(restoring && original.equals(currentDirectory()) && offering.group().equals(binding.group())
+                && original.account().equals(query.expectedAccount().orElseThrow()));
+        var record = SpocReceipt.read(browser, address, original.account(), offering.termId(), item, sink);
+        check();
+        verify(center);
+        require(original.equals(currentDirectory()));
+        return record;
     }
 
     Page receiptList(Binding b) throws InputFailure, InterruptedException {

@@ -4,6 +4,8 @@ import org.quietcampus.api.CourseConnector;
 import org.quietcampus.api.InputFailure;
 import org.quietcampus.api.QuizDraft;
 import org.quietcampus.domain.RawItem;
+import org.quietcampus.desktop.StudyAssistant;
+import org.quietcampus.mooc.SpocReceipt;
 import org.quietcampus.mooc.MoocExercise;
 import org.quietcampus.storage.PrivateWorkspace;
 
@@ -25,22 +27,78 @@ final class LiveMoocExercise implements MoocDelegation.Session {
             BiConsumer<String,Integer> diagnostics, boolean reconcile) throws InputFailure, InterruptedException {
         Clock clock = context.clock();
         var solver = new DeepSeekStudy();
-        var queue = new MoocDelegation(db, clock, solver::solveExercise, diagnostics);
+        var progress = new Progress();
+        var events = diagnostics.andThen(progress);
+        var queue = new MoocDelegation(db, clock, solver::solveExercise, events);
+        if (permit != null && permit.lookup()) {
+            if (!active.getAsBoolean() || !permit.item().equals(selected.key())
+                    || permit.revision() != selected.revision() || !clock.instant().isBefore(permit.until()))
+                throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+            return queue.observeReceipt(selected, permit, MoocExercise.lookup(context, selected, permit.spoc()), active);
+        }
         if (reconcile) return queue.reconcile(selected,
                 () -> new LiveMoocExercise(MoocExercise.open(context, selected, diagnostics)));
         if (permit == null || !solver.exerciseAvailable()) {
             diagnostics.accept("MODEL_UNAVAILABLE", 1);
             return new MoocDelegation.Decision(MoocDelegation.Result.MANUAL, false);
         }
-        return queue.run(selected, permit, active, () -> new LiveMoocExercise(permit.thirdWeekAttempt()
+        if (permit.spoc() != null) {
+            var checkpoint = queue.checkpoint(selected, permit, active);
+            var decision = queue.run(selected, permit, active, () -> new LiveMoocExercise(permit.generation() == 1
+                    ? MoocExercise.openSupervised(context, selected, events, permit.spoc(), checkpoint)
+                    : MoocExercise.openGraded(context, selected, events, permit.spoc(), checkpoint)));
+            return progress.explain(decision);
+        }
+        return queue.run(selected, permit, active, () -> new LiveMoocExercise(permit.ownerClick()
+                ? MoocExercise.openThirdWeekWithOwner(context, selected, diagnostics)
+                : permit.thirdWeekAttempt()
                 ? MoocExercise.openThirdWeekAttempt(context, selected, diagnostics)
                 : MoocExercise.open(context, selected, diagnostics)));
+    }
+
+    // Only fixed labels reach the UI. Never expose a platform message, account or question.
+    static final class Progress implements BiConsumer<String,Integer> {
+        private String step = "检查本次授权";
+        @Override public void accept(String key, Integer count) {
+            step = switch (key) {
+                case "LAUNCH", "HOME" -> "恢复官网登录";
+                case "DIRECTORY", "IDENTITY" -> "核对本人、课程和开课期";
+                case "MATCH_COUNT" -> "加载测验与作业列表";
+                case "LIST_VERIFIED", "WEEK_MATCHES" -> "核对测验标题、截止时间和进度";
+                case "ITEM_MATCH", "EXPANDERS", "DETAIL_CLICK" -> "展开公开课详情并读取有效提交次数";
+                case "DETAIL_VERIFIED" -> "检查剩余次数、计时和声明";
+                case "SPOC_PREFLIGHT", "SPOC_LIST" -> "打开对应的 SPOC 测验列表";
+                case "SPOC_OWNER" -> "核对 SPOC 本人和课期";
+                case "SPOC_DETAIL" -> "读取 SPOC 截止时间和有效提交次数";
+                case "SPOC_RECORD", "SPOC_RECHECK" -> "复核 SPOC 逐次记录";
+                case "SPOC_COUNTS_MATCH" -> count == 1 ? "复核任务授权和防重记录" : "核对两端是否均未提交且次数一致";
+                case "ELIGIBLE", "ENTRY_VERIFIED", "START_ISSUED" -> "核对作答入口";
+                case "START_CLICK", "ATTEMPT_WAIT" -> "核对作答页";
+                case "OWNER_START_READY" -> "等待本人查看说明并决定是否开始";
+                case "OWNER_START_CLICK", "ATTEMPT_ARRIVAL", "ATTEMPT_STARTED" -> "核对题面和选项";
+                case "TARGET_VERIFIED" -> "读取整题图片并核对模型输出";
+                default -> step;
+            };
+        }
+        MoocDelegation.Decision explain(MoocDelegation.Decision decision) {
+            if (decision.result() != MoocDelegation.Result.MANUAL || !decision.receipt().isEmpty()) return decision;
+            return new MoocDelegation.Decision(decision.result(), false, "停止时正在" + step + "。");
+        }
     }
 
     @Override public String id() { return exercise.id(); }
     @Override public int apiMajor() { return exercise.apiMajor(); }
     @Override public Origin origin() { return exercise.origin(); }
     @Override public Set<String> supportedActions() { return exercise.supportedActions(); }
+    @Override public Optional<MoocDelegation.Result> entryStop() {
+        return switch (exercise.entryStop()) {
+            case NONE -> Optional.empty();
+            case START_PAGE -> Optional.of(MoocDelegation.Result.START_PAGE);
+            case PLEDGE -> Optional.of(MoocDelegation.Result.PLEDGE);
+            case GRADE -> Optional.of(MoocDelegation.Result.GRADE);
+            case PLEDGE_AND_GRADE -> Optional.of(MoocDelegation.Result.PLEDGE_AND_GRADE);
+        };
+    }
     @Override public void begin(Runnable guard) throws InputFailure, InterruptedException {
         exercise.begin(guard);
     }
@@ -53,6 +111,30 @@ final class LiveMoocExercise implements MoocDelegation.Session {
     @Override public void stage(UUID operation, QuizDraft draft, Runnable guard)
             throws InputFailure, InterruptedException {
         exercise.stage(operation, draft, guard);
+    }
+    @Override public void solveAndStage(UUID operation, Runnable guard)
+            throws InputFailure, InterruptedException, StudyAssistant.Failure {
+        var questions = exercise.currentQuestions();
+        var screenshots = exercise.questionScreenshots(questions);
+        var request = DeepSeekStudy.forReasoning().graded(questions, screenshots);
+        if (request.preview().maximumMicroYuan() > MoocDelegation.MAX_MICRO_YUAN)
+            throw new StudyAssistant.Failure(StudyAssistant.Reason.LIMIT);
+        guard.run();
+        java.util.Map<Integer,String> predictions;
+        try {
+            predictions = request.run().draft();
+        } catch (InterruptedException | StudyAssistant.Failure stop) {
+            throw stop;
+        } catch (Exception failure) {
+            throw new StudyAssistant.Failure(StudyAssistant.Reason.UNAVAILABLE);
+        }
+        guard.run();
+        var choices = java.util.stream.IntStream.range(0, 10)
+                .map(i -> predictions.get(i).charAt(0) - 'A').boxed().toList();
+        exercise.stageVisual(operation, choices, guard);
+    }
+    @Override public String receiptText() {
+        return exercise.verifiedReceipt().map(SpocReceipt.Record::display).orElse("");
     }
     @Override public Outcome execute(Request request) throws InterruptedException { return exercise.execute(request); }
     @Override public Outcome receipt(Request request) throws InterruptedException { return exercise.receipt(request); }

@@ -21,6 +21,16 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WorkspaceTest {
+    @Test void exerciseStopMessageDistinguishesTheStartPageFromSubmission() {
+        var start = WorkspaceView.exerciseText(WorkspaceCourses.Exercise.START_PAGE);
+        assertTrue(start.contains("未点击开始"));
+        var both = WorkspaceView.exerciseText(WorkspaceCourses.Exercise.PLEDGE_AND_GRADE);
+        assertTrue(both.contains("独立完成") && both.contains("计分提示") && both.contains("未作答或交卷"));
+        assertFalse(both.contains("与清单不一致"));
+        assertFalse(WorkspaceView.exerciseText(WorkspaceCourses.Exercise.PLEDGE).contains("计分提示"));
+        assertFalse(WorkspaceView.exerciseText(WorkspaceCourses.Exercise.GRADE).contains("独立完成"));
+    }
+
     private static final Instant NOW = Instant.parse("2026-01-02T02:00:00Z");
     private static final SourceKey KEY = new SourceKey("local", "synthetic-account", "sample");
 

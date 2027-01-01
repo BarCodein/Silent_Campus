@@ -21,6 +21,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -32,21 +33,55 @@ final class MoocDelegation {
     static final String SUBMIT = "mooc.quiz.submit";
     static final long MAX_MICRO_YUAN = 1_000_000;
 
-    enum Result { MANUAL, CHECK_PLATFORM, COMPLETED }
-    record Decision(Result result, boolean newReport) {}
-    record Permit(ItemKey item, long revision, Instant until, boolean thirdWeekAttempt) {
+    enum Result { MANUAL, RECORDED, CHECK_PLATFORM, COMPLETED, START_PAGE, PLEDGE, GRADE, PLEDGE_AND_GRADE }
+    record Decision(Result result, boolean newReport, String receipt) {
+        Decision(Result result, boolean newReport) { this(result, newReport, ""); }
+        @Override public String toString() { return "Decision[" + result + "]"; }
+    }
+    record Permit(ItemKey item, long revision, Instant until, boolean thirdWeekAttempt, boolean ownerClick,
+                  int generation, String spoc, boolean lookup) {
+        Permit(ItemKey item, long revision, Instant until, boolean thirdWeekAttempt, boolean ownerClick, int generation) {
+            this(item, revision, until, thirdWeekAttempt, ownerClick, generation, null, false);
+        }
+        static Permit spoc(RawItem selected, Instant until, String address, boolean lookup) {
+            if (!paired(selected) || !org.quietcampus.mooc.SpocReceipt.validAddress(address))
+                throw new IllegalArgumentException("Invalid linked list");
+            return new Permit(selected.key(), selected.revision(), until, false, false, 0, address, lookup);
+        }
+        Permit supervised() {
+            if (spoc == null || lookup || generation != 0) throw new IllegalStateException();
+            return new Permit(item, revision, until, false, false, 1, spoc, false);
+        }
         Permit(ItemKey item, long revision, Instant until) {
-            this(item, revision, until, false);
+            this(item, revision, until, false, false, 0);
+        }
+        Permit(ItemKey item, long revision, Instant until, boolean thirdWeekAttempt, boolean ownerClick) {
+            this(item, revision, until, thirdWeekAttempt, ownerClick, 0);
         }
         static Permit forThirdWeek(RawItem selected, Instant until) {
             if (!thirdWeek(selected)) throw new IllegalArgumentException("Wrong exercise");
-            return new Permit(selected.key(), selected.revision(), until, true);
+            return new Permit(selected.key(), selected.revision(), until, true, false, 0);
+        }
+        /** Only after a fresh explicit authorization and when every prior record is NOT_SENT. */
+        static Permit forThirdWeekRenewal(RawItem selected, Instant until, int generation) {
+            if (!thirdWeek(selected) || generation <= 0) throw new IllegalArgumentException("Wrong exercise");
+            return new Permit(selected.key(), selected.revision(), until, true, false, generation);
+        }
+        static Permit forOwnerClick(RawItem selected, Instant until) {
+            if (!thirdWeek(selected)) throw new IllegalArgumentException("Wrong exercise");
+            return new Permit(selected.key(), selected.revision(), until, true, true, 0);
         }
         @Override public String toString() { return "Permit[private]"; }
     }
     interface Session extends QuizDiscovery, ActionOutput, AutoCloseable {
+        default Optional<Result> entryStop() { return Optional.empty(); }
         void begin(Runnable guard) throws InputFailure, InterruptedException;
         void stage(UUID operation, QuizDraft draft, Runnable guard) throws InputFailure, InterruptedException;
+        default void solveAndStage(UUID operation, Runnable guard)
+                throws InputFailure, InterruptedException, StudyAssistant.Failure {
+            throw new IllegalStateException("Illustrated exercises unavailable");
+        }
+        default String receiptText() { return ""; }
         Outcome receipt(Request request) throws InterruptedException;
         @Override void close();
     }
@@ -77,6 +112,11 @@ final class MoocDelegation {
         return publicQuiz(item) && item.title().matches("第\\s*[二2２]\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
     }
 
+    static boolean paired(RawItem item) {
+        return publicQuiz(item) && item.title().matches(
+                "(?U)第\\s*(?:[五六七八九十]|十[一二三四五六七八九]|[5-9５-９]|1[0-9])\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
+    }
+
     static boolean thirdWeek(RawItem item) {
         return publicQuiz(item) && item.title().matches("(?U)第\\s*[三3３]\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)");
     }
@@ -92,8 +132,24 @@ final class MoocDelegation {
     }
 
     private static ActionJournal.Entry entry(RawItem item) {
-        return new ActionJournal.Entry(id("operation", item), id("effect", item),
+        return entry(item, 0);
+    }
+
+    private static ActionJournal.Entry entry(RawItem item, int generation) {
+        String operation = generation == 0 ? "operation" : "operation/" + generation;
+        return new ActionJournal.Entry(id(operation, item), id("effect", item),
                 id(SUBMIT + "/" + item.revision(), item), PENDING);
+    }
+
+    private static ActionJournal.Entry ownerEntry(RawItem item) {
+        return new ActionJournal.Entry(id("owner-operation", item), id("owner-effect", item),
+                id(SUBMIT + "/owner/" + item.revision(), item), PENDING);
+    }
+
+    private ActionJournal.Entry latest(RawItem item) {
+        if (paired(item) && journal.find(entry(item, 1).operationId()).isPresent()) return entry(item, 1);
+        if (thirdWeek(item) && journal.find(ownerEntry(item).operationId()).isPresent()) return ownerEntry(item);
+        return entry(item);
     }
 
     private boolean current(RawItem item) {
@@ -104,32 +160,131 @@ final class MoocDelegation {
 
     private void check(Permit permit, RawItem item, BooleanSupplier active) {
         if (!active.getAsBoolean() || Thread.currentThread().isInterrupted() || !clock.instant().isBefore(permit.until())
+                || permit.spoc() != null && !permit.lookup() && !clock.instant().isBefore(item.dueAt().orElseThrow())
                 || !permit.item().equals(item.key()) || permit.revision() != item.revision() || !current(item)) {
             throw new SecurityException("Exercise permission no longer valid");
         }
     }
 
-    private static Result outcome(ActionJournal.Entry saved, ActionJournal.Entry expected) {
+    private static String stopKey(ActionJournal.Entry entry) {
+        return "mooc.entry." + entry.operationId();
+    }
+
+    private Result outcome(ActionJournal.Entry saved, ActionJournal.Entry expected) {
         if (!saved.binding().equals(expected.binding()) || !saved.effectKey().equals(expected.effectKey())) {
             return Result.CHECK_PLATFORM;
         }
         return switch (saved.status()) {
             case PENDING, UNKNOWN -> Result.CHECK_PLATFORM;
-            case REJECTED, NOT_SENT -> Result.MANUAL;
+            case REJECTED -> Result.MANUAL;
+            case NOT_SENT -> switch (db.metadata(stopKey(saved)).orElse("")) {
+                case "START_PAGE" -> Result.START_PAGE;
+                case "PLEDGE" -> Result.PLEDGE;
+                case "GRADE" -> Result.GRADE;
+                case "PLEDGE_AND_GRADE" -> Result.PLEDGE_AND_GRADE;
+                default -> Result.MANUAL;
+            };
             case CONFIRMED -> Result.COMPLETED;
         };
     }
 
-    java.util.Optional<Result> previous(RawItem item) {
-        var expected = entry(item);
+    Optional<Result> previous(RawItem item) {
+        var expected = latest(item);
         return journal.find(expected.operationId()).map(saved -> outcome(saved, expected));
+    }
+
+    Optional<Result> previous(RawItem item, int generation) {
+        var expected = generation == 0 ? latest(item) : entry(item, generation);
+        return journal.find(expected.operationId()).map(saved -> outcome(saved, expected));
+    }
+
+    // A new user grant can resume an introduction once. Keep the original journal entry.
+    boolean canResume(RawItem item) {
+        if (!paired(item) || db.metadata(checkpointKey(item)).isPresent()
+                || journal.find(entry(item, 1).operationId()).isPresent()) return false;
+        var original = entry(item);
+        return journal.find(original.operationId()).filter(saved -> saved.status() == NOT_SENT)
+                .map(saved -> switch (outcome(saved, original)) {
+                    case PLEDGE, PLEDGE_AND_GRADE, START_PAGE, GRADE -> true;
+                    default -> false;
+                }).orElse(false);
+    }
+
+    private static String checkpointKey(RawItem item) {
+        return "mooc.sent." + entry(item).operationId();
+    }
+
+    private static String addressTag(String value) {
+        return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    // Written before the only submission click. Store no URL, question, answer or account label.
+    BiConsumer<Instant,Integer> checkpoint(RawItem item, Permit permit, BooleanSupplier active) {
+        return (sent, total) -> {
+            check(permit, item, active);
+            var pending = entry(item, permit.generation());
+            if (journal.find(pending.operationId()).filter(pending::equals).isEmpty()
+                    || db.metadata(checkpointKey(item)).isPresent()) throw new IllegalStateException();
+            db.putMetadata(checkpointKey(item), sent + "|" + total + "|" + addressTag(permit.spoc()));
+        };
+    }
+
+    Decision observeReceipt(RawItem item, Permit permit, org.quietcampus.mooc.SpocReceipt.Record record,
+                            BooleanSupplier active) {
+        check(permit, item, active);
+        if (!permit.lookup() || !paired(item)) throw new IllegalArgumentException();
+        var expected = latest(item);
+        var saved = journal.find(expected.operationId());
+        var state = saved.map(value -> outcome(value, expected)).orElse(Result.MANUAL);
+        boolean report = false;
+        if (state == Result.CHECK_PLATFORM && saved.isPresent()
+                && saved.get().binding().equals(expected.binding()) && saved.get().effectKey().equals(expected.effectKey())
+                && (saved.get().status() == UNKNOWN || saved.get().status() == PENDING)) {
+            var stamp = db.metadata(checkpointKey(item)).orElse("").split("[|]");
+            if (stamp.length == 3 && stamp[2].equals(addressTag(permit.spoc()))
+                    && record.confirms(Integer.parseInt(stamp[1]), Instant.parse(stamp[0]), clock.instant())) {
+                state = outcome(journal.transition(saved.get(), CONFIRMED), expected);
+                report = state == Result.COMPLETED;
+            }
+        }
+        if (state != Result.COMPLETED && state != Result.CHECK_PLATFORM && record.used() > 0)
+            state = Result.RECORDED;
+        return new Decision(state, report, record.display());
     }
 
     Decision run(RawItem item, Permit permit, BooleanSupplier active, Open open) {
         var manual = new Decision(Result.MANUAL, false);
-        if (permit == null || !(permit.thirdWeekAttempt() ? thirdWeek(item) : eligible(item))
+        if (permit == null || permit.lookup()) return manual;
+        boolean graded = permit.spoc() != null;
+        if (graded) {
+            if (!paired(item) || permit.thirdWeekAttempt() || permit.ownerClick()
+                    || !org.quietcampus.mooc.SpocReceipt.validAddress(permit.spoc())
+                    || item.progress() == RawItem.Progress.DONE
+                    || !clock.instant().isBefore(item.dueAt().orElseThrow())) return manual;
+        } else if (!(permit.thirdWeekAttempt() ? thirdWeek(item) : eligible(item))
                 || !clock.instant().isAfter(item.dueAt().orElseThrow())) return manual;
-        var pending = entry(item);
+        if (graded && permit.generation() != 0) {
+            if (permit.generation() != 1 || !canResume(item)) return new Decision(Result.CHECK_PLATFORM, false);
+        } else if (permit.generation() < 0 || permit.generation() > 0
+                && (!permit.thirdWeekAttempt() || permit.ownerClick())) return manual;
+        if (permit.thirdWeekAttempt() && permit.generation() > 0) {
+            for (int prior = 0; prior < permit.generation(); prior++) {
+                var saved = journal.find(entry(item, prior).operationId());
+                if (saved.isPresent() && saved.get().blocksDispatch())
+                    return new Decision(Result.CHECK_PLATFORM, false);
+            }
+            var owner = journal.find(ownerEntry(item).operationId());
+            if (owner.isPresent() && owner.get().blocksDispatch())
+                return new Decision(Result.CHECK_PLATFORM, false);
+        }
+        if (permit.ownerClick()) {
+            if (!permit.thirdWeekAttempt()) return manual;
+            var original = entry(item);
+            var prior = journal.find(original.operationId());
+            if (prior.isEmpty() || prior.get().status() != NOT_SENT
+                    || outcome(prior.get(), original) != Result.MANUAL) return manual;
+        }
+        var pending = permit.ownerClick() ? ownerEntry(item) : entry(item, permit.generation());
         var existing = journal.find(pending.operationId());
         if (existing.isPresent()) return new Decision(outcome(existing.get(), pending), false);
         Runnable guard = () -> check(permit, item, active);
@@ -141,6 +296,7 @@ final class MoocDelegation {
         var request = new ActionOutput.Request(pending.operationId(), item.key(), SUBMIT, Map.of());
         boolean reserved = false;
         var status = NOT_SENT;
+        String receipt = "";
         try (var session = open.open()) {
             if (!"mooc".equals(session.id()) || session.origin() != CampusPlugin.Origin.LIVE) {
                 throw new SecurityException("Unexpected exercise provider");
@@ -156,38 +312,47 @@ final class MoocDelegation {
                 // Reserve once, before begin can click through, including after a delayed open.
                 if (!journal.reserve(pending)) return new Decision(Result.CHECK_PLATFORM, false);
                 reserved = true;
-                session.begin(guard);
+                try {
+                    session.begin(guard);
+                } finally {
+                    session.entryStop().ifPresent(reason -> db.putMetadata(stopKey(pending), reason.name()));
+                }
+                if (session.entryStop().isPresent()) throw new IllegalStateException("Not a question page");
                 diagnostics.accept("ATTEMPT_STARTED", 1);
                 guard.run();
                 var target = QuizDiscovery.checked(session, item).orElseThrow();
                 diagnostics.accept("TARGET_VERIFIED", 1);
-                var original = catalog.readQuiz(target, CampusPlugin.Origin.LIVE);
-                diagnostics.accept("QUESTIONS", original.questions().size());
-                for (var q : original.questions()) {
-                    if (q.kind() == StudyQuiz.Kind.FILL || q.kind() == StudyQuiz.Kind.OPEN
-                            || !plain(q.prompt()) || !q.options().stream().allMatch(MoocDelegation::plain)) {
-                        throw new IllegalStateException("Unsupported question");
+                if (graded) {
+                    session.solveAndStage(pending.operationId(), guard);
+                } else {
+                    var original = catalog.readQuiz(target, CampusPlugin.Origin.LIVE);
+                    diagnostics.accept("QUESTIONS", original.questions().size());
+                    for (var q : original.questions()) {
+                        if (q.kind() == StudyQuiz.Kind.FILL || q.kind() == StudyQuiz.Kind.OPEN
+                                || !plain(q.prompt()) || !q.options().stream().allMatch(MoocDelegation::plain)) {
+                            throw new IllegalStateException("Unsupported question");
+                        }
                     }
+                    if (original.questions().isEmpty()) throw new IllegalStateException("Empty sheet");
+                    diagnostics.accept("PLAIN_QUESTIONS", original.questions().size());
+                    var exchange = new QuizExchange(original, UUID.randomUUID());
+                    guard.run();
+                    var answer = solver.solve(exchange, MAX_MICRO_YUAN, guard);
+                    diagnostics.accept("MODEL_RETURNED", 1);
+                    guard.run();
+                    if (!target.equals(QuizDiscovery.checked(session, item).orElseThrow())) {
+                        throw new IllegalStateException("Attempt changed");
+                    }
+                    var draft = exchange.draft(answer, catalog.readQuiz(target, CampusPlugin.Origin.LIVE));
+                    if (draft.values().size() != original.questions().size()
+                            || draft.values().stream().anyMatch(v -> !(v instanceof QuizDraft.Select))
+                            || !session.supportedActions().contains(SUBMIT)) {
+                        throw new IllegalStateException("Cannot submit a partial or unsupported sheet");
+                    }
+                    diagnostics.accept("VALIDATED", draft.values().size());
+                    guard.run();
+                    session.stage(pending.operationId(), draft, guard);
                 }
-                if (original.questions().isEmpty()) throw new IllegalStateException("Empty sheet");
-                diagnostics.accept("PLAIN_QUESTIONS", original.questions().size());
-                var exchange = new QuizExchange(original, UUID.randomUUID());
-                guard.run();
-                var answer = solver.solve(exchange, MAX_MICRO_YUAN, guard);
-                diagnostics.accept("MODEL_RETURNED", 1);
-                guard.run();
-                if (!target.equals(QuizDiscovery.checked(session, item).orElseThrow())) {
-                    throw new IllegalStateException("Attempt changed");
-                }
-                var draft = exchange.draft(answer, catalog.readQuiz(target, CampusPlugin.Origin.LIVE));
-                if (draft.values().size() != original.questions().size()
-                        || draft.values().stream().anyMatch(v -> !(v instanceof QuizDraft.Select))
-                        || !session.supportedActions().contains(SUBMIT)) {
-                    throw new IllegalStateException("Cannot submit a partial or unsupported sheet");
-                }
-                diagnostics.accept("VALIDATED", draft.values().size());
-                guard.run();
-                session.stage(pending.operationId(), draft, guard);
                 guard.run();
                 status = UNKNOWN;
                 var acknowledgement = session.execute(request);
@@ -196,6 +361,7 @@ final class MoocDelegation {
                 } else {
                     guard.run();
                     status = verified(session.receipt(request));
+                    if (status == CONFIRMED) receipt = session.receiptText();
                 }
             }
         } catch (InterruptedException interrupted) {
@@ -208,7 +374,7 @@ final class MoocDelegation {
         }
         if (!reserved) return manual;
         var saved = journal.transition(pending, status);
-        return new Decision(outcome(saved, pending), saved.status() == CONFIRMED);
+        return new Decision(outcome(saved, pending), saved.status() == CONFIRMED, receipt);
     }
 
     private static boolean plain(String text) {
@@ -225,7 +391,7 @@ final class MoocDelegation {
     // Separate read-only route. Never re-enters begin, solver, stage or execute.
     Decision reconcile(RawItem item, Open open) throws InputFailure, InterruptedException {
         if ((!eligible(item) && !thirdWeek(item)) || !current(item)) return new Decision(Result.MANUAL, false);
-        var expected = entry(item);
+        var expected = latest(item);
         var saved = journal.find(expected.operationId()).orElseThrow();
         if (!saved.binding().equals(expected.binding()) || !saved.effectKey().equals(expected.effectKey())
                 || saved.status() != PENDING && saved.status() != UNKNOWN) {

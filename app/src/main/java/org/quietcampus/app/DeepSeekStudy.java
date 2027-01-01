@@ -49,6 +49,10 @@ final class DeepSeekStudy implements StudyAssistant {
         this(localDirectory(), DeepSeekTransport::prepare);
     }
 
+    static DeepSeekStudy forReasoning() {
+        return new DeepSeekStudy(localDirectory(), (dir, body) -> DeepSeekTransport.prepare(dir, body, true));
+    }
+
     private static Path localDirectory() {
         String root = System.getenv("LOCALAPPDATA");
         if (root == null || root.isBlank()) return null;
@@ -141,14 +145,49 @@ final class DeepSeekStudy implements StudyAssistant {
                                    Function<String, T> decode) throws Failure {
         String scan = Normalizer.normalize(markdown.substring(markdown.indexOf('\n') + 1), Normalizer.Form.NFKC);
         if (SENSITIVE.matcher(scan).find()) throw new Failure(Reason.SENSITIVE);
-        byte[] payload = JSON.toJson(Map.of(
-                "model", "deepseek-flash", "stream", false, "temperature", 0.1, "max_tokens", maxOutput,
-                "response_format", Map.of("type", "json_object"), "thinking", Map.of("type", "disabled"),
-                "messages", List.of(Map.of("role", "system", "content", instruction),
-                                    Map.of("role", "user", "content", markdown)))).getBytes(StandardCharsets.UTF_8);
-        if (payload.length > MAX_BYTES) throw new Failure(Reason.LARGE);
-        // Reserve at least one input token per serialized byte plus framing overhead.
-        int maxInput = Math.max(8192, payload.length + 1024);
+        return preparePayload(markdown, instruction, markdown, 0, 0, maxOutput, decode);
+    }
+
+    // No platform answer key, account, URL or live session reaches this boundary.
+    Request<Map<Integer, String>> review(List<org.quietcampus.mooc.MoocReview.Question> questions) throws Failure {
+        var input = ReviewVision.encode(questions);
+        if (SENSITIVE.matcher(Normalizer.normalize(input.text(), Normalizer.Form.NFKC)).find())
+            throw new Failure(Reason.SENSITIVE);
+        return preparePayload("历史卷 · 10 道单选 · " + input.images() + " 幅图", ReviewVision.INSTRUCTION,
+                input.blocks(), input.images(), input.encodedBytes(), 3072, ReviewVision::decode);
+    }
+
+    private <T> Request<T> preparePayload(String markdown, String instruction, Object content, int images,
+            int encodedBytes, int maxOutput, Function<String,T> decode) throws Failure {
+        return preparePayload(markdown, instruction, content, images, encodedBytes, maxOutput, decode, false);
+    }
+
+    Request<Map<Integer, String>> graded(List<org.quietcampus.mooc.MoocReview.Question> questions,
+            List<org.quietcampus.mooc.MoocReview.Part> screenshots) throws Failure {
+        var input = ReviewVision.screenshots(questions, screenshots);
+        if (SENSITIVE.matcher(Normalizer.normalize(input.text(), Normalizer.Form.NFKC)).find())
+            throw new Failure(Reason.SENSITIVE);
+        return preparePayload("单元测验 · 10 张整题截图", ReviewVision.SCREEN_INSTRUCTION,
+                input.blocks(), input.images(), input.encodedBytes(), 16384, ReviewVision::decode, true);
+    }
+
+    private <T> Request<T> preparePayload(String markdown, String instruction, Object content, int images,
+            int encodedBytes, int maxOutput, Function<String,T> decode, boolean thinking) throws Failure {
+        var message = new java.util.LinkedHashMap<String,Object>();
+        message.put("model", "deepseek-flash");
+        message.put("stream", false);
+        message.put("max_tokens", maxOutput);
+        message.put("response_format", Map.of("type", "json_object"));
+        message.put("thinking", Map.of("type", thinking ? "enabled" : "disabled"));
+        if (thinking) message.put("reasoning_effort", "high");
+        else message.put("temperature", 0.1);
+        message.put("messages", List.of(Map.of("role", "system", "content", instruction),
+                Map.of("role", "user", "content", content)));
+        byte[] payload = JSON.toJson(message).getBytes(StandardCharsets.UTF_8);
+        int framingAndText = payload.length - encodedBytes;
+        if (framingAndText > MAX_BYTES || payload.length > 48 * 1024 * 1024) throw new Failure(Reason.LARGE);
+        // Inline PNG transport bytes are not text tokens. Each image contributes at most 1024 tokens.
+        int maxInput = Math.max(8192, framingAndText + 1024 + images * 1024);
         if (directory == null) throw new Failure(Reason.UNAVAILABLE);
         Preview snapshot;
         try {

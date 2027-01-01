@@ -1,4 +1,5 @@
 import com.microsoft.playwright.*;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -20,7 +21,80 @@ final class YuketangFixture {
         var actual=YuketangWatch.observePanel(p,COURSE,true);
         require(actual==expected,"expected "+expected+" observed "+actual);
     }
-    public static void main(String[] args){
+    static void cardChecks(Page p) {
+        String group = "<span>示例班</span>";
+        String button = "<button>进入课堂</button>";
+        String prefix = STUDENT + "<div role='tabpanel' aria-label='我听的课'>";
+        String target = "<article>" + TITLE + group;
+        String other = "<article><h1>其他课</h1>" + button + "</article>";
+        String live = target + button + "</article>";
+        String nested = "<div><div>" + TITLE + "</div>" + group + "</div>";
+        p.setContent(prefix + nested + "</div>" + button);
+        var layout = YuketangCourseCheck.inspectList(p, COURSE, "示例班");
+        require(layout.adjacent() && layout.groupDepth() == 2 && layout.pageHints() == 1
+                && layout.panelHints() == 0, "nested labels, page-only hint");
+        require(YuketangCourseCheck.inspect(p, COURSE, "示例班").equals(
+                new YuketangCourseCheck.Evidence(false, 0, 0, 0)), "reject untrusted origin");
+        p.setContent(prefix + TITLE + group + "</div>");
+        require(!YuketangCourseCheck.inspectList(p, COURSE, "示例班").adjacent(), "list is not a card");
+        p.setContent(prefix + nested + group + "</div>");
+        require(!YuketangCourseCheck.inspectList(p, COURSE, "示例班").unique(), "duplicate group");
+        p.setContent(prefix + nested + nested + "</div>");
+        require(!YuketangCourseCheck.inspectList(p, COURSE, "示例班").unique(), "duplicate title");
+        p.setContent(prefix + "<div>" + TITLE + other + group + "</div></div>");
+        require(!YuketangCourseCheck.inspectList(p, COURSE, "示例班").adjacent(), "unrelated group");
+        p.setContent(prefix + target + "</article>" + other + "</div>");
+        require(YuketangWatch.observePanel(p, COURSE, true) == YuketangWatch.Signal.POSSIBLE_LIVE,
+                "panel warning for another course");
+        require(YuketangWatch.scope(p, COURSE, "示例班") == YuketangWatch.Scope.UNRESOLVED,
+                "unrelated button");
+        p.setContent(prefix + live + other + "</div>");
+        require(YuketangWatch.scope(p, COURSE, "示例班") == YuketangWatch.Scope.TARGET_CARD,
+                "button inside unique course unit");
+        require(YuketangWatch.scope(p, COURSE, "示例") == YuketangWatch.Scope.UNRESOLVED,
+                "partial group");
+        p.setContent(prefix + live + live + "</div>");
+        require(YuketangWatch.scope(p, COURSE, "示例班") == YuketangWatch.Scope.UNRESOLVED,
+                "duplicate course");
+        p.setContent(prefix + live.replace("<button>", "<button hidden>") + other + "</div>");
+        require(YuketangWatch.scope(p, COURSE, "示例班") == YuketangWatch.Scope.UNRESOLVED,
+                "hidden target button");
+        p.setContent(prefix + live + "</div><div role='alertdialog'>需要验证</div>");
+        require(YuketangWatch.scope(p, COURSE, "示例班") == YuketangWatch.Scope.UNRESOLVED,
+                "prompt appeared after listing check");
+        p.setContent(prefix.replace("aria-selected='true'", "aria-selected='false'") + live + "</div>");
+        require(YuketangWatch.scope(p, COURSE, "示例班") == YuketangWatch.Scope.UNRESOLVED,
+                "tab changed after listing check");
+    }
+    static void loginChecks(Page p) {
+        String qr = "<div role='dialog'><p>微信扫码登录</p></div>";
+        String behind = list("上课中").replace("aria-selected='true'", "aria-selected='false' onclick='window.touched=true'");
+        p.setContent(behind + qr);
+        p.evaluate("html => { window.touched=false; setTimeout(() => document.body.innerHTML=html, 600); }",
+                list("本学期"));
+        var restored = YuketangWatch.awaitStudent(p, COURSE, System.nanoTime() + Duration.ofSeconds(4).toNanos(),
+                () -> p.url().equals("about:blank"));
+        require(restored == YuketangWatch.Signal.CLEAR, "transient QR modal must allow passive restoration");
+        require(Boolean.FALSE.equals(p.evaluate("window.touched")), "no click behind QR");
+        test(p, list("上课中") + "<div role='alertdialog'>请完成身份验证</div>", YuketangWatch.Signal.BLOCKED);
+        test(p, list("上课中") + "<div role='alertdialog' hidden>已过期</div>", YuketangWatch.Signal.POSSIBLE_LIVE);
+        p.setContent(behind + "<div role='dialog'>请重新登录</div>");
+        var expired = YuketangWatch.awaitStudent(p, COURSE, System.nanoTime() + Duration.ofSeconds(3).toNanos(),
+                () -> true);
+        require(expired == YuketangWatch.Signal.LOGIN, "explicit expiration is terminal");
+        p.setContent(behind + qr + "<div role='alertdialog'>需要验证</div>");
+        var blocked = YuketangWatch.awaitStudent(p, COURSE, System.nanoTime() + Duration.ofSeconds(3).toNanos(),
+                () -> true);
+        require(blocked == YuketangWatch.Signal.BLOCKED, "security prompt wins over QR");
+        p.setContent(behind + qr + "<div role='dialog'>其他对话框</div>");
+        require(YuketangWatch.observePanel(p, COURSE, true) == YuketangWatch.Signal.BLOCKED,
+                "multiple dialogs cannot count as a normal login");
+        p.setContent(behind + qr);
+        require(YuketangWatch.awaitStudent(p, COURSE, System.nanoTime() + Duration.ofMillis(400).toNanos(),
+                () -> true) == YuketangWatch.Signal.UNKNOWN, "short observation cannot confirm expiration");
+        require(Boolean.FALSE.equals(p.evaluate("window.touched")), "no click behind blocking prompt");
+    }
+    public static void main(String[] args) throws java.io.IOException {
         try(var pw=Playwright.create();
             var chrome=pw.chromium().launch(new BrowserType.LaunchOptions().setChannel("chrome").setHeadless(true));
             var ctx=chrome.newContext(new Browser.NewContextOptions().setOffline(true).setAcceptDownloads(false))){
@@ -28,6 +102,9 @@ final class YuketangFixture {
             var requests=new AtomicInteger();
             p.onRequest(req->requests.incrementAndGet());
             p.setDefaultTimeout(4000);
+            loginChecks(p);
+            YuketangRoomFixture.run(p);
+            cardChecks(p);
             test(p,list("本学期"),YuketangWatch.Signal.CLEAR);
             require(YuketangWatch.observe(p,COURSE)==YuketangWatch.Signal.BLOCKED,"reject nonofficial origin");
             test(p,list("<div hidden>上课中</div>"),YuketangWatch.Signal.CLEAR);

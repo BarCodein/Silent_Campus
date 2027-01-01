@@ -97,6 +97,8 @@ final class MoocDelegationTest {
             db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
                     SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
             var history = queue(db);
+            var owner = MoocDelegation.Permit.forOwnerClick(item, permit.until());
+            assertEquals(MANUAL, history.run(item, owner, () -> true, () -> fail()).result());
             var page = new Page(); // returns a target belonging to the previous week
             assertEquals(MANUAL, history.run(item, specific, () -> true, () -> page).result());
             assertEquals(1, page.starts);
@@ -108,6 +110,52 @@ final class MoocDelegationTest {
             var history = queue(db);
             assertEquals(Optional.of(MANUAL), history.previous(item));
             assertEquals(MANUAL, history.run(item, specific, () -> true, () -> fail()).result());
+            var assisted = new Page();
+            var owner = MoocDelegation.Permit.forOwnerClick(item, permit.until());
+            assertEquals(MANUAL, history.run(item, owner, () -> true, () -> assisted).result());
+            assertEquals(1, assisted.starts);
+            assertEquals(0, sends);
+            assertEquals(0, assisted.writes);
+        }
+        try (var db = PrivateWorkspace.openExisting(root.resolve("demo.qc"), key)) {
+            var history = queue(db);
+            var owner = MoocDelegation.Permit.forOwnerClick(item, permit.until());
+            assertEquals(MANUAL, history.run(item, owner, () -> true, () -> fail()).result());
+            assertEquals(MANUAL, history.run(item, specific, () -> true, () -> fail()).result());
+            assertEquals(Optional.of(MANUAL), history.previous(item));
+        }
+    }
+
+    @Test void renewedThirdWeekAttemptNeedsEveryPriorRecordNotSent() throws Exception {
+        var item = new RawItem(new ItemKey(quiz.key().source(), "other-week"), 2, RawItem.Kind.QUIZ,
+                "第三周单元测试", "课程", clock.instant(), quiz.dueAt(), RawItem.Progress.UNKNOWN);
+        try (var db = create()) {
+            db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
+                    SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
+            var history = queue(db);
+            var first = new Page(item);
+            first.stop = Optional.of(START_PAGE);
+            assertEquals(START_PAGE, history.run(item, MoocDelegation.Permit.forThirdWeek(item, permit.until()),
+                    () -> true, () -> first).result());
+            assertEquals(Optional.of(START_PAGE), history.previous(item));
+            assertEquals(0, sends);
+
+            var renewed = new Page(item);
+            var generationOne = MoocDelegation.Permit.forThirdWeekRenewal(item, permit.until(), 1);
+            assertEquals(CHECK_PLATFORM, history.run(item, generationOne, () -> true, () -> renewed).result());
+            assertEquals(1, sends);
+            assertEquals(1, renewed.starts);
+            assertEquals(1, renewed.writes);
+            assertEquals(Optional.of(CHECK_PLATFORM), history.previous(item, 1));
+
+            var blocked = new Page(item);
+            var generationTwo = MoocDelegation.Permit.forThirdWeekRenewal(item, permit.until(), 2);
+            assertEquals(CHECK_PLATFORM, history.run(item, generationTwo, () -> true, () -> blocked).result());
+            assertEquals(0, blocked.starts);
+            assertEquals(1, sends);
+            assertEquals(1, renewed.writes);
+            assertThrows(IllegalArgumentException.class,
+                    () -> MoocDelegation.Permit.forThirdWeekRenewal(item, permit.until(), 0));
         }
     }
 
@@ -121,6 +169,22 @@ final class MoocDelegationTest {
             assertEquals(0, page.starts);
             assertEquals(0, sends);
             assertEquals(0, page.writes);
+        }
+    }
+
+    @Test void aCheckedPledgeIsReportedAfterRestartWithoutReadingOrWritingAnswers() throws Exception {
+        var reason = MoocDelegation.Result.PLEDGE_AND_GRADE;
+        try (var db = create()) {
+            var page = new Page();
+            page.stop = Optional.of(reason);
+            assertEquals(reason, queue(db).run(quiz, permit, () -> true, () -> page).result());
+            assertEquals(0, page.reads);
+            assertEquals(0, sends);
+            assertEquals(0, page.writes);
+        }
+        try (var db = PrivateWorkspace.openExisting(root.resolve("demo.qc"), key)) {
+            assertEquals(Optional.of(reason), queue(db).previous(quiz));
+            assertEquals(reason, queue(db).run(quiz, permit, () -> true, () -> fail()).result());
         }
     }
 
@@ -169,9 +233,95 @@ final class MoocDelegationTest {
         }
     }
 
+    @Test void progressShowsOnlyFixedStagesAndNeverOverridesUncertainSubmission() {
+        var progress = new LiveMoocExercise.Progress();
+        progress.accept("SPOC_DETAIL", 1);
+        progress.accept("untrusted text", 1);
+        progress.accept("DETAIL_STOP", 1);
+        assertEquals("停止时正在读取 SPOC 截止时间和有效提交次数。",
+                progress.explain(new MoocDelegation.Decision(MoocDelegation.Result.MANUAL, false)).receipt());
+        var unknown = new MoocDelegation.Decision(CHECK_PLATFORM, false);
+        assertSame(unknown, progress.explain(unknown));
+    }
+
+    @Test void supervisedGrantOnlyFollowsUnsentIntroAndReconcilesItsOwnOperation() throws Exception {
+        var item = new RawItem(new ItemKey(quiz.key().source(), "week-six"), 1, RawItem.Kind.QUIZ,
+                "第六周单元测试", "课程", clock.instant(), Optional.of(clock.instant().plusSeconds(3600)),
+                RawItem.Progress.UNKNOWN);
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var once = MoocDelegation.Permit.spoc(item, permit.until(), url, false);
+        var supervised = once.supervised();
+        try (var db = create()) {
+            db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
+                    SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
+            var history = queue(db);
+            assertFalse(history.canResume(item));
+            var intro = new Page(item);
+            intro.stop = Optional.of(MoocDelegation.Result.PLEDGE_AND_GRADE);
+            assertEquals(MoocDelegation.Result.PLEDGE_AND_GRADE, history.run(item, once, () -> true, () -> intro).result());
+            assertEquals(0, intro.writes);
+            assertTrue(history.canResume(item));
+        }
+        try (var db = PrivateWorkspace.openExisting(root.resolve("demo.qc"), key)) {
+            var history = queue(db);
+            assertTrue(history.canResume(item));
+            var page = new Page(item);
+            page.beforeSubmit = () -> history.checkpoint(item, supervised, () -> true).accept(clock.instant(), 2);
+            assertEquals(CHECK_PLATFORM, history.run(item, supervised, () -> true, () -> page).result());
+            assertEquals(1, page.writes);
+            assertFalse(history.canResume(item));
+            assertEquals(CHECK_PLATFORM, history.run(item, supervised, () -> true, () -> fail()).result());
+            var record = new org.quietcampus.mooc.SpocReceipt.Record(1, 2, clock.instant(),
+                    java.math.BigDecimal.TEN, java.math.BigDecimal.TEN);
+            var lookup = MoocDelegation.Permit.spoc(item, permit.until(), url, true);
+            assertEquals(COMPLETED, history.observeReceipt(item, lookup, record, () -> true).result());
+            assertEquals(Optional.of(COMPLETED), history.previous(item));
+            assertFalse(history.canResume(item));
+        }
+    }
+
+    @Test void gradedRestartUsesOnlyCheckpointAndMatchingSpocRecord() throws Exception {
+        var item = new RawItem(new ItemKey(quiz.key().source(), "new-week"), 1, RawItem.Kind.QUIZ,
+                "第五周单元测验", "课程", clock.instant(), Optional.of(clock.instant().plusSeconds(3600)),
+                RawItem.Progress.UNKNOWN);
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var once = MoocDelegation.Permit.spoc(item, permit.until(), url, false);
+        var lookup = MoocDelegation.Permit.spoc(item, permit.until(), url, true);
+        var record = new org.quietcampus.mooc.SpocReceipt.Record(1, 2, clock.instant(),
+                java.math.BigDecimal.TEN, java.math.BigDecimal.TEN);
+        try (var db = create()) {
+            db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
+                    SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
+            var history = queue(db);
+            var manualRecord = history.observeReceipt(item, lookup, record, () -> true);
+            assertEquals(RECORDED, manualRecord.result());
+            assertFalse(manualRecord.newReport());
+            assertTrue(history.previous(item).isEmpty());
+            var page = new Page(item);
+            page.beforeSubmit = () -> history.checkpoint(item, once, () -> true).accept(clock.instant(), 2);
+            assertEquals(CHECK_PLATFORM, history.run(item, once, () -> true, () -> page).result());
+            assertEquals(1, page.writes);
+        }
+        try (var db = PrivateWorkspace.openExisting(root.resolve("demo.qc"), key)) {
+            var history = queue(db);
+            assertEquals(CHECK_PLATFORM, history.run(item, once, () -> true, () -> fail()).result());
+            var wrong = MoocDelegation.Permit.spoc(item, permit.until(), url.replace("tid=9","tid=8"), true);
+            assertEquals(CHECK_PLATFORM, history.observeReceipt(item, wrong, record, () -> true).result());
+            var success = history.observeReceipt(item, lookup, record, () -> true);
+            assertEquals(COMPLETED, success.result());
+            assertTrue(success.newReport());
+            assertFalse(history.observeReceipt(item, lookup, record, () -> true).newReport());
+            assertEquals(COMPLETED, history.run(item, once, () -> true, () -> fail()).result());
+        }
+    }
+
     private final class Page implements MoocDelegation.Session {
-        private final Target target = new Target(quiz.key(), quiz.revision(), "attempt-private");
+        private final Target target;
         private boolean verified, change, readOnly;
+        private Optional<MoocDelegation.Result> stop = Optional.empty();
+        Page() { this(quiz); }
+        Page(RawItem item) { target = new Target(item.key(), item.revision(), "attempt-private"); }
+        public Optional<MoocDelegation.Result> entryStop() { return stop; }
         private int starts, reads, writes;
         private String prompt = "一加一等于多少";
         private UUID staged;
@@ -193,7 +343,13 @@ final class MoocDelegationTest {
             staged = operation;
             assertEquals(List.of(new QuizDraft.Select("private-question", List.of("private-second"))), draft.values());
         }
+        private Runnable beforeSubmit = () -> {};
+        public void solveAndStage(UUID operation, Runnable guard) {
+            guard.run();
+            staged = operation;
+        }
         public Outcome execute(Request request) {
+            beforeSubmit.run();
             assertEquals(staged, request.operationId());
             writes++;
             return Outcome.CONFIRMED;

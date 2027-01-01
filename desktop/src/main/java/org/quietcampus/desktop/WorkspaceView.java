@@ -558,6 +558,27 @@ final class WorkspaceView {
     private void addExercise(VBox rows, SourceHealth course, WorkspaceCourses api, RawItem item) {
         var state = api.exercise(item);
         if (state == WorkspaceCourses.Exercise.UNAVAILABLE) return;
+        if (api.supportsSpoc(item)) {
+            if (state != WorkspaceCourses.Exercise.ELIGIBLE)
+                rows.getChildren().add(paragraph(exerciseText(state), "small"));
+            String receipt = api.receipt(item);
+            if (!receipt.isBlank()) rows.getChildren().add(paragraph(receipt, "small"));
+            if (!course.current() || course.activity().paused() || course.activity().syncing()
+                    || state == WorkspaceCourses.Exercise.RUNNING) return;
+            var lookup = button("核对 SPOC 成绩", "只读核对" + item.title(), "theme",
+                    () -> requestSpoc(course, api, item, true));
+            lookup.disableProperty().bind(busy);
+            rows.getChildren().add(lookup);
+            boolean resume = api.canResumeSpoc(item);
+            if ((state == WorkspaceCourses.Exercise.ELIGIBLE || resume) && item.progress() != RawItem.Progress.DONE
+                    && item.dueAt().filter(clock.instant()::isBefore).isPresent()) {
+                var enroll = button(resume ? "本人查看说明后继续" : "加入自动处理名单", (resume ? "本人查看说明后继续" : "一次性授权") + item.title(), "theme",
+                        () -> requestSpoc(course, api, item, false));
+                enroll.disableProperty().bind(busy);
+                rows.getChildren().add(enroll);
+            }
+            return;
+        }
         if (state != WorkspaceCourses.Exercise.ELIGIBLE) {
             rows.getChildren().add(paragraph(exerciseText(state), "small"));
             return;
@@ -585,10 +606,38 @@ final class WorkspaceView {
         rows.getChildren().add(authorize);
     }
 
-    private static String exerciseText(WorkspaceCourses.Exercise status) {
+    private void requestSpoc(SourceHealth course, WorkspaceCourses api, RawItem item, boolean lookup) {
+        var dialog = new javafx.scene.control.TextInputDialog();
+        dialog.initOwner(scene.getWindow());
+        dialog.setTitle(lookup ? "只读核对 SPOC 成绩" : "确认自动处理一次");
+        dialog.setHeaderText(course.name() + "\n" + item.title() + "\n" + (lookup
+                ? "只查提交记录和成绩，不进卷、不交卷。"
+                : "仅在课程允许 AI 作答和自动提交时授权。本次会计分，可能用掉一次机会。\n"
+                + (api.canResumeSpoc(item) ? "请本人在专窗核对说明。仅在可如实确认且允许 AI 时亲自开始，否则关闭窗口。\n" : "")
+                + "程序只发送 10 张去标识的整题重排截图给 DeepSeek，开启深度思考，费用上限 1 元。\n"
+                + "答案完整后自动回填、提交并确认一次，再核对 SPOC 成绩。网页可能自动保存。"));
+        dialog.setContentText("对应 SPOC 测验与作业列表网址");
+        dialog.getEditor().setPromptText("https://www.icourse163.org/spoc/learn/…#/learn/testlist");
+        dialog.getDialogPane().setPrefWidth(620);
+        var ok = (javafx.scene.control.Button) dialog.getDialogPane().lookupButton(javafx.scene.control.ButtonType.OK);
+        ok.setText(lookup ? "只查成绩" : "授权一次并自动交卷");
+        ok.disableProperty().bind(dialog.getEditor().textProperty().isEmpty());
+        if (!lookup) ok.setDefaultButton(false);
+        String url = dialog.showAndWait().orElse("").strip();
+        if (!url.isEmpty()) services.runner().query(() -> api.spocExercise(item, url, lookup), queued -> {
+            if (!Boolean.TRUE.equals(queued)) message("未启动，请核对 SPOC 列表网址和课程状态。", true);
+        });
+    }
+
+    static String exerciseText(WorkspaceCourses.Exercise status) {
         return switch (status) {
-            case RUNNING -> "正在后台处理本次练习。";
-            case MANUAL -> "自动处理已停止，未交卷。请到官网核对剩余次数。";
+            case RUNNING -> "正在后台处理，请稍候。";
+            case RECORDED -> "平台已有有效提交记录，本程序不会再次交卷。";
+            case MANUAL -> "自动处理已停止，未交卷。请到官网核对剩余次数、计分规则和独立作答要求。";
+            case START_PAGE -> "已停在测验说明页，程序未点击开始。请到官网查看作答要求。";
+            case PLEDGE -> "页面出现诚信或独立完成声明。程序未作答或交卷，请本人到官网处理。";
+            case GRADE -> "测验页有计分提示。程序未作答或交卷，请到官网核对。";
+            case PLEDGE_AND_GRADE -> "页面出现诚信或独立完成声明及计分提示。程序未作答或交卷，请本人到官网核对。";
             case CHECK_PLATFORM -> "操作结果待核对。请查看官网提交记录，程序不会重试。";
             case COMPLETED -> "本次交卷已获平台记录确认。";
             default -> throw new IllegalArgumentException();

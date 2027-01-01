@@ -1,0 +1,45 @@
+{
+  "schema": "quietcampus-handwriting-styles-1",
+  "default": "C",
+  "engine": {
+    "name": "Holograph",
+    "version": "0.1.0",
+    "upstreamCommit": "7fbcc3b5f348efe24975d41db6e64ebba867b465",
+    "mathEngine": "tex",
+    "paper": "ruled_cream",
+    "looks": ["ipad", "pdf"],
+    "pen": "gel"
+  },
+  "styles": {
+    "A": {
+      "label": "neatest + C2 选样（盲评 A）",
+      "preset": "neatest_r16c2",
+      "presetParent": "neatest",
+      "rule": "C2",
+      "kind": "derived_selection"
+    },
+    "C": {
+      "label": "neatest 原生（盲评 C，默认）",
+      "preset": "neatest",
+      "presetParent": "neatest",
+      "rule": null,
+      "kind": "native"
+    },
+    "E": {
+      "label": "neatest + F2 选样（盲评 E）",
+      "preset": "neatest_r16f2",
+      "presetParent": "neatest",
+      "rule": "F2",
+      "kind": "derived_selection"
+    }
+  },
+  "page": {
+    "width": 1536,
+    "height": 2048,
+    "pdfWidthPt": 576,
+    "pdfHeightPt": 768,
+    "dpi": 192,
+    "normalization": "centered-vertical-crop-3:4; uniform; no horizontal crop"
+  },
+  "seedDefault": 0
+}

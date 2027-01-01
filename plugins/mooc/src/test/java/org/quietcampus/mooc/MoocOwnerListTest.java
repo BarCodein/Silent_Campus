@@ -240,7 +240,75 @@ class MoocOwnerListTest {
         exerciseLifecycle(3);
     }
 
+    @Test void introductionStopsBeforeTheSecondButtonWithoutTimingOut() throws Exception {
+        exerciseLifecycle(3, true);
+    }
+
+    @Test void ownerCanEnterThePaperWithoutDelegatingAnAttempt() throws Exception {
+        var prior = read(null);
+        try (var unused = background(prior)) {
+            assertTrue(requests.isEmpty());
+        }
+        var selected = prior.page().items().stream().filter(i -> i.title().equals("第3周 单元测验"))
+                .findFirst().orElseThrow();
+        var match = prior.match();
+        var binding = new CourseConnector.Binding(SOURCE, "mooc", match.course(), match.group(),
+                Set.of(CourseConnector.Access.TASKS, CourseConnector.Access.PREVIEW));
+        var context = new CourseConnector.Context(profile, match.accountLabel(), List.of(binding),
+                selection(prior).clock(), Duration.ofSeconds(30));
+        html += """
+                <script>
+                let b=document.querySelector('article[data-quiz-id="3"] button');
+                b.onclick=()=>{b.outerHTML='<p>有效提交次数 1/2 截止后不计分</p><a target="_blank" rel=opener href="/attempt">前往作答</a>'};
+                </script>
+                """;
+        var events = new ArrayList<String>();
+        var list = new Page[1];
+        var quiz = new Page[1];
+        MoocExercise.observeThirdWeekEntry(context, selected, (key, count) -> {
+            events.add(key);
+            if (key.equals("OWNER_READY")) {
+                assertNotNull(list[0]);
+                list[0].getByText("前往作答").click();
+            }
+            if (key.equals("OWNER_START_READY")) {
+                quiz[0] = list[0].context().pages().getLast();
+                assertTrue(quiz[0].locator("#pledge").isChecked());
+                assertEquals(0, quiz[0].locator("input[type=radio]").count());
+                quiz[0].getByText("开始测验").click();
+            }
+            if (key.equals("OWNER_PAPER_VISIBLE")) {
+                assertEquals(0, quiz[0].locator(":checked").count());
+                assertEquals(1, quiz[0].evaluate("window.starts"));
+            }
+        }, () -> {}, route -> {
+            if (route.request().url().equals(address)) list[0] = route.request().frame().page();
+            if (!route.request().url().equals(HOME + "attempt")) { serve(route); return; }
+            route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody("""
+                    <script>window.webUser={id:1}; window.starts=0</script><h1>第3周 单元测验</h1>
+                    <main>取最高得分作为最终成绩
+                    <label><input id=pledge type=checkbox checked>我保证独立完成</label>
+                    <button>开始测验</button></main>
+                    <script>
+                    document.querySelector('button').onclick=()=>{
+                        window.starts++;
+                        document.querySelector('main').innerHTML='<div class="j-title j-richTxt">合成题干</div>'
+                            +'<ul><li><input type=radio>甲</li><li><input type=radio>乙</li></ul><button>提交</button>';
+                    };
+                    </script>
+                    """));
+        });
+        assertTrue(events.containsAll(List.of("OWNER_CLICK", "OWNER_INTRO_PLEDGE_AND_GRADE",
+                "OWNER_START_READY", "OWNER_START_CLICK", "OWNER_PAPER_VISIBLE", "CLOSE")));
+        assertTrue(Collections.disjoint(events, List.of("START_CLICK", "ACTIVE_VERIFIED", "SUBMIT_CLICK")));
+        assertTrue(quiz[0].isClosed());
+    }
+
     private void exerciseLifecycle(int week) throws Exception {
+        exerciseLifecycle(week, false);
+    }
+
+    private void exerciseLifecycle(int week, boolean intro) throws Exception {
         var prior = read(null);
         String title = "第" + week + "周 单元测验";
         var selected = prior.page().items().stream().filter(i -> i.title().equals(title)).findFirst().orElseThrow();
@@ -261,6 +329,15 @@ class MoocOwnerListTest {
         var recording = new ArrayList<String>();
         try (var session = MoocExercise.open(context, selected, (k,v) -> recording.add(k + "=" + v), route -> {
             if (!route.request().url().equals(HOME + "attempt")) { serve(route); return; }
+            if (intro) {
+                route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody("""
+                        <script>window.webUser={id:1}</script><h1>%s</h1>
+                        <p>取最高得分作为最终成绩</p><p>共10个单选题</p>
+                        <label><input type=checkbox checked>我保证独立完成</label>
+                        <button onclick="document.body.remove()">开始测验</button>
+                        """.formatted(title)));
+                return;
+            }
             route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody("""
                     <script>window.webUser={id:1}</script><h1>%s</h1>共1题
                     <section><div class="j-title j-richTxt">合成题干</div><ul>
@@ -273,6 +350,16 @@ class MoocOwnerListTest {
         }, week == 3)) {
             assertTrue(session.locate(selected).isEmpty());
             assertTrue(recording.contains("REMAINING=1"));
+            if (intro) {
+                assertThrows(InputFailure.class, () -> session.begin(() -> {}));
+                assertEquals(MoocExercise.EntryStop.PLEDGE_AND_GRADE, session.entryStop());
+                assertTrue(recording.containsAll(List.of("ATTEMPT_INTRO=1", "ATTEMPT_OWNER=1",
+                        "ATTEMPT_TITLE=1", "ENTRY_STOP_PLEDGE_AND_GRADE=1")));
+                assertFalse(recording.contains("ATTEMPT_TIMEOUT=1"));
+                assertTrue(session.locate(selected).isEmpty());
+                assertThrows(InputFailure.class, () -> session.begin(() -> fail()));
+                return;
+            }
             session.begin(() -> {});
             assertTrue(recording.contains("NEW_TABS=1"));
             assertTrue(recording.contains("ATTEMPT_WAIT=1"));
@@ -298,6 +385,96 @@ class MoocOwnerListTest {
         }
     }
 
+    @Test void gradedAttemptConfirmsExactlyOnceAgainstFreshSpocRow() throws Exception {
+        html = html.replace("2026/12/05", "2026/12/31");
+        var prior = read(null);
+        var item = prior.page().items().stream().filter(q -> q.title().equals("第5周 单元测验")).findFirst().orElseThrow();
+        try (var unused = background(prior)) { assertTrue(requests.isEmpty()); }
+        var match = prior.match();
+        var binding = new CourseConnector.Binding(SOURCE, "mooc", match.course(), match.group(),
+                Set.of(CourseConnector.Access.TASKS, CourseConnector.Access.PREVIEW));
+        var context = new CourseConnector.Context(profile, match.accountLabel(), List.of(binding),
+                selection(prior).clock(), Duration.ofSeconds(90));
+        html += """
+                <script>let b=document.querySelector('article[data-quiz-id="5"] button');
+                b.onclick=()=>{b.outerHTML='<p id="attempts">截止后不计分</p><a target="_blank" href="/learn/sample-2?hiddenMenu=1&amp;tid=7#/learn/quiz?id=5">前往作答</a>';
+                    setTimeout(()=>document.getElementById('attempts').prepend('有效提交次数 0/2 '), 650);}</script>
+                """;
+        String list = HOME + "spoc/learn/sample-3?tid=9#/learn/testlist";
+        var recording = new ArrayList<String>();
+        var submissions = new java.util.concurrent.atomic.AtomicInteger();
+        var paper = new StringBuilder("<script>window.webUser={id:1}</script><h1>第5周单元测试</h1>");
+        for (int i = 0; i < 10; i++) {
+            paper.append("<section><div class='j-title j-richTxt'>合成题").append(i).append("</div><ul>");
+            for (String choice : List.of("甲","乙","丙","丁"))
+                paper.append("<li><input type=radio name=r").append(i)
+                        .append("><span class=f-richEditorText>").append(choice).append("</span></li>");
+            paper.append("</ul></section>");
+        }
+        paper.append("""
+                <button onclick="document.querySelector('dialog').showModal()">提交答案</button>
+                <dialog>确认提交答案吗？<button onclick="fetch('/accept');this.parentNode.close()">确定</button></dialog>
+                """);
+        MoocBrowser.Replay replay = route -> {
+            String url = route.request().url();
+            String body;
+            if (url.equals(HOME+"learn/sample-2?hiddenMenu=1&tid=7")) body = paper.toString();
+            else if (url.equals(HOME+"accept")) { submissions.incrementAndGet(); body = "ok"; }
+            else if (url.equals(list.split("#")[0])) {
+                boolean done = submissions.get() == 1;
+                body = """
+                        <title>合成近代物理</title><script>window.webUser={id:1};window.moocTermDto={id:7}</script>
+                        <section><h4 onclick="this.nextElementSibling.hidden=false">第五周单元测试</h4>
+                        <div hidden>截止时间 2026/12/31 08:00 <p>有效提交次数 %s/2</p>%s</div></section>
+                        """.formatted(done ? 1 : 0, done ? """
+                        <p>有效分数 35.00/50.00</p>
+                        <table><tr><th>次数</th><th>测试时间</th><th>得分</th><th>操作</th></tr>
+                        <tr><td>1</td><td>2026/12/30 12:00</td><td>35.00（最终）</td><td>查看</td></tr></table>
+                        """ : "");
+            } else { serve(route); return; }
+            route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody(body));
+        };
+        try (var session = MoocExercise.openGraded(context, item, (k,v) -> recording.add(k+"="+v), list,
+                (sent,total) -> recording.add("checkpoint="+total), replay)) {
+            session.begin(() -> {});
+            var questions = session.currentQuestions();
+            var shots = session.questionScreenshots(questions);
+            assertEquals(10, new java.util.HashSet<>(shots).size());
+            for (var shot : shots) {
+                assertTrue(shot.text().isEmpty());
+                var bitmap = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(shot.png()));
+                assertEquals(1200, bitmap.getWidth());
+                assertTrue(bitmap.getHeight() > 300);
+            }
+            var op = UUID.randomUUID();
+            var request = new ActionOutput.Request(op, item.key(), "mooc.quiz.submit", Map.of());
+            session.stageVisual(op, Collections.nCopies(10, 0), () -> {});
+            assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
+            assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
+            assertEquals(ActionOutput.Outcome.CONFIRMED, session.receipt(request), recording::toString);
+            assertEquals(1, submissions.get());
+            assertEquals(2, Collections.frequency(recording, "SPOC_COUNTS_MATCH=1")); // before entry and submission
+            assertEquals(1, Collections.frequency(recording, "checkpoint=2"));
+            assertEquals(1, Collections.frequency(recording, "SUBMIT_CONFIRM_CLICK=1"));
+            assertTrue(session.verifiedReceipt().orElseThrow().display().contains("35.00/50.00"));
+        }
+    }
+
+    @Test void receiptRequiresSameAttemptMinuteAndScore() throws Exception {
+        var time = Samples.CLOCK.instant();
+        var record = SpocReceipt.parse(List.of("1","2","0","50","1","2026/12/30 12:00","0.00(最终)"));
+        assertTrue(record.confirms(2, time.plusSeconds(40), time.plusSeconds(50)));
+        assertFalse(record.confirms(2, time.plusSeconds(60), time.plusSeconds(90)));
+        assertFalse(record.confirms(2, time.minusSeconds(180), time));
+        assertFalse(record.confirms(1, time, time));
+        assertThrows(InputFailure.class, () -> SpocReceipt.parse(List.of("1","2","50","50","1","2026/12/30 12:00","5")));
+        assertThrows(InputFailure.class, () -> SpocReceipt.parse(List.of("1","2","50","50","2","2026/12/30 12:00","50")));
+        assertFalse(SpocReceipt.validAddress(HOME+"spoc/learn/sample-3?tid=9#/learn/quiz"));
+        assertFalse(MoocExercise.submitPrompt("还有1题未答，确定提交？"));
+        assertFalse(MoocExercise.submitPrompt("确认离开？"));
+        assertTrue(MoocExercise.submitPrompt("确定提交答案吗？"));
+    }
+
     @Test void exerciseRejectsAmbiguousEvidence() throws Exception {
         for (var phrase : List.of("有效提交次数 1/2 计分", "不计入排名 有效提交次数 1/2",
                 "不计分 有效提交次数 2/2", "不计分 有效提交次数 1/2 诚信承诺", "不计分")) {
@@ -305,12 +482,26 @@ class MoocOwnerListTest {
         }
         assertFalse(MoocExercise.secondWeek("第一周单元测试"));
         assertFalse(MoocExercise.secondWeek("第二周单元作业"));
+        assertTrue(MoocExercise.fourthWeek("第四周单元测试"));
+        assertFalse(MoocExercise.fourthWeek("第四周单元作业"));
+        assertTrue(MoocExercise.fourthEligible(new MoocExercise.Details(0, 2, false, false, false, false),
+                "有效提交次数 0/2 计分"));
+        assertFalse(MoocExercise.fourthEligible(new MoocExercise.Details(2, 2, false, false, false, false),
+                "有效提交次数 2/2"));
+        assertTrue(MoocExercise.fourthEligible(new MoocExercise.Details(0, 2, false, false, false, false),
+                "有效提交次数 0/2 继续作答"));
         var now = Samples.CLOCK.instant();
         var zone = ZoneId.of("Asia/Shanghai");
         String receipt = "已提交 提交时间：2026/12/30 12:00:00";
         assertTrue(MoocExercise.matchesReceipt(receipt, now, now, zone));
         assertFalse(MoocExercise.matchesReceipt(receipt, now.plusSeconds(1), now.plusSeconds(2), zone));
         assertFalse(MoocExercise.matchesReceipt("未提交成功 " + receipt, now, now, zone));
+        var before = new MoocExercise.Details(1, 2, true, false, false, false);
+        var unchanged = new MoocExercise.Details(1, 2, true, false, false, false);
+        var incremented = new MoocExercise.Details(2, 2, true, false, false, false);
+        assertTrue(MoocExercise.receiptCountsAllow(before, unchanged, true));
+        assertFalse(MoocExercise.receiptCountsAllow(before, unchanged, false));
+        assertTrue(MoocExercise.receiptCountsAllow(before, incremented, false));
     }
 
     @Test void backgroundRefreshReusesTheImportedCursorAndSkipsContent() throws Exception {

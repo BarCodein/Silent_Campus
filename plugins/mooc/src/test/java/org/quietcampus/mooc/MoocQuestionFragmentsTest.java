@@ -58,6 +58,241 @@ class MoocQuestionFragmentsTest {
         if (driver != null) driver.close();
     }
 
+    @Test void gradeNoticeIsExpectedOnGradedPaperButCannotDismissAnOwnerDeclaration() throws Exception {
+        try (var offline = new OfflinePage("<h1>第六周单元测试</h1><p>计入成绩</p>", true)) {
+            var page = offline.page;
+            assertEquals(MoocExercise.EntryStop.GRADE, MoocExercisePaper.entryStop(page));
+            assertEquals(MoocExercise.EntryStop.NONE, MoocExercisePaper.entryStop(page, true));
+            var paper = new MoocExercisePaper(page, QUIZ_TARGET, "第六周单元测试", (k,v) -> {}, true);
+            paper.verifyDocument();
+            page.evaluate("document.body.insertAdjacentHTML('beforeend','<p>学术诚信</p><button>开始测验</button>')");
+            assertEquals(MoocExercise.EntryStop.PLEDGE_AND_GRADE, MoocExercisePaper.entryStop(page, true));
+            assertThrows(InputFailure.class, paper::verifyDocument);
+        }
+    }
+
+    @Test void onlyOwnerEntryCountsAndInstructionsStayReadOnly() {
+        try (var offline = new OfflinePage("""
+                <button id=other>查看</button><button id=enter>前往作答</button>
+                <div>取最高得分作为最终成绩</div><label><input type=checkbox checked>我承诺独立完成</label>
+                <textarea placeholder="反馈"></textarea><a>开始测验</a>
+                """, true)) {
+            var page = offline.page;
+            var watched = MoocExercise.watchEntry(page.locator("#enter"));
+            try {
+                page.click("#other");
+                page.locator("#enter").evaluate("e=>e.click()");
+                assertEquals(0, watched.evaluate("s=>s.clicks"));
+                page.click("#enter");
+                assertEquals(1, watched.evaluate("s=>s.clicks"));
+                assertEquals(MoocExercise.Arrival.INTRO, MoocExercise.arrival(page));
+                assertEquals(MoocExercise.EntryStop.PLEDGE_AND_GRADE, MoocExercisePaper.entryStop(page));
+                assertTrue(page.locator("input").isChecked());
+                page.setContent("<label><input type=checkbox>依照学术诚信条款</label>");
+                assertEquals(MoocExercise.EntryStop.PLEDGE, MoocExercisePaper.entryStop(page));
+                assertFalse(page.locator("input").isChecked());
+                page.setContent("<p>取最高分作为最终成绩</p>");
+                assertEquals(MoocExercise.EntryStop.GRADE, MoocExercisePaper.entryStop(page));
+                page.setContent("<p>不计入成绩</p><button>开始测验</button>");
+                assertEquals(MoocExercise.EntryStop.START_PAGE, MoocExercisePaper.entryStop(page));
+                page.setContent("<button hidden>开始测验</button><p>不计入成绩</p>");
+                assertEquals(MoocExercise.EntryStop.NONE, MoocExercisePaper.entryStop(page));
+                assertEquals(0, offline.requests.get());
+            } finally {
+                watched.dispose();
+            }
+        }
+    }
+
+    @Test void illustratedHistoryKeepsPositionsAndOnlyComparesExplicitKeys() throws Exception {
+        StringBuilder html = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            html.append("<section><div class='j-title j-richTxt'><div class=f-richEditorText>合成问题").append(i);
+            if (i == 0) html.append("<img>后缀x<sup>2</sup>");
+            if (i == 1) html.append("<svg width=25 height=20><rect width=20 height=20 /></svg>");
+            html.append("</div></div><ul>");
+            for (int j = 0; j < 4; j++) {
+                html.append("<li><input type=radio checked disabled><span class=f-richEditorText>");
+                if (i == 2 && j == 1) html.append("<canvas width=30 height=20></canvas>");
+                else html.append("选项").append(j);
+                html.append("</span></li>");
+            }
+            html.append("</ul><aside>我的答案：C</aside><div class=analysis><span>正确答案：A</span></div>");
+            if (i == 0) html.append("<p>标准答案：B</p>");
+            if (i == 1) html.append("<div>正确答案：D</div><div>标准答案：C</div>");
+            if (i == 2) html.append("<label>正确答案：</label><b>C</b>");
+            html.append("</section>");
+        }
+        try (var offline = new OfflinePage(html.toString(), true)) {
+            var page = offline.page;
+            page.evaluate("""
+                    async () => {
+                        document.querySelectorAll('input').forEach(r =>
+                            Object.defineProperty(r,'checked',{get(){throw Error('prior choice accessed')}}));
+                        const canvas = document.querySelector('canvas');
+                        canvas.getContext('2d').fillRect(2,2,15,15);
+                        const image = document.querySelector('img');
+                        canvas.width = 31;
+                        canvas.getContext('2d').fillRect(2,2,15,15);
+                        image.src = window.testImage = canvas.toDataURL();
+                        canvas.width = 30;
+                        canvas.getContext('2d').fillRect(2,2,15,15);
+                        await image.decode();
+                    }
+                    """);
+            var counts = new java.util.HashMap<String,Integer>();
+            var document = page.evaluateHandle("document");
+            MoocReview.Batch batch;
+            try {
+                // Forty disabled radios can precede the final title and its decoded image.
+                page.evaluate("""
+                        () => {
+                            document.querySelector('.j-title').classList.remove('j-richTxt');
+                            document.querySelector('img').removeAttribute('src');
+                            document.body.insertAdjacentHTML('beforeend',
+                                '<div class=pagination hidden></div><div aria-busy=true>加载中</div>');
+                        }
+                        """);
+                invalid(() -> MoocReviewDocument.read(document, counts::put));
+                assertEquals(1, counts.get("REVIEW_BLOCKER"));
+                assertEquals(1, counts.get("REVIEW_READ_DOC"));
+                assertEquals(40, counts.get("REVIEW_READ_DISABLED"));
+                assertEquals(9, counts.get("REVIEW_READ_TITLES"));
+                assertEquals(1, counts.get("REVIEW_READ_PAGER"));
+                assertEquals(0, counts.get("REVIEW_READ_PAGER_VISIBLE"));
+                assertEquals(1, counts.get("REVIEW_READ_BUSY_VISIBLE"));
+                MoocReviewDocument.awaitStable(page, document, (key, n) -> {
+                    counts.put(key, n);
+                    if (key.equals("REVIEW_PRE_DOC")) page.evaluate("""
+                            async () => {
+                                document.querySelector('.j-title').classList.add('j-richTxt');
+                                document.querySelector('.pagination').remove();
+                                document.querySelector('[aria-busy]').hidden = true;
+                                const img = document.querySelector('img');
+                                img.src = window.testImage;
+                                await img.decode();
+                            }
+                            """);
+                });
+                assertEquals(10, counts.get("REVIEW_READY_TITLES"));
+                assertEquals(40, counts.get("REVIEW_READY_RADIOS"));
+                assertEquals(3, counts.get("REVIEW_READY_MEDIA"));
+                assertEquals(0, counts.get("REVIEW_READY_BROKEN"));
+                assertEquals(1, counts.get("REVIEW_READY_BUSY"));
+                assertEquals(0, counts.get("REVIEW_READY_BUSY_VISIBLE"));
+                assertEquals(0, counts.get("REVIEW_READY_BUSY_RELEVANT"));
+                page.evaluate("document.querySelector('section').append(document.querySelector('[aria-busy]'))");
+                invalid(() -> MoocReviewDocument.read(document, counts::put));
+                assertEquals(1, counts.get("REVIEW_READ_BUSY_RELEVANT"));
+                page.evaluate("document.body.append(document.querySelector('[aria-busy]'))");
+                page.evaluate("document.querySelector('[aria-busy]').hidden = false");
+                invalid(() -> MoocReviewDocument.read(document, counts::put));
+                assertEquals(1, counts.get("REVIEW_READ_BUSY_VISIBLE"));
+                page.evaluate("document.querySelector('[aria-busy]').hidden = true");
+                // Simulate a decoded cross-origin image with other page pixels covering it.
+                page.evaluate("""
+                        () => {
+                            const img = document.querySelector('img');
+                            img.style.cssText = 'position:relative;z-index:0';
+                            const mask = document.createElement('i');
+                            const b = img.getBoundingClientRect();
+                            mask.style.cssText = 'position:absolute;top:'+b.top+'px;left:'+b.left+'px;width:15px;height:16px;background:red;z-index:2';
+                            document.body.append(mask);
+                            window.originalEncode = HTMLCanvasElement.prototype.toDataURL;
+                            HTMLCanvasElement.prototype.toDataURL = function(...args) {
+                                if (this.width === img.naturalWidth) throw new DOMException('', 'SecurityError');
+                                return originalEncode.apply(this,args);
+                            };
+                        }
+                        """);
+                batch = MoocReviewDocument.read(document, counts::put);
+                assertEquals(1, counts.get("REVIEW_IMAGE_CANVAS"));
+                assertTrue((Boolean) page.evaluate("document.documentElement.lastElementChild===document.body"));
+                page.evaluate("() => { document.querySelector('i').remove(); HTMLCanvasElement.prototype.toDataURL=originalEncode; }");
+            } finally {
+                document.dispose();
+            }
+            try (batch) {
+                var questions = batch.questions();
+                assertEquals(10, questions.size());
+                assertEquals(3, counts.get("REVIEW_ILLUSTRATED"));
+                assertEquals(3, counts.get("REVIEW_PNG"));
+                assertEquals(40, counts.get("REVIEW_CHOICES"));
+                var prompt = questions.getFirst().prompt();
+                assertEquals(3, prompt.size());
+                assertEquals("合成问题0", prompt.getFirst().text());
+                assertEquals("后缀x^{2}", prompt.getLast().text());
+                byte[] copy = prompt.get(1).png();
+                copy[0] = 0;
+                assertEquals((byte) 137, prompt.get(1).png()[0]);
+                var png = new javax.imageio.stream.MemoryCacheImageInputStream(
+                        new java.io.ByteArrayInputStream(prompt.get(1).png()));
+                var bitmap = javax.imageio.ImageIO.read(png);
+                assertEquals(0xffffffff, bitmap.getRGB(0,0));
+                assertEquals(0xff000000, bitmap.getRGB(5,5));
+                assertTrue(questions.get(2).choices().get(1).getFirst().png().length > 0);
+                assertEquals("选项2", questions.get(2).choices().get(2).getFirst().text());
+                assertFalse(questions.toString().contains("合成"));
+                assertThrows(UnsupportedOperationException.class, () -> questions.getFirst().choices().getFirst().clear());
+                var guesses = new java.util.HashMap<Integer,String>();
+                for (int i = 0; i < 10; i++) guesses.put(i, "B");
+                assertEquals(new MoocReview.Score(2, 1), batch.compare(guesses));
+            }
+            assertThrows(IllegalStateException.class, batch::questions);
+            invalid(() -> MoocReviewDocument.read(page, (key, n) -> {
+                counts.put(key, n);
+                if (key.equals("REVIEW_PNG")) {
+                    page.locator("canvas").evaluate("""
+                            e => {
+                                const item = e.closest('li');
+                                item.parentElement.append(item);
+                            }
+                            """);
+                }
+            }));
+            assertEquals(2, counts.get("REVIEW_CHANGED_ROW"));
+            assertEquals(4, counts.get("REVIEW_CHANGED_FIELD"));
+            assertEquals(0, offline.requests.get());
+            page.locator("img").evaluate("e => e.removeAttribute('src')");
+            invalid(() -> MoocReviewDocument.read(page, counts::put));
+            assertEquals(1, counts.get("REVIEW_MISSING_MEDIA"));
+            assertEquals(0, counts.get("REVIEW_FAILED_FIELD"));
+            page.locator("img").evaluate("e => e.replaceWith('我的答案：A')");
+            invalid(() -> MoocReviewDocument.read(page, counts::put));
+            assertEquals(3, counts.get("REVIEW_BLOCKER"));
+        }
+    }
+
+    @Test void historySkipsPicturesAndNeverReadsExistingAnswers() throws Exception {
+        var source = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            source.append("<section><div class='j-title j-richTxt'>合成问题").append(i);
+            if (i == 1) source.append("<svg></svg>");
+            source.append("</div><ul>");
+            for (String option : List.of("甲", "乙", "丙", "丁"))
+                source.append("<li><input type=radio disabled checked><span class=f-richEditorText>")
+                        .append(option).append("</span></li>");
+            source.append("</ul><aside>答案解析：不可提取</aside></section>");
+        }
+        List<MoocExercise.ReviewQuestion> plain;
+        try (var offline = new OfflinePage(source.toString())) {
+            var page = offline.page;
+            page.evaluate("""
+                    () => document.querySelectorAll('input').forEach(r =>
+                        Object.defineProperty(r,'checked',{get(){throw Error('prior choice accessed')}}))
+                    """);
+            plain = MoocExercisePaper.history(page, (key, count) -> {});
+            assertEquals(9, plain.size());
+            assertEquals(2, plain.get(1).index());
+            assertEquals("合成问题2", plain.get(1).prompt());
+            assertEquals(List.of("甲", "乙", "丙", "丁"), plain.get(1).choices());
+            page.locator("input").first().evaluate("e => e.disabled=false");
+            assertThrows(InputFailure.class, () -> MoocExercisePaper.history(page, (key, count) -> {}));
+        }
+        var copy = MoocHistoryRehearsal.replay(plain, List.of("C","A","B","D","","C","A","D","C"));
+        assertEquals(new MoocHistoryRehearsal.Counts(8, 2, 0), copy);
+    }
+
     @Test void attemptWaitSeparatesHiddenNativeInputsFromVisibleChoicesAndFrames() {
         try (var offline = new OfflinePage("""
                 <div class="j-title j-richTxt">合成题干<svg></svg></div>
@@ -85,6 +320,16 @@ class MoocQuestionFragmentsTest {
             assertEquals(MoocExercise.Arrival.WAIT, MoocExercise.arrival(page));
             for (String blocker : List.of("本次计分", "诚信承诺", "限时作答", "<iframe></iframe>")) {
                 page.setContent("<h1>合成标题</h1>" + blocker);
+                var paper = new MoocExercisePaper(page, QUIZ_TARGET, "合成标题", (k,v) -> fail());
+                invalid(paper::verifyDocument);
+            }
+            page.setContent("<h1>合成标题</h1><textarea hidden></textarea>"
+                    + "<div contenteditable=true hidden></div>");
+            assertDoesNotThrow(() ->
+                    new MoocExercisePaper(page, QUIZ_TARGET, "合成标题", (k, v) -> {}).verifyDocument());
+            for (String control : List.of("<textarea></textarea>", "<div contenteditable=true></div>",
+                    "<input type=checkbox>", "<div role=radio></div>")) {
+                page.setContent("<h1>合成标题</h1>" + control);
                 var paper = new MoocExercisePaper(page, QUIZ_TARGET, "合成标题", (k,v) -> fail());
                 invalid(paper::verifyDocument);
             }
@@ -128,6 +373,85 @@ class MoocQuestionFragmentsTest {
             assertFalse(material.toString().contains("http"));
             assertEquals(0, offline.requests.get());
             assertEquals("about:blank", offline.page.url());
+        }
+    }
+
+    @Test void livePaperAcceptsLabeledHiddenRadiosAndIgnoresHiddenBusyMarker() throws Exception {
+        var html = new StringBuilder("<h1>合成标题</h1><div aria-busy=true hidden></div>");
+        for (int i = 0; i < 10; i++) {
+            html.append("<section><div class=\"j-title j-richTxt\">合成题目").append(i).append("</div><ul>");
+            for (String option : List.of("甲", "乙", "丙", "丁"))
+                html.append("<li><label><input type=radio name=q").append(i)
+                        .append("><span class=f-richEditorText>").append(option).append("</span></label></li>");
+            html.append("</ul></section>");
+        }
+        try (var offline = new OfflinePage(html.toString())) {
+            var paper = new MoocExercisePaper(offline.page, QUIZ_TARGET, "合成标题", (k, v) -> {});
+            assertDoesNotThrow(paper::verifyDocument);
+            var sheet = assertDoesNotThrow(paper::snapshot);
+            assertEquals(10, sheet.questions().size());
+            assertEquals(40, sheet.questions().stream().mapToInt(q -> q.choices().size()).sum());
+            offline.page.evaluate("document.querySelector('[aria-busy]').hidden=false");
+            var busy = new MoocExercisePaper(offline.page, QUIZ_TARGET, "合成标题", (k, v) -> {});
+            assertThrows(InputFailure.class, busy::snapshot);
+            assertEquals(0, offline.requests.get());
+        }
+    }
+
+    @Test void reflowKeepsInlineDiagramAndAllFourImageOnlyOptions() throws Exception {
+        var parts = new java.util.ArrayList<MoocReview.Part>();
+        var colors = List.of(0xff0000, 0x00ff00, 0x0000ff, 0xff00ff, 0x00ffff);
+        for (int rgb : colors) {
+            var image = new java.awt.image.BufferedImage(28, 24, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            for (int y = 0; y < 24; y++)
+                for (int x = 0; x < 28; x++) image.setRGB(x, y, rgb);
+            var out = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(image, "png", out);
+            parts.add(new MoocReview.Part("", out.toByteArray()));
+        }
+        var choices = parts.subList(1, 5).stream().map(List::of).toList();
+        var questions = java.util.stream.IntStream.range(0, 10).mapToObj(i -> new MoocReview.Question(i,
+                List.of(new MoocReview.Part("示意图" + i, new byte[0]), parts.getFirst(),
+                        new MoocReview.Part("若 x < y，选出对应图形", new byte[0])), choices)).toList();
+        var shots = MoocQuestionLayout.render(driver, questions);
+        var page = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(shots.getFirst().png()));
+        var seen = new java.util.LinkedHashSet<Integer>();
+        for (int y = 0; y < page.getHeight(); y += 3)
+            for (int x = 0; x < page.getWidth(); x += 3) {
+                int rgb = page.getRGB(x, y) & 0xffffff;
+                if (colors.contains(rgb)) seen.add(rgb);
+            }
+        assertEquals(colors, List.copyOf(seen));
+    }
+
+    @Test void liveIllustratedReaderAndLabelClicksWorkOffline() throws Exception {
+        var image = "<img width=3 height=3 src=\"data:image/gif;base64,"
+                + "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==\">";
+        var html = new StringBuilder("<h1>合成标题</h1>");
+        for (int i = 0; i < 10; i++) {
+            html.append("<section><div class=\"j-title j-richTxt\">合成题目").append(i)
+                    .append(i == 0 ? image : "").append("</div><ul>");
+            for (String option : List.of("甲", "乙", "丙", "丁"))
+                html.append("<li><label><input type=radio name=q").append(i)
+                        .append("><span class=f-richEditorText>").append(option).append("</span></label></li>");
+            html.append("</ul></section>");
+        }
+        try (var offline = new OfflinePage(html.toString())) {
+            var batch = MoocReviewDocument.readLiveStable(offline.page, (k, v) -> {});
+            List<MoocReview.Question> questions;
+            try (batch) {
+                questions = batch.questions();
+                assertEquals(10, questions.size());
+                assertTrue(questions.getFirst().prompt().stream().anyMatch(p -> p.png().length > 0));
+                assertEquals(40, questions.stream().mapToInt(q -> q.choices().size()).sum());
+            }
+            var picks = List.of(0, 1, 2, 3, 0, 1, 2, 3, 0, 1);
+            var paper = new MoocExercisePaper(offline.page, QUIZ_TARGET, "合成标题", (k, v) -> {});
+            paper.stageVisual(picks);
+            for (int i = 0; i < picks.size(); i++) paper.select(i, picks.get(i));
+            assertTrue(paper.sameSelections(picks));
+            assertEquals(10, offline.page.locator("input[type=radio]:checked").count());
+            assertEquals(0, offline.requests.get());
         }
     }
 
@@ -372,8 +696,12 @@ class MoocQuestionFragmentsTest {
         final AtomicInteger requests = new AtomicInteger();
 
         OfflinePage(String html) {
+            this(html, false);
+        }
+
+        OfflinePage(String html, boolean events) {
             context = browser.newContext(new Browser.NewContextOptions().setOffline(true)
-                    .setJavaScriptEnabled(false).setAcceptDownloads(false)
+                    .setJavaScriptEnabled(events).setAcceptDownloads(false)
                     .setServiceWorkers(ServiceWorkerPolicy.BLOCK));
             context.onRequest(request -> requests.incrementAndGet());
             context.route("**/*", route -> route.abort());

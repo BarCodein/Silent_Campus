@@ -1,5 +1,17 @@
 # 开发任务索引
 
+**第五周后 · 正式集成**　[逐项自动处理与只读查分](../../app/HANDOFF.md) · [SPOC 回执核对](../../plugins/mooc/HANDOFF.md)。正式插件实站查分通过，自动交卷仅离线验证。
+
+**[第二十一轮已暂停](../agents/round21/README.md)**　优先任务自动化处理，任务提醒暂缓。第四周 SPOC 成绩同一行唯一匹配，第三周历史卷 9/10 题三组选择相同，正确率未知。已独立复用 Study Pilot 处理函数。[总验收](../agents/round21/agent-a/REPORT.md) · [接口](../agents/round21/DELIVERY.md) · [验收](../agents/round21/ACCEPTANCE.md) · [C](../agents/round21/agent-c/START.md) · [D](../agents/round21/agent-d/START.md) · [E](../agents/round21/agent-e/START.md)
+
+**[第二十轮已暂停](../agents/round20/README.md)**　Study Pilot 扩展与 CLI 已构建，实站核对近代物理双入口同源和合并待办。逐次回执未自动确认，未接入主程序。[实测矩阵、复用建议与图文对照](../agents/round20/agent-a/REPORT.md)
+
+**[第十九轮已暂停](../agents/round19/README.md)**　第四周题面诊断：有头进入剩余一次作答，未作答、未调用模型、未提交；抽取 10 题、40 选项、30 张图、91 个内容块，对照页面未发现漏题/漏选项/漏图或选项错位。用户确认题目每次会变；系统提示仍有“历史练习”措辞及“填空字符串”与解码器要求 A-D 的冲突。诊断窗口已关闭，进程已释放，未交卷。
+
+**[第十八轮已暂停](../agents/round18/README.md)**　第三周自动化小测实站走到模型图文作答、10 题回填读回、提交与确认点击；平台未取得独立回执。用户人工确认发现提交有二次确认，过期测验的有效提交次数不随成功提交增加。该测验不再操作，新测验需另批。新增模型用量 0.020352 元。
+
+**[第十七轮已暂停](../agents/round17/README.md)**　[验收与样张](../agents/round17/agent-a/REPORT.md)。历史卷 10 题 6 图两读一致，模型返回 10 项，断网试填读回 10 项。可比较标准答案为零，正确率未知。实站作答页只观察结构。手写可选宿主接通三个选样、缓存及分页。所有现场与模型许可已用尽。
+
 **[第十六轮验收](../agents/round16/agent-a/REPORT.md)**　第三周实站核对本人、测验标题后，等题面超时。未交卷，扣次未知，不再重试。[授权记录](../agents/round16/README.md) · [双页混排](../research/pen-mix-r16.md) · [字形缓存](../research/pen-cache-r16.md) · [笔迹盲评](../agents/round16/agent-e/REPORT.md)
 
 **[第十五轮验收](../agents/round15/agent-a/REPORT.md)**　MOOC 清单已能自动刷新 6 项测验、6 项作业。第二周测验实站止于新标签页，未交卷，复查有效提交仍为 1/2，禁止自动重开。[授权记录](../agents/round15/README.md) · [双页混排](../research/pen-mix-r15.md) · [字形缓存](../research/pen-cache-r15.md) · [笔迹对照](../research/holograph-r15.md)
