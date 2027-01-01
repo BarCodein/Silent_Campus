@@ -96,6 +96,23 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         return session;
     }
 
+    /**
+     * Attended diagnostic only: performs every pre-submit read and check, then stops before
+     * the dispatch checkpoint and click. Never used by the normal automatic queue.
+     */
+    public static MoocExercise openGradedRecoveryDryRun(Context context, RawItem selected,
+            BiConsumer<String,Integer> log, String address, BiConsumer<Instant,Integer> checkpoint)
+            throws InputFailure, InterruptedException {
+        var session = openGradedRecovery(context, selected, log, address, checkpoint);
+        session.holdBeforeSubmitForDiagnostic();
+        return session;
+    }
+
+    /** All pre-submit checks still run; dispatch is suppressed only after every check passes. */
+    void holdBeforeSubmitForDiagnostic() {
+        holdBeforeSubmit = true;
+    }
+
     private final BiConsumer<String, Integer> sink;
     private final MoocBrowser browser;
     private Page list;
@@ -104,6 +121,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     private String verifiedRow;
     private boolean started;
     private boolean resumeActive;
+    private boolean holdBeforeSubmit;
     private boolean dialog;
     private Page attempt;
     private Target target;
@@ -276,12 +294,15 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     }
 
     private void requireFresh() throws InputFailure, InterruptedException {
-        require(initial.used == 0 && initial.total > 0 && !initial.timer
-                && context.clock().instant().isBefore(selected.dueAt().orElseThrow()));
+        boolean initialFresh = initial.used == 0 && initial.total > 0 && !initial.timer
+                && context.clock().instant().isBefore(selected.dueAt().orElseThrow());
+        log("SPOC_PREFLIGHT_INITIAL", initialFresh ? 1 : 0);
+        require(initialFresh);
         log("SPOC_PREFLIGHT", 1);
         var record = browser.spocRecord(binding, selected, spoc);
-        log("SPOC_COUNTS_MATCH", record.used() == 0 && record.total() == initial.total ? 1 : 0);
-        require(record.used() == 0 && record.total() == initial.total);
+        boolean countsMatch = record.used() == 0 && record.total() == initial.total;
+        log("SPOC_COUNTS_MATCH", countsMatch ? 1 : 0);
+        require(countsMatch);
     }
 
     private void inspect() throws InterruptedException, InputFailure {
@@ -1035,16 +1056,54 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         try {
             try (var batch = MoocReviewDocument.readLiveStable(attempt, this::log)) {
                 verifyAttempt();
+                log("CURRENT_QUESTIONS_VERIFY_OK", 1);
                 var current = batch.questions();
+                log("CURRENT_QUESTIONS_READ", current.size());
                 if (mode == Mode.GRADED) {
-                    if (stagedQuestions == null) stagedQuestions = current;
-                    else require(stagedQuestions.equals(current));
+                    if (stagedQuestions == null) {
+                        stagedQuestions = current;
+                        log("GRADED_QUESTIONS_STAGED", 1);
+                    } else {
+                        int changed = 0, promptFields = 0, choiceFields = 0, indexChanges = 0;
+                        int[] parts = new int[3];
+                        for (int i = 0; i < Math.min(stagedQuestions.size(), current.size()); i++) {
+                            var before = stagedQuestions.get(i);
+                            var after = current.get(i);
+                            if (!before.equals(after)) changed++;
+                            if (before.index() != after.index()) indexChanges++;
+                            if (!before.prompt().equals(after.prompt())) promptFields++;
+                            partChanges(before.prompt(), after.prompt(), parts);
+                            for (int k = 0; k < 4; k++) {
+                                if (!before.choices().get(k).equals(after.choices().get(k))) choiceFields++;
+                                partChanges(before.choices().get(k), after.choices().get(k), parts);
+                            }
+                        }
+                        log("GRADED_QUESTIONS_CHANGED", changed);
+                        log("GRADED_QUESTIONS_INDEX_CHANGED", indexChanges);
+                        log("GRADED_QUESTIONS_PROMPTS_CHANGED", promptFields);
+                        log("GRADED_QUESTIONS_CHOICES_CHANGED", choiceFields);
+                        log("GRADED_QUESTIONS_TEXT_PARTS_CHANGED", parts[0]);
+                        log("GRADED_QUESTIONS_IMAGE_PARTS_CHANGED", parts[1]);
+                        log("GRADED_QUESTIONS_PART_COUNTS_CHANGED", parts[2]);
+                        boolean same = stagedQuestions.equals(current);
+                        log("GRADED_QUESTIONS_MATCH", same ? 1 : 0);
+                        require(same);
+                    }
                 }
+                log("CURRENT_QUESTIONS_OK", 1);
                 return current;
             }
         } catch (RuntimeException failure) {
             check();
             throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+        }
+    }
+
+    private static void partChanges(List<MoocReview.Part> before, List<MoocReview.Part> after, int[] counts) {
+        if (before.size() != after.size()) counts[2]++;
+        for (int i = 0; i < Math.min(before.size(), after.size()); i++) {
+            if (!before.get(i).text().equals(after.get(i).text())) counts[0]++;
+            if (!java.util.Arrays.equals(before.get(i).png(), after.get(i).png())) counts[1]++;
         }
     }
 
@@ -1091,6 +1150,20 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         require(!dialog);
     }
 
+    private void beforeSubmitWrite() throws InterruptedException, InputFailure {
+        verifyAttempt();
+        log("PRESUBMIT_WRITE_VERIFY_OK", 1);
+        if (!paper.visual()) paper.snapshot();
+        log("PRESUBMIT_WRITE_SNAPSHOT_OK", 1);
+        guard.run();
+        log("PRESUBMIT_WRITE_GUARD_OK", 1);
+        check();
+        log("PRESUBMIT_WRITE_ALIVE_OK", 1);
+        log("PRESUBMIT_WRITE_DIALOG", dialog ? 1 : 0);
+        require(!dialog);
+        log("PRESUBMIT_WRITE_OK", 1);
+    }
+
     private boolean savedHint() {
         return attempt.locator("[role=status]:visible,[role=alert]:visible,.j-saveStatus:visible")
                 .filter(new Locator.FilterOptions().setHasText(Pattern.compile("^\\s*(?:已自动保存|自动保存成功|答案已保存)\\s*$")))
@@ -1104,7 +1177,9 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 || !supportedActions().contains(request.action())) return Outcome.REJECTED;
         issued = request;
         boolean touched = false;
+        String phase = "PREPARE";
         try {
+            phase = "POST_FILL_VERIFY";
             verifyAttempt();
             boolean previouslySaved = savedHint();
             for (int i = 0; i < answers.size(); i++) {
@@ -1121,42 +1196,81 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                     }
                 }
             }
+            phase = "POST_FILL_VERIFY";
             verifyAttempt();
-            if (paper.visual()) require(paper.sameSelections(answers));
-            else paper.snapshot();
+            phase = "POST_FILL_SELECTIONS";
+            if (paper.visual()) {
+                log("PRESUBMIT_POST_FILL_SELECTIONS_BEGIN", 1);
+                require(paper.sameSelections(answers));
+                log("PRESUBMIT_POST_FILL_SELECTIONS_OK", 1);
+            } else paper.snapshot();
             log("FILLED", answers.size());
             log("NEW_SAVE_HINT", !previouslySaved && savedHint() ? 1 : 0);
             if (request.action().equals("mooc.quiz.fill")) return Outcome.UNKNOWN;
             if (paper.visual()) {
+                phase = "AUTO_SAVE_WAIT";
                 try {
                     Thread.sleep(2500);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     throw interrupted;
                 }
+                phase = "AUTO_SAVE_SELECTIONS";
+                log("PRESUBMIT_AUTO_SAVE_SELECTIONS_BEGIN", 1);
                 require(paper.sameSelections(answers));
+                log("PRESUBMIT_AUTO_SAVE_SELECTIONS_OK", 1);
             }
             if (mode == Mode.GRADED) {
+                phase = "SPOC_FRESH";
                 requireFresh();
+                phase = "REREAD_QUESTIONS";
                 currentQuestions();
+                phase = "FINAL_SELECTIONS";
+                log("PRESUBMIT_FINAL_SELECTIONS_BEGIN", 1);
                 require(paper.sameSelections(answers));
+                log("PRESUBMIT_FINAL_SELECTIONS_OK", 1);
             }
+            phase = "SUBMIT_BUTTON";
             var submit = attempt.locator("button:visible,[role=button]:visible,a:visible")
                     .filter(new Locator.FilterOptions().setHasText(Pattern.compile(
                             "^\\s*(?:提交|提交答案|提交试卷|提交测验|交卷)\\s*$")));
             int submitMatches = submit.count();
             log("SUBMIT_MATCHES", submitMatches);
-            require(submitMatches == 1 && submit.isEnabled() && Boolean.TRUE.equals(submit.evaluate("""
+            require(submitMatches == 1);
+            boolean enabled = submit.isEnabled();
+            log("SUBMIT_ENABLED", enabled ? 1 : 0);
+            require(enabled);
+            boolean safe = Boolean.TRUE.equals(submit.evaluate("""
                     (e, visual) => !e.closest('.j-richTxt,.f-richEditorText,.j-title,[role=dialog]' + (visual ? '' : ',li')) &&
                         (!e.hasAttribute('href') || e.origin===location.origin)
-                    """, paper.visual())));
-            beforeWrite();
+                    """, paper.visual()));
+            log("SUBMIT_SAFE", safe ? 1 : 0);
+            require(safe);
+            phase = "BEFORE_SUBMIT_WRITE";
+            beforeSubmitWrite();
             var sent = context.clock().instant();
+            phase = "DUE_CHECK";
             if (mode == Mode.GRADED) {
-                require(sent.isBefore(selected.dueAt().orElseThrow()) && paper.sameSelections(answers));
+                boolean beforeDue = sent.isBefore(selected.dueAt().orElseThrow());
+                log("PRESUBMIT_DUE_OK", beforeDue ? 1 : 0);
+                require(beforeDue);
+                phase = "FINAL_MATCH_BEFORE_DISPATCH";
+                log("PRESUBMIT_DISPATCH_SELECTIONS_BEGIN", 1);
+                require(paper.sameSelections(answers));
+                log("PRESUBMIT_DISPATCH_SELECTIONS_OK", 1);
+            }
+            if (holdBeforeSubmit) {
+                phase = "DRY_RUN_HOLD";
+                log("PRESUBMIT_DRY_RUN_HELD", 1);
+                return Outcome.UNKNOWN;
+            }
+            if (mode == Mode.GRADED) {
+                phase = "CHECKPOINT";
                 checkpoint.accept(sent, initial.total);
+                phase = "GUARD";
                 guard.run();
             }
+            phase = "SUBMIT_CLICK";
             submitted = sent;
             log("SUBMIT_ISSUED", 1);
             acceptSubmitDialog = paper.visual();
@@ -1189,6 +1303,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                             """))) log("PLATFORM_CONCURRENCY_LIMIT", 1);
                 } catch (RuntimeException ignored) {}
             }
+            if (stopped instanceof InputFailure failure) log("WRITE_STOP_REASON_" + failure.reason().name(), 1);
+            log("WRITE_STOP_PHASE_" + phase, 1);
             log("WRITE_STOP", 1);
             return outcome;
         } finally {

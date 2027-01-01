@@ -369,20 +369,47 @@ final class MoocExercisePaper {
     boolean visual() { return visual; }
 
     boolean sameSelections(List<Integer> expected) throws InputFailure {
+        log.accept("SELECT_SCAN_BEGIN", 1);
         require(expected != null && expected.size() == 10);
         var marks = (List<?>) document.evaluate("""
                 () => [...document.querySelectorAll('input[type=radio]')].map(r => r.checked ? 1 : 0)
                 """);
-        require(marks != null && marks.size() == 40);
+        int total = marks == null ? -1 : marks.size();
+        log.accept("SELECT_RADIOS", Math.max(total, 0));
+        require(marks != null && total == 40);
+        int checked = 0, empty = 0, multiple = 0, different = 0;
+        int firstEmpty = 0, firstMultiple = 0, firstDifferent = 0;
         for (int i = 0; i < 10; i++) {
             int selected = -1;
+            int group = 0;
             for (int k = 0; k < 4; k++) {
                 if (!Integer.valueOf(1).equals(marks.get(i * 4 + k))) continue;
-                require(selected == -1);
-                selected = k;
+                group++;
+                if (selected == -1) selected = k;
             }
-            require(selected == expected.get(i));
+            checked += group;
+            if (group == 0) {
+                empty++;
+                if (firstEmpty == 0) firstEmpty = i + 1;
+            } else if (group > 1) {
+                multiple++;
+                if (firstMultiple == 0) firstMultiple = i + 1;
+            } else if (selected != expected.get(i)) {
+                different++;
+                if (firstDifferent == 0) firstDifferent = i + 1;
+            }
         }
+        log.accept("SELECT_CHECKED", checked);
+        log.accept("SELECT_EMPTY", empty);
+        log.accept("SELECT_MULTI", multiple);
+        log.accept("SELECT_DIFF", different);
+        log.accept("SELECT_FIRST_EMPTY", firstEmpty);
+        log.accept("SELECT_FIRST_MULTI", firstMultiple);
+        log.accept("SELECT_FIRST_DIFF", firstDifferent);
+        boolean matched = empty == 0 && multiple == 0 && different == 0;
+        log.accept("SELECT_MATCH", matched ? 1 : 0);
+        require(matched);
+        log.accept("SELECT_SCAN_END", 1);
         return true;
     }
 

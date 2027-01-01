@@ -15,6 +15,7 @@ import org.quietcampus.api.QuizInput;
 import org.quietcampus.domain.ItemKey;
 import org.quietcampus.domain.SourceKey;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -465,6 +466,37 @@ class MoocQuestionFragmentsTest {
             assertTrue(paper.sameSelections(picks));
             assertEquals(10, offline.page.locator("input[type=radio]:checked").count());
             assertEquals(0, offline.requests.get());
+        }
+    }
+
+    @Test void selectionDiagnosticsReportOnlyCountsAndQuestionIndex() throws Exception {
+        var html = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            html.append("<section><div class=\"j-title j-richTxt\">合成题目").append(i).append("</div><ul>");
+            for (String option : List.of("甲", "乙", "丙", "丁"))
+                html.append("<li><label><input type=radio name=q").append(i)
+                        .append("><span class=f-richEditorText>").append(option).append("</span></label></li>");
+            html.append("</ul></section>");
+        }
+        var events = new ArrayList<String>();
+        try (var offline = new OfflinePage(html.toString())) {
+            var picks = List.of(0, 1, 2, 3, 0, 1, 2, 3, 0, 1);
+            var paper = new MoocExercisePaper(
+                    offline.page, QUIZ_TARGET, "合成标题", (key, count) -> events.add(key + "=" + count));
+            paper.stageVisual(picks);
+            for (int i = 0; i < picks.size(); i++) paper.select(i, picks.get(i));
+            assertTrue(paper.sameSelections(picks));
+            assertTrue(events.containsAll(List.of("SELECT_RADIOS=40", "SELECT_CHECKED=10",
+                    "SELECT_EMPTY=0", "SELECT_MULTI=0", "SELECT_DIFF=0", "SELECT_MATCH=1")));
+            events.clear();
+            offline.page.locator("li input[type=radio]").nth(1).check();
+            assertThrows(InputFailure.class, () -> paper.sameSelections(picks));
+            assertTrue(events.containsAll(List.of("SELECT_CHECKED=10", "SELECT_DIFF=1",
+                    "SELECT_FIRST_DIFF=1", "SELECT_MATCH=0")));
+            assertFalse(events.contains("SELECT_SCAN_END=1"));
+            assertTrue(events.stream().allMatch(event -> event.matches("[A-Z0-9_]+=\\d+")),
+                    events::toString);
+            assertTrue(events.stream().noneMatch(event -> event.matches(".*[甲乙丙丁].*")));
         }
     }
 
