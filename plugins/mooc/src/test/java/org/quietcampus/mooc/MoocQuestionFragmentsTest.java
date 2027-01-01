@@ -447,7 +447,7 @@ class MoocQuestionFragmentsTest {
     @Test void liveIllustratedReaderAndLabelClicksWorkOffline() throws Exception {
         var image = "<img width=3 height=3 src=\"data:image/gif;base64,"
                 + "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==\">";
-        var html = new StringBuilder("<header><input type=text placeholder='搜索课程'></header><h1>合成标题</h1>");
+        var html = new StringBuilder("<header><input type=text placeholder='搜索课程'></header><h1>合成标题</h1><aside><input type=text placeholder='课程笔记'></aside>");
         for (int i = 0; i < 10; i++) {
             html.append("<section><div class=\"j-title j-richTxt\">合成题目").append(i)
                     .append(i == 0 ? image : "").append("</div><ul>");

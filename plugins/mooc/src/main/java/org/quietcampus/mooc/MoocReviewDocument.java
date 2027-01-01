@@ -92,11 +92,6 @@ final class MoocReviewDocument {
                     return fail(7);
                 if ([...doc.querySelectorAll('textarea,[contenteditable=true],.pagination,[aria-label=分页]')]
                         .some(visible)) return fail(8);
-                // A course search box in the site header is outside the answer sheet.
-                const editors = [...doc.querySelectorAll('input[type=text]')].filter(visible);
-                if (editors.some(e => !(e.compareDocumentPosition(titles[0]) & Node.DOCUMENT_POSITION_FOLLOWING)
-                        || !(e.closest('header,nav,[role=search],[role=banner],[role=navigation],.m-search')
-                            || e.matches('[placeholder*=搜],[aria-label*=搜]')))) return fail(9);
                 let offset = 0;
                 for (const title of titles) {
                     let block = title.parentElement;
@@ -104,7 +99,7 @@ final class MoocReviewDocument {
                     if (!block || block===doc.body || !visible(title) || block.querySelectorAll(selector).length!==1)
                         return fail(2);
                     const options = [...block.querySelectorAll(input)];
-                    if (editors.some(e => block.contains(e))) return fail(9);
+                    if ([...block.querySelectorAll('input[type=text]')].some(visible)) return fail(9);
                     const multiple = options[0].type==='checkbox';
                     const label = [...block.querySelectorAll('.j-type,.question-type,[data-role=type],.j-title')]
                         .filter(visible).map(e=>e.innerText.trim()).join(' ');
