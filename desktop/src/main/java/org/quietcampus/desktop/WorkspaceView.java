@@ -572,7 +572,7 @@ final class WorkspaceView {
             boolean resume = api.canResumeSpoc(item);
             if ((state == WorkspaceCourses.Exercise.ELIGIBLE || resume) && item.progress() != RawItem.Progress.DONE
                     && item.dueAt().filter(clock.instant()::isBefore).isPresent()) {
-                var enroll = button(resume ? "本人查看说明后继续" : "加入自动处理名单", (resume ? "本人查看说明后继续" : "一次性授权") + item.title(), "theme",
+                var enroll = button(resume ? "继续自动处理" : "加入自动处理名单", (resume ? "继续自动处理" : "一次性授权") + item.title(), "theme",
                         () -> requestSpoc(course, api, item, false));
                 enroll.disableProperty().bind(busy);
                 rows.getChildren().add(enroll);
@@ -613,7 +613,7 @@ final class WorkspaceView {
         dialog.setHeaderText(course.name() + "\n" + item.title() + "\n" + (lookup
                 ? "只查提交记录和成绩，不进卷、不交卷。"
                 : "仅在课程允许 AI 作答和自动提交时授权。本次会计分，可能用掉一次机会。\n"
-                + (api.canResumeSpoc(item) ? "请本人在专窗核对说明。仅在可如实确认且允许 AI 时亲自开始，否则关闭窗口。\n" : "")
+                + (api.canResumeSpoc(item) ? "程序会自动处理说明页并开始；仅在本课程允许 AI 作答和自动提交时继续。\n" : "")
                 + "程序只发送 10 张去标识的整题重排截图给 DeepSeek，开启深度思考，费用上限 1 元。\n"
                 + "答案完整后自动回填、提交并确认一次，再核对 SPOC 成绩。网页可能自动保存。"));
         dialog.setContentText("对应 SPOC 测验与作业列表网址");

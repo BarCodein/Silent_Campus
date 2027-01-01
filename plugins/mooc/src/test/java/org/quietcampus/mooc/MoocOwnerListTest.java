@@ -232,6 +232,20 @@ class MoocOwnerListTest {
         }
     }
 
+    @Test void gradedEligibilityIgnoresDeclarationButKeepsDraftAndTimerGuards() {
+        var clean = new MoocExercise.Details(0, 2, false, false, false, false);
+        assertTrue(MoocExercise.gradedEligible(clean, "有效提交次数 0/2 独立完成"));
+        assertTrue(MoocExercise.gradedEligible(clean, "有效提交次数 0/2 我承诺诚信作答"));
+        assertTrue(MoocExercise.gradedEligible(
+                new MoocExercise.Details(0, 2, false, false, false, true), "有效提交次数 0/2 诚信声明"));
+        assertFalse(MoocExercise.gradedEligible(clean, "有效提交次数 0/2 已保存"));
+        assertFalse(MoocExercise.gradedEligible(clean, "有效提交次数 0/2 开始计时"));
+        assertFalse(MoocExercise.gradedEligible(
+                new MoocExercise.Details(0, 2, false, true, false, false), "有效提交次数 0/2"));
+        assertFalse(MoocExercise.gradedEligible(
+                new MoocExercise.Details(1, 2, false, false, false, false), "有效提交次数 1/2"));
+    }
+
     @Test void exerciseIsExplicitAndDoesNotTurnOldHistoryIntoAReceipt() throws Exception {
         exerciseLifecycle(2);
     }
@@ -397,13 +411,13 @@ class MoocOwnerListTest {
                 selection(prior).clock(), Duration.ofSeconds(90));
         html += """
                 <script>let b=document.querySelector('article[data-quiz-id="5"] button');
-                b.onclick=()=>{b.outerHTML='<p id="attempts">截止后不计分</p><a target="_blank" href="/learn/sample-2?hiddenMenu=1&amp;tid=7#/learn/quiz?id=5">前往作答</a>';
+                b.onclick=()=>{b.outerHTML='<p id="attempts">截止后不计分 独立完成 诚信声明</p><a target="_blank" href="/learn/sample-2?hiddenMenu=1&amp;tid=7#/learn/quiz?id=5">前往作答</a>';
                     setTimeout(()=>document.getElementById('attempts').prepend('有效提交次数 0/2 '), 650);}</script>
                 """;
         String list = HOME + "spoc/learn/sample-3?tid=9#/learn/testlist";
         var recording = new ArrayList<String>();
         var submissions = new java.util.concurrent.atomic.AtomicInteger();
-        var paper = new StringBuilder("<script>window.webUser={id:1}</script><h1>第5周单元测试</h1>");
+        var paper = new StringBuilder("<h1>第5周单元测试</h1>");
         for (int i = 0; i < 10; i++) {
             paper.append("<section><div class='j-title j-richTxt'>合成题").append(i).append("</div><ul>");
             for (String choice : List.of("甲","乙","丙","丁"))
@@ -415,10 +429,16 @@ class MoocOwnerListTest {
                 <button onclick="document.querySelector('dialog').showModal()">提交答案</button>
                 <dialog>确认提交答案吗？<button onclick="fetch('/accept');this.parentNode.close()">确定</button></dialog>
                 """);
+        var start = new StringBuilder("<script>window.webUser={id:1};window.starts=0</script>")
+                .append("<h1>第5周单元测试</h1><p>本人承诺独立完成</p>")
+                .append("<label><input type=checkbox id=pledge>我已阅读并独立完成</label>")
+                .append("<button id=start>开始测验</button>")
+                .append("<template id=paper>").append(paper).append("</template>")
+                .append("<script>document.getElementById('start').onclick=()=>{window.starts++;document.body.innerHTML=document.getElementById('paper').innerHTML;};</script>");
         MoocBrowser.Replay replay = route -> {
             String url = route.request().url();
             String body;
-            if (url.equals(HOME+"learn/sample-2?hiddenMenu=1&tid=7")) body = paper.toString();
+            if (url.equals(HOME+"learn/sample-2?hiddenMenu=1&tid=7")) body = start.toString();
             else if (url.equals(HOME+"accept")) { submissions.incrementAndGet(); body = "ok"; }
             else if (url.equals(list.split("#")[0])) {
                 boolean done = submissions.get() == 1;
@@ -437,6 +457,9 @@ class MoocOwnerListTest {
         try (var session = MoocExercise.openGraded(context, item, (k,v) -> recording.add(k+"="+v), list,
                 (sent,total) -> recording.add("checkpoint="+total), replay)) {
             session.begin(() -> {});
+            assertTrue(recording.containsAll(List.of("GRADED_INTRO_START_PAGE=1",
+                    "GRADED_START_CHECKBOXES=1", "GRADED_START_BOX_CLICK=1",
+                    "GRADED_START_BUTTONS=1", "GRADED_START_CLICK=1")));
             var questions = session.currentQuestions();
             var shots = session.questionScreenshots(questions);
             assertEquals(10, new java.util.HashSet<>(shots).size());

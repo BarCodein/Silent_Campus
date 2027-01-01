@@ -121,9 +121,11 @@ final class MoocExercisePaper {
                             && /^(开始|进入|继续|重新)(作答|答题|测试|测验|考试)$/.test((e.innerText || e.value || '').trim()));
                     const pledge = /学术诚信|诚信承诺|独立完成|独立作答|本人承诺|我承诺|我保证本测验/.test(t);
                     const grade = /取最高(?:得分|分|成绩)(?:作为|为)(?:最终|本次|测验)?成绩|(?<!不)(?<!不再)(?:计入|纳入)(?:课程|最终|总)?成绩/.test(t);
-                    if (pledge && grade) return 'PLEDGE_AND_GRADE';
-                    if (pledge) return 'PLEDGE';
-                    if (grade && !graded) return 'GRADE';
+                    if (!graded) {
+                        if (pledge && grade) return 'PLEDGE_AND_GRADE';
+                        if (pledge) return 'PLEDGE';
+                        if (grade) return 'GRADE';
+                    }
                     return start ? 'START_PAGE' : 'NONE';
                 }
                 """, graded);
@@ -140,8 +142,10 @@ final class MoocExercisePaper {
                 const control = [...document.querySelectorAll(
                     'input[type=checkbox],textarea,[contenteditable=true],[role=checkbox],[role=radio]:not(input[type=radio])')]
                     .some(visible);
+                const consent = /承诺|本人同意|学术诚信|诚信声明|签署|我已阅读/.test(text);
+                const blocked = /缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证|草稿|已作答[1-9]/.test(text);
                 return doc === document && text.includes(norm(title)) &&
-                    !/承诺|本人同意|学术诚信|诚信声明|签署|我已阅读|缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证|草稿|已作答[1-9]/.test(text)
+                    (!consent || graded) && !blocked
                     && (graded || !/(?<!不)(?<!不再)(计入|纳入|计分|算分|影响成绩|记录成绩)/.test(text))
                     && !control
                     && ![...document.querySelectorAll('iframe')].some(f=>f.getClientRects().length && f.checkVisibility());

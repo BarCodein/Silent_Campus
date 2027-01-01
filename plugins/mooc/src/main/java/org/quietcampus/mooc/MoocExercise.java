@@ -76,14 +76,13 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         return open(context, selected, log, replay, false, false, false, false, address, checkpoint);
     }
 
-    /** New explicit grant after stopping before the questions. Only the owner can accept terms. */
+    /** Visible grant for an interrupted SPOC attempt; start pages are handled by the authorized run. */
     public static MoocExercise openSupervised(Context context, RawItem selected, BiConsumer<String,Integer> log,
             String address, BiConsumer<Instant,Integer> checkpoint) throws InputFailure, InterruptedException {
         require(SpocReceipt.validAddress(address) && checkpoint != null);
         return open(context, selected, log, null, false, false, true, false, address, checkpoint);
     }
 
-    private boolean supervised;
     private final BiConsumer<String, Integer> sink;
     private final MoocBrowser browser;
     private Page list;
@@ -221,7 +220,6 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 thirdWeek(selected.title()) ? Mode.THIRD_STATUS : Mode.SECOND_ATTEMPT;
         var session = new MoocExercise(context, selected, diagnostics,
                 visible ? MoocBrowser.visibleRestore() : MoocBrowser.restore(replay), mode);
-        session.supervised = visible && mode == Mode.GRADED;
         session.spoc = spoc;
         session.checkpoint = checkpoint;
         session.check();
@@ -264,7 +262,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     }
 
     private void requireFresh() throws InputFailure, InterruptedException {
-        require(initial.used == 0 && initial.total > 0 && !initial.timer && !initial.commitment
+        require(initial.used == 0 && initial.total > 0 && !initial.timer
                 && context.clock().instant().isBefore(selected.dueAt().orElseThrow()));
         log("SPOC_PREFLIGHT", 1);
         var record = browser.spocRecord(binding, selected, spoc);
@@ -577,6 +575,12 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 && !text.matches(".*(?:计时|限时|剩余时间|已交卷|已完成|测验已关闭).*");
     }
 
+    /** Automatic SPOC eligibility. Independent-completion statements do not block the run. */
+    static boolean gradedEligible(Details detail, String visible) {
+        return detail.used == 0 && detail.total > 0 && fourthEligible(detail, visible) && !detail.timer
+                && !visible.matches("(?s).*(?:已保存|草稿|继续作答|自动提交|自动交卷|付费|支付).*");
+    }
+
     /** Explicit single-use command, separate from passive discovery. The host must have
      * reserved this start and obtained consent even for the last remaining attempt. */
     public void begin(Runnable startGuard) throws InputFailure, InterruptedException {
@@ -594,8 +598,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             var visible = row.innerText();
             require(verifiedRow.equals(MoocSnapshot.hash(visible)) && initial.equals(Details.parse(visible)));
             boolean eligible = mode == Mode.GRADED
-                    ? initial.used == 0 && fourthEligible(initial, visible) && !initial.commitment && !initial.timer
-                        && !visible.matches("(?s).*(?:独立完成|独立作答|已保存|草稿|继续作答|自动提交|自动交卷|付费|支付).*")
+                    ? gradedEligible(initial, visible)
                         && context.clock().instant().isBefore(selected.dueAt().orElseThrow())
                     : mode == Mode.FOURTH_ATTEMPT
                     ? context.clock().instant().isBefore(selected.dueAt().orElseThrow())
@@ -781,24 +784,18 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         require(title);
         entryStop = MoocExercisePaper.entryStop(attempt, mode == Mode.GRADED);
         if (entryStop != EntryStop.NONE) {
-            if (supervised && !timedOut && state == Arrival.INTRO) {
-                require(!attempt.locator("body").innerText().replaceAll("\\s", "").matches(
-                        ".*(?:计时|限时|倒计时|剩余时间|自动交卷|自动提交|缴费|支付|草稿|继续作答|重新作答).*"));
-                observeOwnerStart(startGuard);
-                verifyAttempt();
-                require(MoocExercisePaper.matchesTitle(attempt, selected.title())
-                        && arrival(attempt, true) == Arrival.READY && hasUsableChoices(attempt));
-                entryStop = EntryStop.NONE;
-                return;
-            }
             if (observeOnly && !timedOut && state == Arrival.INTRO) {
                 log("OWNER_INTRO_" + entryStop.name(), 1);
                 return;
             }
-            if (mode == Mode.FOURTH_ATTEMPT && !timedOut && state == Arrival.INTRO) {
-                log("FOURTH_INTRO_" + entryStop.name(), 1);
-                acceptFourthStart(startGuard);
-                entryStop = MoocExercisePaper.entryStop(attempt);
+            if ((mode == Mode.GRADED || mode == Mode.FOURTH_ATTEMPT)
+                    && !timedOut && state == Arrival.INTRO) {
+                boolean graded = mode == Mode.GRADED;
+                log((graded ? "GRADED_INTRO_" : "FOURTH_INTRO_") + entryStop.name(), 1);
+                if (graded) require(!attempt.locator("body").innerText().replaceAll("\\s", "").matches(
+                        ".*(?:计时|限时|倒计时|剩余时间|自动交卷|自动提交|缴费|支付|草稿|继续作答|重新作答).*"));
+                acceptStart(startGuard, graded ? "GRADED_START" : "FOURTH_START", graded);
+                entryStop = MoocExercisePaper.entryStop(attempt, graded);
                 require(entryStop == EntryStop.NONE);
                 MoocExercisePaper.describe(attempt, prefix, this::log);
                 require(hasUsableChoices(attempt));
@@ -827,20 +824,21 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         } catch (RuntimeException ignored) {}
     }
 
-    private void acceptFourthStart(Runnable startGuard) throws InputFailure, InterruptedException {
+    private void acceptStart(Runnable startGuard, String label, boolean graded)
+            throws InputFailure, InterruptedException {
         startGuard.run();
         check();
         var location = attempt.url();
         var pages = Set.copyOf(attempt.context().pages());
         var boxes = attempt.locator("input[type=checkbox]:visible,[role=checkbox]:visible");
         int boxCount = boxes.count();
-        log("FOURTH_START_CHECKBOXES", boxCount);
+        log(label + "_CHECKBOXES", boxCount);
         require(boxCount <= 4);
         for (int i = 0; i < boxCount; i++) {
             var box = boxes.nth(i);
             if (!box.isChecked()) {
                 box.click(new Locator.ClickOptions().setTimeout(4000));
-                log("FOURTH_START_BOX_CLICK", 1);
+                log(label + "_BOX_CLICK", 1);
             }
         }
         startGuard.run();
@@ -849,28 +847,28 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                         "^\\s*(?:开始测验|开始测试|开始答题|进入作答|继续作答|继续答题|继续测试|继续测验)\\s*$"))
                 .filter(new Locator.FilterOptions().setVisible(true));
         int count = starts.count();
-        log("FOURTH_START_BUTTONS", count);
+        log(label + "_BUTTONS", count);
         require(count == 1 && starts.isEnabled());
         starts.scrollIntoViewIfNeeded();
         starts.click(new Locator.ClickOptions().setTimeout(6000));
-        log("FOURTH_START_CLICK", 1);
+        log(label + "_CLICK", 1);
         try {
             attempt.waitForCondition(() -> dialog || attempt.isClosed() || Thread.currentThread().isInterrupted()
-                            || arrival(attempt) == Arrival.READY && hasUsableChoices(attempt)
+                            || arrival(attempt, graded) == Arrival.READY && hasUsableChoices(attempt)
                             || !location.equals(attempt.url()) || !pages.equals(Set.copyOf(attempt.context().pages())),
                     new Page.WaitForConditionOptions().setTimeout(16000));
         } catch (com.microsoft.playwright.TimeoutError timeout) {
-            log("FOURTH_START_TIMEOUT", 1);
+            log(label + "_TIMEOUT", 1);
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
         }
         check();
         require(!dialog && !attempt.isClosed());
         require(location.equals(attempt.url()) && pages.equals(Set.copyOf(attempt.context().pages())));
         attempt.waitForCondition(() -> dialog || attempt.isClosed() || Thread.currentThread().isInterrupted()
-                        || arrival(attempt) == Arrival.READY && hasUsableChoices(attempt),
+                        || arrival(attempt, graded) == Arrival.READY && hasUsableChoices(attempt),
                 new Page.WaitForConditionOptions().setTimeout(16000));
         check();
-        require(!dialog && arrival(attempt) == Arrival.READY && hasUsableChoices(attempt));
+        require(!dialog && arrival(attempt, graded) == Arrival.READY && hasUsableChoices(attempt));
         verifyAttempt();
         require(MoocExercisePaper.matchesTitle(attempt, selected.title()));
     }
@@ -888,13 +886,11 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         guard.run();
         var location = attempt.url();
         var pages = Set.copyOf(attempt.context().pages());
-        var start = attempt.getByText(Pattern.compile(supervised
-                ? "^\\s*开始(?:测验|测试|答题|作答)\\s*$" : "^\\s*开始测验\\s*$"))
+        var start = attempt.getByText(Pattern.compile("^\\s*开始测验\\s*$"))
                 .filter(new Locator.FilterOptions().setVisible(true));
         require(start.count() == 1);
         var observed = watchEntry(start);
         try {
-            if (supervised) attempt.bringToFront();
             log("OWNER_START_READY", 1);
             attempt.waitForCondition(() -> {
                 guard.run();
@@ -910,7 +906,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 if (dialog || attempt.isClosed() || Thread.currentThread().isInterrupted()
                         || !location.equals(attempt.url()) || !pages.equals(Set.copyOf(attempt.context().pages())))
                     return true;
-                return switch (arrival(attempt, supervised)) {
+                return switch (arrival(attempt)) {
                     case WAIT, INTRO -> false;
                     case READY -> hasUsableChoices(attempt);
                     default -> true;

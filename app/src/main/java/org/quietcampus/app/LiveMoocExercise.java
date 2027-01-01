@@ -74,6 +74,8 @@ final class LiveMoocExercise implements MoocDelegation.Session {
                 case "SPOC_COUNTS_MATCH" -> count == 1 ? "复核任务授权和防重记录" : "核对两端是否均未提交且次数一致";
                 case "ELIGIBLE", "ENTRY_VERIFIED", "START_ISSUED" -> "核对作答入口";
                 case "START_CLICK", "ATTEMPT_WAIT" -> "核对作答页";
+                case "GRADED_START_CHECKBOXES", "GRADED_START_BOX_CLICK",
+                        "GRADED_START_BUTTONS", "GRADED_START_CLICK" -> "处理说明页并开始测验";
                 case "OWNER_START_READY" -> "等待本人查看说明并决定是否开始";
                 case "OWNER_START_CLICK", "ATTEMPT_ARRIVAL", "ATTEMPT_STARTED" -> "核对题面和选项";
                 case "TARGET_VERIFIED" -> "读取整题图片并核对模型输出";

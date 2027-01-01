@@ -58,16 +58,18 @@ class MoocQuestionFragmentsTest {
         if (driver != null) driver.close();
     }
 
-    @Test void gradeNoticeIsExpectedOnGradedPaperButCannotDismissAnOwnerDeclaration() throws Exception {
+    @Test void gradedPaperIgnoresOwnerDeclarationButStillRequiresStart() throws Exception {
         try (var offline = new OfflinePage("<h1>第六周单元测试</h1><p>计入成绩</p>", true)) {
             var page = offline.page;
             assertEquals(MoocExercise.EntryStop.GRADE, MoocExercisePaper.entryStop(page));
             assertEquals(MoocExercise.EntryStop.NONE, MoocExercisePaper.entryStop(page, true));
             var paper = new MoocExercisePaper(page, QUIZ_TARGET, "第六周单元测试", (k,v) -> {}, true);
             paper.verifyDocument();
-            page.evaluate("document.body.insertAdjacentHTML('beforeend','<p>学术诚信</p><button>开始测验</button>')");
-            assertEquals(MoocExercise.EntryStop.PLEDGE_AND_GRADE, MoocExercisePaper.entryStop(page, true));
+            page.evaluate("document.body.insertAdjacentHTML('beforeend','<p>学术诚信，我承诺独立完成</p><button>开始测验</button>')");
+            assertEquals(MoocExercise.EntryStop.START_PAGE, MoocExercisePaper.entryStop(page, true));
             assertThrows(InputFailure.class, paper::verifyDocument);
+            page.evaluate("document.querySelector('button').remove()");
+            paper.verifyDocument();
         }
     }
 
