@@ -1,5 +1,10 @@
 # 中国大学 MOOC 与 SPOC 交接
 
+## 第六周 · 提交前断点诊断
+
+- `4d5c2db` 新增预提交逐项计数事件与诊断停机：`MoocExercisePaper.sameSelections` 输出 `SELECT_*`（含首题序号，不含选项内容）；`MoocExercise.execute` 输出逐项校验与阶段事件，失败时输出 `WRITE_STOP_PHASE_*`。`openGradedRecoveryDryRun` 在全部校验通过后、提交检查点之前停机，且不会点击提交。新增断言确认停机时检查点为 0、提交为 0。
+- 实站同一作答诊断：回填 10 题后，`currentQuestions()` 的复读比较失败。`GRADED_QUESTIONS_CHANGED=4`，4 题的题干与选项字段共有 8 个图片部件字节变化，文本部件变化 0、部件数量变化 0，最终 `GRADED_QUESTIONS_MATCH=0`。执行在第一处提交前校验 `REREAD_QUESTIONS` 以 `INVALID_DATA` 停止；没有进入最终选项读回、提交按钮扫描或提交检查点。详见[应用交接](../../app/HANDOFF.md)。
+
 ## 第六周 · 声明门禁移除、受控续答与登录失效
 
 - `440c9b2` 后，GRADED 自动入口不再因独立完成/诚信声明停止；说明页开始控件由 `acceptStart` 自动处理。`gradedEligible` 仍拒绝计时、已保存、草稿、重新作答和付费提示。

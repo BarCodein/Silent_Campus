@@ -1,5 +1,12 @@
 # QuietCampus 应用交接
 
+## 第六周 · 2027-01-01 提交前断点诊断
+
+- `4d5c2db` 为 GRADED 预提交阶段增加逐项事件（`SELECT_*` 汇总、`SUBMIT_MATCHES/ENABLED/SAFE`、`PRESUBMIT_*`、`WRITE_STOP_PHASE_*`），并增加仅诊断使用的 `openGradedRecoveryDryRun`：全部校验通过后也会在提交检查点之前返回 `UNKNOWN`。正常自动队列不调用该入口；事件只含名称和计数。
+- 离线 L1：`MoocQuestionFragmentsTest` 的选项汇总用例与 `MoocOwnerListTest` 的诊断停机用例通过；后一用例确认 `PRESUBMIT_DRY_RUN_HELD=1` 时检查点回调 0 次、提交请求 0 次。既有正常自动提交、恢复资格和已有答案恢复 3 项复测通过。
+- 实站一次诊断：登录后仍是同一已开始作答，进入时已有 9 个勾选。模型调用一次新增 14,698 微元，账本 272,452 微元。10 题回填读回，两次 `SELECT_MATCH=1` 均通过，提交前 SPOC 检查仍为 0/2。随后 `currentQuestions()` 复读出现 `GRADED_QUESTIONS_CHANGED=4`、`GRADED_QUESTIONS_PROMPTS_CHANGED=4`、`GRADED_QUESTIONS_CHOICES_CHANGED=4`、`GRADED_QUESTIONS_TEXT_PARTS_CHANGED=0`、`GRADED_QUESTIONS_IMAGE_PARTS_CHANGED=8`、`GRADED_QUESTIONS_PART_COUNTS_CHANGED=0`、`GRADED_QUESTIONS_MATCH=0`，并以 `WRITE_STOP_REASON_INVALID_DATA=1`、`WRITE_STOP_PHASE_REREAD_QUESTIONS=1` 停止。失败条件是暂存题面和选项的图片部件与回填后复读不一致（8 个图片部件变化、文本变化为 0），不是第 10 题、不是最终选项读回，也不是提交按钮。
+- 本次没有出现 `SUBMIT_MATCHES`、`SUBMIT_ISSUED`、`SUBMIT_CLICK`、`PRESUBMIT_DRY_RUN_HELD` 或 `DISPATCH_CHECKPOINT_ATTEMPT`；诊断记录 `diagnostic/23/sixth-presubmit-1` 为 `NOT_SENT`。主程序原“操作结果待核对”和此前诊断记录均未改动。专用浏览器已释放，未修复、未重交。
+
 ## 第六周 · 2027-01-01 自动入口续跑与登录失效收容
 
 - `440c9b2` 删除 SPOC 自动入口对独立完成/诚信声明的阻断，并自动处理说明页的开始控件；计时、付费、草稿和回执边界保留。首次正式主程序自动运行已通过说明页、自动开始、10 张整题截图、DeepSeek 深度思考（新增 136,350 微元），前 9 题回填，第 10 题未选中即停止。主程序记录“操作结果待核对”，SPOC 查询为 0/2，本机无 `mooc.sent.*` 检查点。用户人工复核确认 9 题已填、第 10 题空白、未提交。
