@@ -89,23 +89,25 @@ public final class SpocReceipt {
             verify(page, url, account, term, title);
             diagnostics.accept("SPOC_DETAIL", 1);
             String due = DATE.format(item.dueAt().orElseThrow().atZone(CHINA));
-            if (extract(title, due) == null) {
+            var fields = extract(title, due);
+            if (fields == null) {
                 require(Boolean.TRUE.equals(title.evaluate("""
                         h => !h.closest('a,form,button,[role=button][data-action]') &&
                             !h.querySelector('button,a,input,[role=button]')""")));
                 title.click(new Locator.ClickOptions().setTimeout(3000));
                 page.waitForCondition(() -> extract(title, due) != null,
                         new Page.WaitForConditionOptions().setTimeout(12000));
+                fields = extract(title, due);
             }
-            var fields = extract(title, due);
             if (fields != null && fields.isEmpty()) {
                 page.waitForCondition(() -> {
                     var next = extract(title, due);
                     return next != null && !next.isEmpty();
                 }, new Page.WaitForConditionOptions().setTimeout(5000));
+                fields = extract(title, due);
             }
             diagnostics.accept("SPOC_RECORD", 1);
-            var first = parse(extract(title, due));
+            var first = parse(fields);
             verify(page, url, account, term, title);
             require(first.equals(parse(extract(title, due))));
             diagnostics.accept("SPOC_RECHECK", 1);
