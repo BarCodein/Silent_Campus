@@ -27,6 +27,7 @@ public interface StudyHandwriting {
     Job start(String title, String body, Path folder, Style style, long seed, Duration timeout);
 
     interface Job {
+        /** Completes after the worker releases its input, including on cancellation. */
         CompletionStage<Export> done();
         void cancel();
     }

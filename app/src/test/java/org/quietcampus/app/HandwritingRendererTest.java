@@ -7,7 +7,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -54,14 +57,31 @@ class HandwritingRendererTest {
         // No interpreter is needed. An absent input fails before any process can start.
         var missing = dir.resolve("missing");
         var renderer = new HandwritingRenderer(missing, missing);
-        var released = new java.util.concurrent.CompletableFuture<Thread>();
-        var task = renderer.render(missing, dir.resolve("job"), dir.resolve("cache"),
-                HandwritingRenderer.Style.C, 0, Duration.ofSeconds(3),
-                () -> released.complete(Thread.currentThread()));
-        task.cancel(true);
-        var worker = released.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        var started = new CompletableFuture<Thread>();
+        var cleaning = new java.util.concurrent.CountDownLatch(1);
+        var release = new CompletableFuture<Void>();
+        var job = new StudyHandwritingAdapter.AdapterJob(() -> {
+            started.complete(Thread.currentThread());
+            try {
+                renderer.renderBlocking(missing, dir.resolve("job"), dir.resolve("cache"),
+                        HandwritingRenderer.Style.C, 0, Duration.ofSeconds(3));
+                return null;
+            } finally {
+                cleaning.countDown();
+                release.orTimeout(5, TimeUnit.SECONDS).join();
+            }
+        });
+        var worker = started.get(5, TimeUnit.SECONDS);
         assertFalse(worker.isDaemon());
         assertNotEquals(Thread.currentThread(), worker);
+        assertTrue(cleaning.await(5, TimeUnit.SECONDS));
+        var done = job.done().toCompletableFuture();
+        job.cancel();
+        assertFalse(done.isDone());
+        release.complete(null);
+        assertInstanceOf(CancellationException.class,
+                assertThrows(ExecutionException.class,
+                        () -> done.get(5, TimeUnit.SECONDS)).getCause());
         assertFalse(Files.exists(dir.resolve("job")));
     }
 }

@@ -1,7 +1,5 @@
 package org.quietcampus.app;
 
-import com.google.gson.JsonParser;
-
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,28 +33,17 @@ public final class HandwritingRenderer {
 
     /** A fresh job directory under an existing parent. Failed jobs never replace a previous export. */
     public Future<Export> render(Path input, Path job, Path cache, Style style, long seed, Duration timeout) {
-        return render(input, job, cache, style, seed, timeout, () -> {});
-    }
-
-    Future<Export> render(Path input, Path job, Path cache, Style style, long seed, Duration timeout,
-                          Runnable releaseInput) {
         if (timeout.isNegative() || timeout.isZero() || style == null) throw new IllegalArgumentException();
-        var task = new FutureTask<>(() -> run(input.toAbsolutePath().normalize(), job.toAbsolutePath().normalize(),
-                cache.toAbsolutePath().normalize(), style, seed, timeout));
-        // cancel(true) completes the Future before the process cleanup in run() has finished.
-        // Keep normal JVM shutdown from abandoning the child or releasing its input too early.
-        Thread.ofPlatform().daemon(false).name("local-handwriting-export").start(() -> {
-            try {
-                task.run();
-            } finally {
-                releaseInput.run();
-            }
-        });
+        var task = new FutureTask<>(() -> renderBlocking(input, job, cache, style, seed, timeout));
+        Thread.ofPlatform().daemon(false).name("local-handwriting-export").start(task);
         return task;
     }
 
-    private Export run(Path input, Path job, Path cache, Style style, long seed, Duration timeout)
+    Export renderBlocking(Path input, Path job, Path cache, Style style, long seed, Duration timeout)
             throws IOException, InterruptedException {
+        input = input.toAbsolutePath().normalize();
+        job = job.toAbsolutePath().normalize();
+        cache = cache.toAbsolutePath().normalize();
         if (!Files.isRegularFile(input, NOFOLLOW_LINKS) || !Files.isRegularFile(script, NOFOLLOW_LINKS)
                 || !Files.isRegularFile(interpreter) || cache.startsWith(job) || job.startsWith(cache))
             throw new IOException("Invalid rendering configuration");

@@ -13,13 +13,10 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.concurrent.CancellationException;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.FutureTask;
 
 /**
  * Adapts the existing HandwritingRenderer to the desktop's optional capability.
@@ -115,16 +112,13 @@ public final class StudyHandwritingAdapter implements StudyHandwriting {
             throw new NullPointerException("Handwriting request is incomplete");
         }
         if (timeout.isZero() || timeout.isNegative()) throw new IllegalArgumentException("Timeout must be positive");
-        AdapterJob job = new AdapterJob();
-        Thread.ofPlatform().daemon(false).name("study-handwriting-adapter")
-                .start(() -> run(job, title, body, folder, style, seed, timeout));
-        return job;
+        return new AdapterJob(() -> render(title, body, folder, style, seed, timeout));
     }
 
-    private void run(AdapterJob job, String title, String body, Path folder, Style style, long seed, Duration timeout) {
+    private Export render(String title, String body, Path folder, Style style, long seed, Duration timeout)
+            throws IOException, InterruptedException {
         Path inputDir = null;
         try {
-            if (job.isCancelled()) throw new CancellationException();
             if (!filesAvailable()) throw new IOException("Handwriting configuration unavailable");
             String markdown = markdownFor(title, body);
             Path outFolder = folder.toAbsolutePath().normalize();
@@ -138,29 +132,10 @@ public final class StudyHandwritingAdapter implements StudyHandwriting {
             Path input = inputDir.resolve("input.md");
             Files.writeString(input, markdown, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-            if (job.isCancelled()) throw new CancellationException();
             Path jobDir = nextJobDirectory(outFolder);
-            Future<HandwritingRenderer.Export> future = renderer.render(input, jobDir, cache,
-                    HandwritingRenderer.Style.valueOf(style.name()), seed, timeout, () -> deleteInput(input.getParent()));
-            inputDir = null; // The renderer now owns cleanup even if cancellation preceded attach().
-            job.attach(future);
-            var rendered = future.get();
-            if (job.isCancelled()) throw new CancellationException();
-            if (!job.complete(new Export(rendered.pages(), rendered.pdf(), rendered.manifest()))) {
-                throw new CancellationException();
-            }
-        } catch (CancellationException cancelled) {
-            job.cancelComplete();
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            if (job.isCancelled()) job.cancelComplete();
-            else job.fail(interrupted);
-        } catch (ExecutionException failure) {
-            if (job.isCancelled()) job.cancelComplete();
-            else job.fail(failure.getCause() == null ? failure : failure.getCause());
-        } catch (Exception failure) {
-            if (job.isCancelled()) job.cancelComplete();
-            else job.fail(failure);
+            var rendered = renderer.renderBlocking(input, jobDir, cache,
+                    HandwritingRenderer.Style.valueOf(style.name()), seed, timeout);
+            return new Export(rendered.pages(), rendered.pdf(), rendered.manifest());
         } finally {
             if (inputDir != null) deleteInput(inputDir);
         }
@@ -184,42 +159,29 @@ public final class StudyHandwritingAdapter implements StudyHandwriting {
         }
     }
 
-    private static final class AdapterJob implements Job {
+    static final class AdapterJob implements Job {
         private final CompletableFuture<Export> done = new CompletableFuture<>();
-        private final AtomicBoolean cancelled = new AtomicBoolean();
-        private final AtomicReference<Future<HandwritingRenderer.Export>> active = new AtomicReference<>();
+        private final FutureTask<Export> task;
+
+        AdapterJob(Callable<Export> render) {
+            task = new FutureTask<>(render);
+            Thread.ofPlatform().daemon(false).name("study-handwriting-adapter").start(() -> {
+                // A cancelled Future reports completion before the renderer and input cleanup return.
+                task.run();
+                switch (task.state()) {
+                    case SUCCESS -> done.complete(task.resultNow());
+                    case CANCELLED -> done.cancel(false);
+                    default -> done.completeExceptionally(new IOException("Handwriting export failed"));
+                }
+            });
+        }
 
         @Override public CompletionStage<Export> done() {
-            return done;
+            return done.minimalCompletionStage();
         }
 
         @Override public void cancel() {
-            if (done.isDone()) return;
-            cancelled.set(true);
-            Future<HandwritingRenderer.Export> future = active.get();
-            if (future != null) future.cancel(true);
-            done.completeExceptionally(new CancellationException());
-        }
-
-        boolean isCancelled() {
-            return cancelled.get();
-        }
-
-        void attach(Future<HandwritingRenderer.Export> future) {
-            active.set(future);
-            if (cancelled.get()) future.cancel(true);
-        }
-
-        boolean complete(Export export) {
-            return !cancelled.get() && done.complete(export);
-        }
-
-        void fail(Throwable failure) {
-            done.completeExceptionally(new IOException("Handwriting export failed"));
-        }
-
-        void cancelComplete() {
-            done.completeExceptionally(new CancellationException());
+            task.cancel(true);
         }
     }
 }

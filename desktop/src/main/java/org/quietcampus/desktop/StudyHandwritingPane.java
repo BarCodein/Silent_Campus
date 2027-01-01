@@ -45,7 +45,7 @@ final class StudyHandwritingPane extends VBox {
     private final Label status = label("", "small");
     private StudyHandwriting.Job active;
     private StudyHandwriting.Export result;
-    private boolean blocked;
+    private boolean cancelling;
 
     StudyHandwritingPane(Supplier<Optional<StudyHandwriting>> provider, Function<Window, Path> folder,
                          Supplier<String> title, Supplier<String> body) {
@@ -93,25 +93,23 @@ final class StudyHandwritingPane extends VBox {
     private void refresh() {
         Optional<StudyHandwriting> available = usable();
         boolean running = active != null;
-        boolean disabled = available.isEmpty() || blocked || running;
+        boolean disabled = available.isEmpty() || running;
         style.setDisable(disabled);
         export.setDisable(disabled);
         cancel.setVisible(running);
         cancel.setManaged(running);
-        cancel.setDisable(!running);
+        cancel.setDisable(!running || cancelling);
         openPdf.setDisable(result == null);
         openFolder.setDisable(result == null);
         if (available.isEmpty() && !running) {
-            setStatus(blocked
-                    ? "手写导出已取消；关闭并重新打开“作业与小测”后可再次使用。"
-                    : "手写导出不可用：未配置本机手写组件或缺少依赖。旧 PNG/PDF 导出仍可使用。", !blocked);
-        } else if (!running && !blocked && status.getText().isBlank()) {
+            setStatus("手写导出不可用，未配置本机手写组件或缺少依赖。旧 PNG/PDF 导出仍可使用。", true);
+        } else if (!running && status.getText().isBlank()) {
             setStatus("选择样式后导出；仅在点击时读取当前标题和正文。", false);
         }
     }
 
     private void start() {
-        if (active != null || blocked) return;
+        if (active != null) return;
         Optional<StudyHandwriting> available = usable();
         if (available.isEmpty()) {
             setStatus("手写导出不可用：未配置本机手写组件或缺少依赖。旧 PNG/PDF 导出仍可使用。", true);
@@ -164,9 +162,9 @@ final class StudyHandwritingPane extends VBox {
         while ((cause instanceof CompletionException || cause instanceof ExecutionException) && cause.getCause() != null) {
             cause = cause.getCause();
         }
-        if (cause instanceof CancellationException) {
-            blocked = true;
-            setStatus("手写导出已取消；本次不发布结果。旧导出和已有文件未变；关闭并重新打开“作业与小测”后可再次使用。", true);
+        if (cancelling || cause instanceof CancellationException) {
+            cancelling = false;
+            setStatus("手写导出已取消。可以再次导出。", false);
         } else if (failure != null || exported == null) {
             setStatus("手写导出失败：请检查标题和正文是否符合手写 Markdown 子集，或本机手写依赖是否完整。未发布结果；旧 PNG/PDF 导出仍可使用。", true);
         } else {
@@ -183,14 +181,15 @@ final class StudyHandwritingPane extends VBox {
 
     void cancelActive() {
         StudyHandwriting.Job job = active;
-        if (job == null) return;
-        active = null;
-        blocked = true;
+        if (job == null || cancelling) return;
+        cancelling = true;
         try {
             job.cancel();
-        } catch (RuntimeException ignored) {
+            setStatus("正在取消手写导出，等待清理临时文件。", false);
+        } catch (RuntimeException failure) {
+            cancelling = false;
+            setStatus("未能取消手写导出，请等待本次任务结束。", true);
         }
-        setStatus("已请求取消手写导出；本次不发布结果。旧导出和已有文件未变；关闭并重新打开“作业与小测”后可再次使用。", true);
         refresh();
     }
 
