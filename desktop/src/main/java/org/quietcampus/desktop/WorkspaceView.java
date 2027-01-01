@@ -570,7 +570,9 @@ final class WorkspaceView {
             lookup.disableProperty().bind(busy);
             rows.getChildren().add(lookup);
             boolean resume = api.canResumeSpoc(item);
-            if ((state == WorkspaceCourses.Exercise.ELIGIBLE || resume) && item.progress() != RawItem.Progress.DONE
+            if ((state == WorkspaceCourses.Exercise.ELIGIBLE
+                    || state == WorkspaceCourses.Exercise.LOGIN_REQUIRED || resume)
+                    && item.progress() != RawItem.Progress.DONE
                     && item.dueAt().filter(clock.instant()::isBefore).isPresent()) {
                 var enroll = button(resume ? "继续自动处理" : "加入自动处理名单", (resume ? "继续自动处理" : "一次性授权") + item.title(), "theme",
                         () -> requestSpoc(course, api, item, false));
@@ -579,10 +581,13 @@ final class WorkspaceView {
             }
             return;
         }
-        if (state != WorkspaceCourses.Exercise.ELIGIBLE) {
+        if (state != WorkspaceCourses.Exercise.ELIGIBLE
+                && state != WorkspaceCourses.Exercise.LOGIN_REQUIRED) {
             rows.getChildren().add(paragraph(exerciseText(state), "small"));
             return;
         }
+        if (state == WorkspaceCourses.Exercise.LOGIN_REQUIRED)
+            rows.getChildren().add(paragraph(exerciseText(state), "small"));
         if (!course.current() || course.activity().paused() || course.activity().syncing()
                 || item.dueAt().filter(clock.instant()::isAfter).isEmpty()) return;
         var authorize = button("加入自动处理名单", "仅允许本次处理" + item.title(), "theme", () -> {
@@ -634,6 +639,7 @@ final class WorkspaceView {
             case RUNNING -> "正在后台处理，请稍候。";
             case RECORDED -> "平台已有有效提交记录，本程序不会再次交卷。";
             case MANUAL -> "自动处理已停止，未交卷。请到官网核对剩余次数、计分规则和独立作答要求。";
+            case LOGIN_REQUIRED -> "平台登录已失效，自动处理尚未开始，未作答或交卷。请在专用浏览器重新登录后再发起。";
             case START_PAGE -> "已停在测验说明页，程序未点击开始。请到官网查看作答要求。";
             case PLEDGE -> "页面出现诚信或独立完成声明。程序未作答或交卷，请本人到官网处理。";
             case GRADE -> "测验页有计分提示。程序未作答或交卷，请到官网核对。";

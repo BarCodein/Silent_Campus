@@ -33,7 +33,7 @@ final class MoocDelegation {
     static final String SUBMIT = "mooc.quiz.submit";
     static final long MAX_MICRO_YUAN = 1_000_000;
 
-    enum Result { MANUAL, RECORDED, CHECK_PLATFORM, COMPLETED, START_PAGE, PLEDGE, GRADE, PLEDGE_AND_GRADE }
+    enum Result { MANUAL, LOGIN_REQUIRED, RECORDED, CHECK_PLATFORM, COMPLETED, START_PAGE, PLEDGE, GRADE, PLEDGE_AND_GRADE }
     record Decision(Result result, boolean newReport, String receipt) {
         Decision(Result result, boolean newReport) { this(result, newReport, ""); }
         @Override public String toString() { return "Decision[" + result + "]"; }
@@ -295,6 +295,7 @@ final class MoocDelegation {
         }
         var request = new ActionOutput.Request(pending.operationId(), item.key(), SUBMIT, Map.of());
         boolean reserved = false;
+        boolean loginRequired = false;
         var status = NOT_SENT;
         String receipt = "";
         try (var session = open.open()) {
@@ -369,10 +370,16 @@ final class MoocDelegation {
             return reserved ? new Decision(Result.CHECK_PLATFORM, false) : manual;
         } catch (StudyAssistant.Failure failure) {
             diagnostics.accept("MODEL_STOP_" + failure.reason().name(), 1);
-        } catch (InputFailure | RuntimeException | LinkageError failure) {
+        } catch (InputFailure failure) {
+            if (failure.reason() == InputFailure.Reason.LOGIN_REQUIRED) {
+                loginRequired = true;
+                diagnostics.accept("LOGIN_REQUIRED_STOP", 1);
+            }
+            diagnostics.accept(reserved ? "EXERCISE_STOP" : "DETAIL_STOP", 1);
+        } catch (RuntimeException | LinkageError failure) {
             diagnostics.accept(reserved ? "EXERCISE_STOP" : "DETAIL_STOP", 1);
         }
-        if (!reserved) return manual;
+        if (!reserved) return loginRequired ? new Decision(Result.LOGIN_REQUIRED, false) : manual;
         var saved = journal.transition(pending, status);
         return new Decision(outcome(saved, pending), saved.status() == CONFIRMED, receipt);
     }

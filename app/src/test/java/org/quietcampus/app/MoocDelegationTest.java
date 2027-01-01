@@ -3,6 +3,7 @@ package org.quietcampus.app;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.quietcampus.api.InputFailure;
 import org.quietcampus.api.QuizDraft;
 import org.quietcampus.core.SourceState;
 import org.quietcampus.domain.ItemKey;
@@ -55,6 +56,19 @@ final class MoocDelegationTest {
             assertThrows(IllegalArgumentException.class, () -> MoocDelegation.Permit.forThirdWeek(quiz, permit.until()));
             assertTrue(history.previous(item).isEmpty());
             assertEquals(0, sends);
+        }
+    }
+
+    @Test void loginRequiredBeforeOpeningIsReportedWithoutAnAttemptRecord() throws Exception {
+        try (var db = create()) {
+            var history = queue(db);
+            var login = new MoocDelegation.Decision(LOGIN_REQUIRED, false);
+            assertEquals(login, history.run(quiz, permit, () -> true, () -> {
+                throw new InputFailure(InputFailure.Reason.LOGIN_REQUIRED);
+            }));
+            assertTrue(history.previous(quiz).isEmpty());
+            assertEquals(0, sends);
+            assertEquals(Optional.empty(), history.previous(quiz));
         }
     }
 

@@ -570,7 +570,8 @@ final class PersonalHost implements WorkspaceHost {
                             || !teaching.hasPublicExercise()
                             || db.inbox().state(mooc).status() != SourceState.Status.CURRENT
                             || !db.inbox().items(mooc).contains(item)) return false;
-                    if (!lookup && ((!resume && (prior != Exercise.ELIGIBLE || history.previous(item).isPresent()))
+                    if (!lookup && ((!resume && ((prior != Exercise.ELIGIBLE
+                                    && prior != Exercise.LOGIN_REQUIRED) || history.previous(item).isPresent()))
                             || (paired ? item.progress() == RawItem.Progress.DONE
                                 || !clock.instant().isBefore(item.dueAt().orElseThrow())
                                 : !clock.instant().isAfter(item.dueAt().orElseThrow())))) return false;

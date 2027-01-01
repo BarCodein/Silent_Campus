@@ -10,7 +10,7 @@ import java.util.concurrent.CompletionStage;
 
 /** List refresh and preview never authorize solving. Only a separate explicit enrollment can do so. */
 public interface WorkspaceCourses {
-    enum Exercise { UNAVAILABLE, ELIGIBLE, RUNNING, RECORDED, MANUAL, CHECK_PLATFORM, COMPLETED,
+    enum Exercise { UNAVAILABLE, ELIGIBLE, RUNNING, RECORDED, LOGIN_REQUIRED, MANUAL, CHECK_PLATFORM, COMPLETED,
         START_PAGE, PLEDGE, GRADE, PLEDGE_AND_GRADE }
 
     /** A cached view, safe on the FX thread. */

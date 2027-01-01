@@ -29,6 +29,9 @@ class WorkspaceTest {
         assertFalse(both.contains("与清单不一致"));
         assertFalse(WorkspaceView.exerciseText(WorkspaceCourses.Exercise.PLEDGE).contains("计分提示"));
         assertFalse(WorkspaceView.exerciseText(WorkspaceCourses.Exercise.GRADE).contains("独立完成"));
+        var login = WorkspaceView.exerciseText(WorkspaceCourses.Exercise.LOGIN_REQUIRED);
+        assertTrue(login.contains("登录") && login.contains("未作答或交卷"));
+        assertFalse(login.contains("结果待核对"));
     }
 
     private static final Instant NOW = Instant.parse("2026-01-02T02:00:00Z");
