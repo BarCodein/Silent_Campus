@@ -421,9 +421,6 @@ public final class WorkspaceSetup {
     }
 
     private void review() {
-        if (selected.isEmpty() || selected.size() > MAX_SOURCES) {
-            return;
-        }
         state(Step.REVIEW, "确认新建并启用");
         var chosen = selection();
         var summary = paragraph("仅启用以下 " + chosen.size() + " 个来源", "heading");

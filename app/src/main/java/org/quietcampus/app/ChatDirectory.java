@@ -78,7 +78,7 @@ final class ChatDirectory {
         var ticket = offer.getAndSet(null);
         if (add.isEmpty()) return Map.of();
         try {
-            if (ticket == null || add.size() > 64 || !clock.instant().isBefore(ticket.expires())
+            if (ticket == null || !clock.instant().isBefore(ticket.expires())
                     || ticket.version() != epoch.get()) throw new IllegalArgumentException();
             var approved = add.stream().map(choice -> ticket.options().stream()
                     .filter(o -> choice(o).equals(choice)).findFirst().orElseThrow()).toList();

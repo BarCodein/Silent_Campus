@@ -183,17 +183,15 @@ final class ChatWindow {
         if (rows.isEmpty()) directory.getChildren().add(label("无匹配会话", "muted"));
     }
 
-    private int total() {
+    private void total() {
         int remove = (int) stop.values().stream().filter(CheckBox::isSelected).count();
         int extra = (int) add.values().stream().filter(CheckBox::isSelected).count();
         int n = current.size() - remove + extra;
         count.setText("已选 " + n + " / 64    新增 " + extra + "    停止 " + remove);
         review.setDisable(n > 64 || remove + extra == 0);
-        return n;
     }
 
     private void review() {
-        if (total() > 64) return;
         var removed = stop.keySet().stream().filter(key -> stop.get(key).isSelected()).collect(Collectors.toUnmodifiableSet());
         var added = add.keySet().stream().filter(key -> add.get(key).isSelected()).toList();
         review.setVisible(false);
