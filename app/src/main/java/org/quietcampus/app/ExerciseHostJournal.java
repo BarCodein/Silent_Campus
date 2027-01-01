@@ -312,7 +312,7 @@ final class ExerciseHostJournal {
         // Only import a first attempt verified on the platform. Never turn a pending dispatch into a retake.
         boolean available = (state == Result.RECORDED && (initialRetakeAllowed(item) || renewableRetake(item))
                 || state == Result.CHECK_PLATFORM && resumableDraft(item, expected))
-                && record.used() == 1 && record.total() == 2 && item.progress() != RawItem.Progress.DONE
+                && record.used() == 1 && record.total() == 2
                 && item.dueAt().filter(clock.instant()::isBefore).isPresent();
         boolean observed = record.used() > 0 && (!isRetakeEntry(item, expected) || record.used() >= 2);
         return new Decision(state, report, record.display(), observed, available);

@@ -437,8 +437,11 @@ class MoocOwnerListTest {
         boolean resume = scenario == Scenario.RESUME || scenario == Scenario.CONFLICT;
         boolean second = resume || scenario == Scenario.RETAKE;
         html = html.replace("2026/12/05", "2026/12/31");
+        if (scenario == Scenario.RETAKE)
+            html = html.replace("第5周 单元测验</h4>", "第5周 单元测验</h4><p>本人已提交</p>");
         var prior = read(null);
         var item = prior.page().items().stream().filter(q -> q.title().equals("第5周 单元测验")).findFirst().orElseThrow();
+        if (scenario == Scenario.RETAKE) assertEquals(RawItem.Progress.DONE, item.progress());
         try (var unused = background(prior)) { assertTrue(requests.isEmpty()); }
         var match = prior.match();
         var binding = new CourseConnector.Binding(SOURCE, "mooc", match.course(), match.group(),

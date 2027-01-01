@@ -538,7 +538,7 @@ final class MoocDelegationTest {
     @Test void secondAttemptRequiresNewRowAfterRestartAndCannotRepeat() throws Exception {
         var item = new RawItem(new ItemKey(quiz.key().source(), "retake"), 1, RawItem.Kind.QUIZ,
                 "第四周单元测试", "课程", clock.instant(), Optional.of(clock.instant().plusSeconds(3600)),
-                RawItem.Progress.UNKNOWN);
+                RawItem.Progress.DONE);
         String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
         var once = MoocDelegation.Permit.spoc(item, permit.until(), url, false).retake();
         var lookup = MoocDelegation.Permit.spoc(item, permit.until(), url, true);
@@ -550,6 +550,8 @@ final class MoocDelegationTest {
             db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
                     SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
             var history = queue(db);
+            assertEquals(MANUAL, history.run(item, MoocDelegation.Permit.spoc(item, permit.until(), url, false),
+                    () -> true, () -> fail("An existing submission is not a first attempt")).result());
             assertTrue(history.observeReceipt(item, lookup, first, () -> true).retakeAvailable());
             var page = new Page(item);
             page.beforeSubmit = () -> history.checkpoint(item, once, () -> true).accept(clock.instant(), 2);

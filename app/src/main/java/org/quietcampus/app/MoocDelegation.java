@@ -207,7 +207,7 @@ final class MoocDelegation {
             }
             if (!paired(item) || permit.thirdWeekAttempt() || permit.ownerClick()
                     || !SpocReceipt.validAddress(permit.spoc())
-                    || item.progress() == RawItem.Progress.DONE
+                    || !permit.isRetake() && item.progress() == RawItem.Progress.DONE
                     || !clock.instant().isBefore(item.dueAt().orElseThrow())) return manual;
         } else if (!(permit.thirdWeekAttempt() ? thirdWeek(item) : eligible(item))
                 || !clock.instant().isAfter(item.dueAt().orElseThrow())) return manual;

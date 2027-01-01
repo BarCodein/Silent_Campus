@@ -569,7 +569,7 @@ final class PersonalHost implements WorkspaceHost {
                             || ExerciseClosure.find(db, item).isPresent())) return false;
                     if (retake && exercises.retakeAddress(item, clock.instant()).filter(address::equals).isEmpty()) return false;
                     if (!lookup && ExerciseClosure.find(db, item).isPresent()) return false;
-                    if (!lookup && ((!retake && !resume && ((prior != Exercise.ELIGIBLE
+                    if (!lookup && !retake && ((!resume && ((prior != Exercise.ELIGIBLE
                                     && prior != Exercise.LOGIN_REQUIRED) || !history.unstarted(item)))
                             || (paired ? item.progress() == RawItem.Progress.DONE
                                 || !clock.instant().isBefore(item.dueAt().orElseThrow())

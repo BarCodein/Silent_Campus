@@ -263,8 +263,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             case FIRST, RETAKE, RESUME_RETAKE, RECOVERY, RECOVERY_DRY_RUN -> {
                 require(SpocReceipt.validAddress(spoc) && checkpoint != null);
                 SpocReceipt.heading(selected.title());
-                require(b.access().contains(Access.PREVIEW) && selected.progress() != RawItem.Progress.DONE
-                        && context.clock().instant().isBefore(selected.dueAt().orElseThrow()));
+                // DONE means a submission exists. The two live lists determine the available attempt.
+                require(b.access().contains(Access.PREVIEW) && context.clock().instant().isBefore(selected.dueAt().orElseThrow()));
             }
             case THIRD_ATTEMPT, OWNER_CLICK -> require(thirdWeek(selected.title()) && b.access().contains(Access.PREVIEW));
             case SECOND_ATTEMPT -> require(secondWeek(selected.title()));
