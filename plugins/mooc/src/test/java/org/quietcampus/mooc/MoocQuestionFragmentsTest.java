@@ -185,7 +185,6 @@ class MoocQuestionFragmentsTest {
                     if (key.equals("REVIEW_PRE_DOC")) page.evaluate("""
                             async () => {
                                 document.querySelector('.j-title').classList.add('j-richTxt');
-                                document.querySelector('.pagination').remove();
                                 document.querySelector('[aria-busy]').hidden = true;
                                 const img = document.querySelector('img');
                                 img.src = window.testImage;
@@ -193,6 +192,8 @@ class MoocQuestionFragmentsTest {
                             }
                             """);
                 });
+                assertEquals(1, counts.get("REVIEW_READY_PAGER"));
+                assertEquals(0, counts.get("REVIEW_READY_PAGER_VISIBLE"));
                 assertEquals(10, counts.get("REVIEW_READY_TITLES"));
                 assertEquals(40, counts.get("REVIEW_READY_RADIOS"));
                 assertEquals(3, counts.get("REVIEW_READY_MEDIA"));

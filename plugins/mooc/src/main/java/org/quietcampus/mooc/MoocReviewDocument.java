@@ -26,9 +26,10 @@ final class MoocReviewDocument {
     // Before isolation, observe only structure and loading state. No scrolling, fetch, decode or field text.
     private static final String MEASURE = """
             doc => {
+                const live = %s;
                 const find = s => [...doc.querySelectorAll(s)];
                 const selector = '.j-title .j-richTxt,.j-title.j-richTxt';
-                const titles = find(selector), controls = find('input[type=radio]');
+                const titles = find(selector), controls = find(live ? 'input[type=radio],input[type=checkbox]' : 'input[type=radio]');
                 const busy = find('[aria-busy=true]'), loading = find('.loading');
                 const pagers = find('.pagination,[aria-label=分页]');
                 const shown = nodes => nodes.filter(e => e.getClientRects().length &&
@@ -38,17 +39,24 @@ final class MoocReviewDocument {
                 const imgs = media.filter(e=>e.localName==='img');
                 // An unrelated hidden site widget can stay busy throughout a complete review.
                 // A busy ancestor or any descendant of a question still blocks both reads.
-                const groups = titles.map(title => {
+                const groups = live ? [] : titles.map(title => {
                     let group = title.parentElement;
                     while (group && group !== doc.body && !group.querySelector('li input[type=radio]'))
                         group = group.parentElement;
                     return group;
                 });
-                const relevant = busy.filter(e => groups.some(g => !g || g.contains(e) || e.contains(g))
+                const relevant = live ? [] : busy.filter(e => groups.some(g => !g || g.contains(e) || e.contains(g))
                     || fields.some(f => f.contains(e) || e.contains(f)) || controls.some(r => e.contains(r)));
+                const usable = r => (r.getClientRects().length && !r.closest('[hidden],[inert],[aria-hidden=true]') &&
+                    r.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) ||
+                    (r.labels && [...r.labels].some(l => l.getClientRects().length &&
+                        !l.closest('[hidden],[inert],[aria-hidden=true]') &&
+                        l.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})));
                 const counts = {
                     DOC:Number(doc===document), TITLES:titles.length, TITLES_VISIBLE:shown(titles),
-                    RADIOS:controls.length, DISABLED:controls.filter(e=>e.disabled).length,
+                    CONTROLS:controls.length, RADIOS:controls.filter(r=>r.type==='radio').length,
+                    CHECKBOXES:controls.filter(r=>r.type==='checkbox').length, DISABLED:controls.filter(e=>e.disabled).length,
+                    ...(live && {CHECKED:controls.filter(e=>e.checked).length, USABLE:controls.filter(usable).length}),
                     BUSY:busy.length, BUSY_VISIBLE:shown(busy), BUSY_RELEVANT:relevant.length,
                     PAGER:pagers.length, PAGER_VISIBLE:shown(pagers),
                     LOADING:loading.length, LOADING_VISIBLE:shown(loading), FIELDS:fields.length,
@@ -57,8 +65,11 @@ final class MoocReviewDocument {
                     FORMULAS:media.filter(e=>e.matches('math,.katex,.MathJax,[data-latex]')).length,
                     FONTS:Number(doc.fonts?.status==='loading')
                 };
-                const ready = counts.DOC && counts.TITLES===10 && counts.RADIOS===40 && counts.DISABLED===40 &&
-                    !counts.BUSY_VISIBLE && !counts.BUSY_RELEVANT && !counts.PAGER && !counts.LOADING_VISIBLE;
+                const shape = live
+                    ? counts.TITLES>0 && counts.CONTROLS>=2*counts.TITLES && !counts.DISABLED && counts.USABLE===counts.CONTROLS
+                    : counts.TITLES===10 && counts.RADIOS===40 && counts.DISABLED===40;
+                const ready = counts.DOC && shape && !counts.BUSY_VISIBLE && !counts.BUSY_RELEVANT &&
+                    !counts.PAGER_VISIBLE && !counts.LOADING_VISIBLE;
                 return {selector,titles,controls,counts,ready,nodes:[...fields,...controls,...media]};
             }
             """;
@@ -123,63 +134,7 @@ final class MoocReviewDocument {
             }
             """;
 
-    private static final String MEASURE_LIVE = """
-            doc => {
-                const find = s => [...doc.querySelectorAll(s)];
-                const selector = '.j-title .j-richTxt,.j-title.j-richTxt';
-                const titles = find(selector), controls = find('input[type=radio],input[type=checkbox]');
-                const busy = find('[aria-busy=true]'), loading = find('.loading');
-                const pagers = find('.pagination,[aria-label=分页]');
-                const shown = nodes => nodes.filter(e => e.getClientRects().length &&
-                    e.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})).length;
-                const usable = r => (r.getClientRects().length && !r.closest('[hidden],[inert],[aria-hidden=true]') &&
-                    r.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) ||
-                    (r.labels && [...r.labels].some(l => l.getClientRects().length &&
-                        !l.closest('[hidden],[inert],[aria-hidden=true]') &&
-                        l.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})));
-                const fields = [...titles,...controls.flatMap(r=>[...r.closest('li')?.querySelectorAll('.f-richEditorText') || []])];
-                const media = [...new Set(fields.flatMap(e=>[...e.querySelectorAll('img,svg,canvas,math,.katex,.MathJax')]))];
-                const imgs = media.filter(e=>e.localName==='img');
-                const counts = {
-                    DOC:Number(doc===document), TITLES:titles.length, TITLES_VISIBLE:shown(titles),
-                    CONTROLS:controls.length, RADIOS:controls.filter(r=>r.type==='radio').length,
-                    CHECKBOXES:controls.filter(r=>r.type==='checkbox').length, DISABLED:controls.filter(e=>e.disabled).length,
-                    CHECKED:controls.filter(e=>e.checked).length, USABLE:controls.filter(usable).length,
-                    BUSY:busy.length, BUSY_VISIBLE:shown(busy),
-                    PAGER:pagers.length, PAGER_VISIBLE:shown(pagers),
-                    LOADING:loading.length, LOADING_VISIBLE:shown(loading), FIELDS:fields.length,
-                    MEDIA:media.length, IMG:imgs.length, PENDING:imgs.filter(e=>!e.complete).length,
-                    BROKEN:imgs.filter(e=>e.complete && (!e.naturalWidth || !e.naturalHeight)).length,
-                    FORMULAS:media.filter(e=>e.matches('math,.katex,.MathJax,[data-latex]')).length,
-                    FONTS:Number(doc.fonts?.status==='loading')
-                };
-                const ready = counts.DOC && counts.TITLES>0 && counts.CONTROLS>=2*counts.TITLES &&
-                    counts.DISABLED===0 && counts.USABLE===counts.CONTROLS &&
-                    !counts.BUSY_VISIBLE && !counts.PAGER_VISIBLE && !counts.LOADING_VISIBLE;
-                return {selector,titles,controls,counts,ready,nodes:[...fields,...controls,...media]};
-            }
-            """;
-
     private static final String OBSERVER = """
-            doc => {
-                const measure = %s;
-                let previous = [], signature, since;
-                return () => {
-                    const {counts,ready,nodes} = measure(doc);
-                    const next = JSON.stringify(counts);
-                    if (signature!==next || nodes.length!==previous.length || nodes.some((n,i)=>n!==previous[i])) {
-                        signature = next;
-                        previous = nodes;
-                        since = performance.now();
-                    }
-                    const complete = ready && counts.TITLES_VISIBLE===10 && counts.FIELDS===50 &&
-                        !counts.PENDING && !counts.BROKEN && !counts.FONTS;
-                    return {counts,stable:Boolean(complete && performance.now()-since>=350)};
-                };
-            }
-            """.formatted(MEASURE);
-
-    private static final String OBSERVER_LIVE = """
             doc => {
                 const measure = %s;
                 let previous = [], signature, since;
@@ -196,7 +151,7 @@ final class MoocReviewDocument {
                     return {counts,stable:Boolean(complete && performance.now()-since>=350)};
                 };
             }
-            """.formatted(MEASURE_LIVE);
+            """;
 
     private static void counts(Object values, String stage, BiConsumer<String,Integer> log) {
         ((Map<?,?>) values).forEach((key,n) -> log.accept("REVIEW_" + stage + "_" + key, ((Number) n).intValue()));
@@ -204,24 +159,36 @@ final class MoocReviewDocument {
 
     static void awaitStable(Page page, JSHandle document, BiConsumer<String,Integer> log)
             throws InputFailure, InterruptedException {
+        awaitStable(page, document, log, false);
+    }
+
+    private static void awaitStable(Page page, JSHandle document, BiConsumer<String,Integer> log, boolean live)
+            throws InputFailure, InterruptedException {
         interrupted();
-        JSHandle observer = document.evaluateHandle(OBSERVER);
+        String prefix = live ? "LIVE_" : "REVIEW_";
+        JSHandle observer = document.evaluateHandle(OBSERVER.formatted(MEASURE.formatted(live)));
         try {
             counts(observer.evaluate("sample=>sample().counts"), "PRE", log);
             page.waitForCondition(() -> Thread.currentThread().isInterrupted() || page.isClosed()
                     || Boolean.TRUE.equals(observer.evaluate("sample=>sample().stable")),
-                    new Page.WaitForConditionOptions().setTimeout(10000));
+                    new Page.WaitForConditionOptions().setTimeout(live ? 15000 : 10000));
             interrupted();
             require(!page.isClosed());
             var finalSample = (Map<?,?>) observer.evaluate("sample=>sample()");
             counts(finalSample.get("counts"), "READY", log);
             require(Boolean.TRUE.equals(finalSample.get("stable")));
         } catch (com.microsoft.playwright.TimeoutError timeout) {
-            counts(observer.evaluate("sample=>sample().counts"), "TIME", log);
-            log.accept("REVIEW_SETTLE_TIMEOUT", 1);
+            log.accept(prefix + "SETTLE_TIMEOUT", 1);
+            if (!page.isClosed()) {
+                var last = (Map<?,?>) observer.evaluate("sample=>sample().counts");
+                counts(last, live ? "TIMEOUT" : "TIME", log);
+                if (live && (int) last.get("PAGER_VISIBLE") > 0) log.accept("LIVE_PAGED", 1);
+                if (live && (int) last.get("FIELDS") != (int) last.get("TITLES") + (int) last.get("CONTROLS"))
+                    log.accept("LIVE_MISSING_FIELDS", 1);
+            }
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
         } catch (com.microsoft.playwright.PlaywrightException lost) {
-            log.accept("REVIEW_OBSERVER_LOST", 1);
+            log.accept(prefix + "OBSERVER_LOST", 1);
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
         } finally {
             observer.dispose();
@@ -338,7 +305,7 @@ final class MoocReviewDocument {
                     return {error:Number.isInteger(code)?code:6,index,slot,counts};
                 }
             }
-            """.formatted(MEASURE);
+            """.formatted(MEASURE.formatted(false));
 
     private static final String COLLECT_LIVE = """
             doc => {
@@ -421,7 +388,7 @@ final class MoocReviewDocument {
                     return {error:Number.isInteger(code)?code:6,index,slot,counts};
                 }
             }
-            """.formatted(MEASURE_LIVE, MAP_LIVE);
+            """.formatted(MEASURE.formatted(true), MAP_LIVE);
 
     static Batch read(Page page, BiConsumer<String,Integer> log) throws InputFailure, InterruptedException {
         JSHandle document = page.evaluateHandle("document");
@@ -444,34 +411,7 @@ final class MoocReviewDocument {
             throws InputFailure, InterruptedException {
         JSHandle document = page.evaluateHandle("document");
         try {
-            interrupted();
-            JSHandle observer = document.evaluateHandle(OBSERVER_LIVE);
-            try {
-                counts(observer.evaluate("sample=>sample().counts"), "PRE", log);
-                page.waitForCondition(() -> Thread.currentThread().isInterrupted() || page.isClosed()
-                        || Boolean.TRUE.equals(observer.evaluate("sample=>sample().stable")),
-                        new Page.WaitForConditionOptions().setTimeout(15000));
-                interrupted();
-                require(!page.isClosed());
-                var finalSample = (Map<?,?>) observer.evaluate("sample=>sample()");
-                counts(finalSample.get("counts"), "READY", log);
-                require(Boolean.TRUE.equals(finalSample.get("stable")));
-            } catch (com.microsoft.playwright.TimeoutError timeout) {
-                log.accept("LIVE_SETTLE_TIMEOUT", 1);
-                if (!page.isClosed()) {
-                    var last = (Map<?,?>) observer.evaluate("sample=>sample().counts");
-                    counts(last, "TIMEOUT", log);
-                    if ((int) last.get("PAGER_VISIBLE") > 0) log.accept("LIVE_PAGED", 1);
-                    if ((int) last.get("FIELDS") != (int) last.get("TITLES") + (int) last.get("CONTROLS"))
-                        log.accept("LIVE_MISSING_FIELDS", 1);
-                }
-                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
-            } catch (com.microsoft.playwright.PlaywrightException lost) {
-                log.accept("LIVE_OBSERVER_LOST", 1);
-                throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
-            } finally {
-                observer.dispose();
-            }
+            awaitStable(page, document, log, true);
             var questions = collectLive(document, log, true);
             var repeated = collectLive(document, log, false);
             int imageOnlyChanges = 0;
