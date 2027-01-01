@@ -35,7 +35,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     private enum Mode {
         FIRST, RETAKE, RESUME_RETAKE, RECOVERY, RECOVERY_DRY_RUN,
         // Historical week-specific entry points do not use the graded SPOC protocol.
-        SECOND_ATTEMPT, THIRD_STATUS, FOURTH_STATUS, THIRD_ATTEMPT, FOURTH_ATTEMPT, OWNER_CLICK;
+        SECOND_ATTEMPT, THIRD_STATUS, FOURTH_STATUS, THIRD_ATTEMPT, OWNER_CLICK;
 
         boolean graded() {
             return switch (this) {
@@ -46,7 +46,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
 
         boolean retake() { return this == RETAKE || this == RESUME_RETAKE; }
         boolean resumes() { return this == RESUME_RETAKE || this == RECOVERY || this == RECOVERY_DRY_RUN; }
-        boolean visualQuestions() { return graded() || this == THIRD_ATTEMPT || this == FOURTH_ATTEMPT; }
+        boolean visualQuestions() { return graded() || this == THIRD_ATTEMPT; }
         boolean statusOnly() { return this == THIRD_STATUS || this == FOURTH_STATUS; }
     }
     private final Mode mode;
@@ -217,20 +217,6 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         return open(context, selected, diagnostics, null, new Opening(Mode.THIRD_ATTEMPT, true), null, null);
     }
 
-    /** Explicit single-use fourth-week attempt for the user-authorized verification run. */
-    public static MoocExercise openFourthWeekAttempt(Context context, RawItem selected,
-                                                      BiConsumer<String, Integer> diagnostics)
-            throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, null, new Opening(Mode.FOURTH_ATTEMPT, false), null, null);
-    }
-
-    /** Visible counterpart for attended diagnosis. */
-    public static MoocExercise openFourthWeekAttemptVisible(Context context, RawItem selected,
-                                                             BiConsumer<String, Integer> diagnostics)
-            throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, null, new Opening(Mode.FOURTH_ATTEMPT, true), null, null);
-    }
-
     static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics,
                              MoocBrowser.Replay replay, boolean thirdAttempt) throws InputFailure, InterruptedException {
         require(selected != null);
@@ -281,7 +267,6 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                         && context.clock().instant().isBefore(selected.dueAt().orElseThrow()));
             }
             case THIRD_ATTEMPT, OWNER_CLICK -> require(thirdWeek(selected.title()) && b.access().contains(Access.PREVIEW));
-            case FOURTH_ATTEMPT -> require(fourthWeek(selected.title()) && b.access().contains(Access.PREVIEW));
             case SECOND_ATTEMPT -> require(secondWeek(selected.title()));
             case THIRD_STATUS, FOURTH_STATUS -> { /* Selected by the read-only legacy title check above. */ }
         }
@@ -342,7 +327,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         row = mode.graded() ? MoocAttemptRecords.taskRow(list, selected)
                 : MoocBrowser.blocks(list, false).filter(new Locator.FilterOptions().setHasText(
                 mode == Mode.SECOND_ATTEMPT ? SECOND
-                        : mode == Mode.FOURTH_STATUS || mode == Mode.FOURTH_ATTEMPT ? FOURTH : THIRD));
+                        : mode == Mode.FOURTH_STATUS ? FOURTH : THIRD));
         log("WEEK_MATCHES", row.count());
         require(row.count() == 1);
         MoocAttemptRecords.verifyRow(list, row, context, binding, selected, receipt);
@@ -591,7 +576,6 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             case RESUME_RETAKE, RECOVERY, RECOVERY_DRY_RUN ->
                     "(?:前往(?:作答|测验)|继续作答|恢复作答|继续答题|继续测试|继续测验)";
             case FIRST -> "前往(?:作答|测验)";
-            case FOURTH_ATTEMPT -> "(?:前往作答|继续作答|恢复作答|继续答题|继续测试|继续测验)";
             default -> "前往作答";
         });
     }
@@ -604,7 +588,6 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             case RETAKE -> now.isBefore(due) && retakeEligible(initial, visible);
             case RESUME_RETAKE -> now.isBefore(due) && retakeAllowed(initial, visible, true);
             case RECOVERY, RECOVERY_DRY_RUN -> now.isBefore(due) && gradedResumeEligible(initial, visible);
-            case FOURTH_ATTEMPT -> now.isBefore(due) && fourthEligible(initial, visible);
             case SECOND_ATTEMPT -> now.isAfter(due) && eligible(initial, visible);
             case THIRD_ATTEMPT, OWNER_CLICK -> now.isAfter(due) && thirdEligible(initial, visible);
             case THIRD_STATUS, FOURTH_STATUS -> false;
@@ -622,10 +605,6 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         return eligible(detail, visible) && scoring(visible) == Scoring.UNGRADED
                 && !visible.replaceAll("[\\s\\p{Z}]+", "").matches(
                         ".*(?:计时|限时|剩余时间|继续作答|恢复作答|已有答案|已作答|承诺|签署|同意|计入考核).*");
-    }
-
-    static boolean fourthEligible(Details detail, String visible) {
-        return detail.used >= 0 && detail.used < detail.total && openForAttempt(visible);
     }
 
     private static boolean openForAttempt(String visible) {
@@ -823,8 +802,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                     return Boolean.TRUE.equals(attempt.evaluate("() => window.webUser != null"))
                             && MoocExercisePaper.matchesTitle(attempt, selected.title());
                 return signal[0] != Arrival.WAIT;
-            }, new Page.WaitForConditionOptions().setTimeout(
-                    mode == Mode.FOURTH_ATTEMPT ? 30000 : 16000));
+            }, new Page.WaitForConditionOptions().setTimeout(16000));
         } catch (com.microsoft.playwright.TimeoutError timeout) {
             timedOut = true;
             log("ATTEMPT_TIMEOUT", 1);
@@ -862,22 +840,18 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 log("OWNER_INTRO_" + entryStop.name(), 1);
                 return;
             }
-            if ((mode.graded() || mode == Mode.FOURTH_ATTEMPT)
-                    && !timedOut && state == Arrival.INTRO) {
-                boolean graded = mode.graded();
-                log((graded ? "GRADED_INTRO_" : "FOURTH_INTRO_") + entryStop.name(), 1);
+            if (mode.graded() && !timedOut && state == Arrival.INTRO) {
+                log("GRADED_INTRO_" + entryStop.name(), 1);
                 if (mode == Mode.RESUME_RETAKE) {
                     log("DRAFT_INTRO_STOP", 1);
                     throw new InputFailure(InputFailure.Reason.INVALID_DATA);
                 }
-                if (graded) {
-                    String body = attempt.locator("body").innerText().replaceAll("\\s", "");
-                    require(!body.matches(".*(?:计时|限时|剩余时间|自动交卷|自动提交|缴费|支付|草稿|重新作答).*"));
-                    require(!body.contains(mode.resumes() ? "重新开始" : "继续作答"));
-                    if (mode.resumes()) log("GRADED_RESUME", 1);
-                }
-                acceptStart(startGuard, graded ? "GRADED_START" : "FOURTH_START", graded, mode.resumes());
-                entryStop = MoocExercisePaper.entryStop(attempt, graded);
+                String body = attempt.locator("body").innerText().replaceAll("\\s", "");
+                require(!body.matches(".*(?:计时|限时|剩余时间|自动交卷|自动提交|缴费|支付|草稿|重新作答).*"));
+                require(!body.contains(mode.resumes() ? "重新开始" : "继续作答"));
+                if (mode.resumes()) log("GRADED_RESUME", 1);
+                acceptStart(startGuard);
+                entryStop = MoocExercisePaper.entryStop(attempt, true);
                 if (mode.retake()) checkRetakeTiming();
                 require(entryStop == EntryStop.NONE);
                 MoocExercisePaper.describe(attempt, prefix, this::log);
@@ -912,7 +886,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         require(!text.matches(".*(?:计时|限时|剩余时间|自动交卷|自动提交).*"));
     }
 
-    private void acceptStart(Runnable startGuard, String label, boolean graded, boolean resume)
+    private void acceptStart(Runnable startGuard)
             throws InputFailure, InterruptedException {
         startGuard.run();
         check();
@@ -922,45 +896,45 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         require(attempt.locator(".j-title .j-richTxt:visible,.j-title.j-richTxt:visible").count() == 0);
         var boxes = attempt.locator("input[type=checkbox]:visible,[role=checkbox]:visible");
         int boxCount = boxes.count();
-        log(label + "_CHECKBOXES", boxCount);
+        log("GRADED_START_CHECKBOXES", boxCount);
         if (mode.retake()) checkRetakeTiming();
         require(boxCount <= 4);
         for (int i = 0; i < boxCount; i++) {
             var box = boxes.nth(i);
             if (!box.isChecked()) {
                 box.click(new Locator.ClickOptions().setTimeout(4000));
-                log(label + "_BOX_CLICK", 1);
+                log("GRADED_START_BOX_CLICK", 1);
             }
         }
         startGuard.run();
         check();
-        var starts = attempt.getByText(Pattern.compile(resume
+        var starts = attempt.getByText(Pattern.compile(mode.resumes()
                         ? "^\\s*(?:继续作答|恢复作答|继续答题|继续测试|继续测验|继续考试)\\s*$"
                         : "^\\s*(?:开始测验|开始测试|开始答题|进入作答|继续作答|继续答题|继续测试|继续测验)\\s*$"))
                 .filter(new Locator.FilterOptions().setVisible(true));
         int count = starts.count();
-        log(label + "_BUTTONS", count);
+        log("GRADED_START_BUTTONS", count);
         require(count == 1 && starts.isEnabled());
         starts.scrollIntoViewIfNeeded();
         starts.click(new Locator.ClickOptions().setTimeout(6000));
-        log(label + "_CLICK", 1);
+        log("GRADED_START_CLICK", 1);
         try {
             attempt.waitForCondition(() -> submission.blocked() || attempt.isClosed() || Thread.currentThread().isInterrupted()
-                            || arrival(attempt, graded) == Arrival.READY && hasUsableChoices(attempt)
+                            || arrival(attempt, true) == Arrival.READY && hasUsableChoices(attempt)
                             || !location.equals(attempt.url()) || !pages.equals(Set.copyOf(attempt.context().pages())),
                     new Page.WaitForConditionOptions().setTimeout(16000));
         } catch (com.microsoft.playwright.TimeoutError timeout) {
-            log(label + "_TIMEOUT", 1);
+            log("GRADED_START_TIMEOUT", 1);
             throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
         }
         check();
         require(!submission.blocked() && !attempt.isClosed());
         require(location.equals(attempt.url()) && pages.equals(Set.copyOf(attempt.context().pages())));
         attempt.waitForCondition(() -> submission.blocked() || attempt.isClosed() || Thread.currentThread().isInterrupted()
-                        || arrival(attempt, graded) == Arrival.READY && hasUsableChoices(attempt),
+                        || arrival(attempt, true) == Arrival.READY && hasUsableChoices(attempt),
                 new Page.WaitForConditionOptions().setTimeout(16000));
         check();
-        require(!submission.blocked() && arrival(attempt, graded) == Arrival.READY && hasUsableChoices(attempt));
+        require(!submission.blocked() && arrival(attempt, true) == Arrival.READY && hasUsableChoices(attempt));
         verifyAttempt();
         require(MoocExercisePaper.matchesTitle(attempt, selected.title()));
     }

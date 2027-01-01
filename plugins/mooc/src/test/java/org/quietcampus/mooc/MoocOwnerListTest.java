@@ -754,11 +754,11 @@ class MoocOwnerListTest {
         assertFalse(MoocExercise.secondWeek("第二周单元作业"));
         assertTrue(MoocExercise.fourthWeek("第四周单元测试"));
         assertFalse(MoocExercise.fourthWeek("第四周单元作业"));
-        assertTrue(MoocExercise.fourthEligible(new MoocExercise.Details(0, 2, false, false, false, false),
+        assertTrue(MoocExercise.gradedEligible(new MoocExercise.Details(0, 2, false, false, false, false),
                 "有效提交次数 0/2 计分"));
-        assertFalse(MoocExercise.fourthEligible(new MoocExercise.Details(2, 2, false, false, false, false),
+        assertFalse(MoocExercise.gradedEligible(new MoocExercise.Details(2, 2, false, false, false, false),
                 "有效提交次数 2/2"));
-        assertTrue(MoocExercise.fourthEligible(new MoocExercise.Details(0, 2, false, false, false, false),
+        assertTrue(MoocExercise.gradedResumeEligible(new MoocExercise.Details(0, 2, false, false, false, false),
                 "有效提交次数 0/2 继续作答"));
         var now = Samples.CLOCK.instant();
         var zone = ZoneId.of("Asia/Shanghai");
