@@ -1082,10 +1082,9 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                         for (int i = 0; i < Math.min(stagedQuestions.size(), current.size()); i++) {
                             var before = stagedQuestions.get(i);
                             var after = current.get(i);
-                            if (!before.equals(after)) {
-                                changed++;
-                                mapped &= MoocReviewDocument.sameStructure(before, after);
-                            }
+                            if (before.equals(after)) continue;
+                            changed++;
+                            mapped &= MoocReviewDocument.sameStructure(before, after);
                             if (before.index() != after.index()) indexChanges++;
                             if (!before.prompt().equals(after.prompt())) promptFields++;
                             partChanges(before.prompt(), after.prompt(), parts);
@@ -1101,7 +1100,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                         log("GRADED_QUESTIONS_TEXT_PARTS_CHANGED", parts[0]);
                         log("GRADED_QUESTIONS_IMAGE_PARTS_CHANGED", parts[1]);
                         log("GRADED_QUESTIONS_PART_COUNTS_CHANGED", parts[2]);
-                        boolean same = stagedQuestions.equals(current);
+                        boolean same = mapped && changed == 0;
                         log("GRADED_QUESTIONS_MATCH", same ? 1 : 0);
                         log("GRADED_QUESTIONS_UNBLOCKED_CHANGED", !same && mapped ? 1 : 0);
                         require(mapped);
