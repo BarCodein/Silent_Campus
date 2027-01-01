@@ -136,6 +136,7 @@ final class LiveMoocExercise implements MoocDelegation.Session {
                 case "READ_BACK" -> verified = count;
                 case "SUBMIT_ISSUED", "SUBMIT_CLICK" -> dispatched = true;
                 case "PLATFORM_CONCURRENCY_LIMIT" -> reason = "平台提示并发限制。";
+                case "MODEL_INVALID_SELECTION" -> reason = "第 " + count + " 题选项缺失或与题型不符。";
                 case "DRAFT_CONFLICT" -> reason = "已有勾选与本次模型结果不同，未修改草稿。";
                 case "WRITE_TIMEOUT" -> { if (reason.isEmpty()) reason = "网页操作超时。"; }
             }
@@ -185,7 +186,7 @@ final class LiveMoocExercise implements MoocDelegation.Session {
                 case "MODEL_STOP_REJECTED" -> "等待模型响应，服务拒绝请求";
                 case "MODEL_STOP_SENSITIVE" -> "检查模型输入，检测到疑似敏感内容";
                 case "MODEL_SOLVED" -> "回填前复核题面和 " + count + " 道题的答案映射";
-                case "MODEL_INVALID_SELECTION" -> "核对第 " + count + " 题的模型答案，选项缺失或与题型不符";
+                case "MODEL_STOP_INVALID", "MODEL_STOP_INCOMPLETE" -> "核对模型输入或输出，内容不完整或无法解析";
                 case "FILL_VERIFY" -> "回填第 " + count + " 题前核对作答页";
                 case "FILL_COMPARE" -> "核对第 " + count + " 题的选项和已有勾选";
                 case "FILL_CLICK" -> "点击第 " + count + " 题的选项";
@@ -204,13 +205,11 @@ final class LiveMoocExercise implements MoocDelegation.Session {
             };
         }
         MoocDelegation.Decision explain(MoocDelegation.Decision decision) {
-            if (total > 0 && !dispatched && decision.result() == MoocDelegation.Result.CHECK_PLATFORM
-                    && decision.receipt().isEmpty()) {
-                return new MoocDelegation.Decision(decision.result(), false,
-                        "已读回 " + verified + "/" + total + " 题。停止时正在" + step + "。" + reason);
-            }
-            if (decision.result() != MoocDelegation.Result.MANUAL || !decision.receipt().isEmpty()) return decision;
-            return new MoocDelegation.Decision(decision.result(), false, "停止时正在" + step + "。");
+            if (dispatched || !decision.receipt().isEmpty()) return decision;
+            boolean filling = total > 0 && decision.result() == MoocDelegation.Result.CHECK_PLATFORM;
+            if (!filling && decision.result() != MoocDelegation.Result.MANUAL) return decision;
+            String count = filling ? "已读回 " + verified + "/" + total + " 题。" : "";
+            return new MoocDelegation.Decision(decision.result(), false, count + "停止时正在" + step + "。" + reason);
         }
     }
 

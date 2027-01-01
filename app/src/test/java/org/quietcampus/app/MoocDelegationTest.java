@@ -265,8 +265,13 @@ final class MoocDelegationTest {
                 progress.explain(new MoocDelegation.Decision(MANUAL, false)).receipt());
         progress.accept("MODEL_PREPARE", 10);
         assertTrue(progress.explain(new MoocDelegation.Decision(MANUAL, false)).receipt().contains("模型输入"));
+        progress.accept("MODEL_REQUEST", 1);
+        progress.accept("MODEL_STOP_INVALID", 1);
+        assertTrue(progress.explain(new MoocDelegation.Decision(MANUAL, false)).receipt().contains("无法解析"));
         progress.accept("MODEL_INVALID_SELECTION", 2);
+        progress.accept("MODEL_STOP_INVALID", 1);
         assertTrue(progress.explain(new MoocDelegation.Decision(MANUAL, false)).receipt().contains("第 2 题"));
+        progress = new LiveMoocExercise.Progress();
         progress.accept("FILL_TOTAL", 10);
         progress.accept("READ_BACK", 9);
         progress.accept("FILL_VERIFY", 10);
@@ -516,6 +521,7 @@ final class MoocDelegationTest {
             trace.accept("WRITE_STOP_PHASE_SPOC_FRESH", 1);
             trace.accept("ATTEMPT_CHECKBOXES", 4);
             trace.accept("TIMEOUT_ROLE_RADIOS", 2);
+            trace.accept("MODEL_STOP_INVALID", 1);
             trace.accept("ATTEMPT_PRIVATE", 1);
             trace.accept("WRITE_STOP_PHASE_PRIVATE", 1);
             trace.accept("READ_BACK", 123456789);
@@ -524,7 +530,7 @@ final class MoocDelegationTest {
         try (var files = java.nio.file.Files.list(folder)) {
             var lines = java.nio.file.Files.readAllLines(files.findFirst().orElseThrow());
             assertEquals(List.of("READ_BACK=10", "WRITE_STOP_PHASE_SPOC_FRESH=1",
-                            "ATTEMPT_CHECKBOXES=4", "TIMEOUT_ROLE_RADIOS=2", "RUN_END=1"),
+                            "ATTEMPT_CHECKBOXES=4", "TIMEOUT_ROLE_RADIOS=2", "MODEL_STOP_INVALID=1", "RUN_END=1"),
                     lines.stream().map(line -> line.split(" ")[1]).toList());
         }
     }
