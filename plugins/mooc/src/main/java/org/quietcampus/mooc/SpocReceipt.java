@@ -77,7 +77,7 @@ public final class SpocReceipt {
                             !h.querySelector('button,a,input,[role=button]')""")));
                 title.click(new Locator.ClickOptions().setTimeout(3000));
                 page.waitForCondition(() -> extract(title, due) != null,
-                        new Page.WaitForConditionOptions().setTimeout(6000));
+                        new Page.WaitForConditionOptions().setTimeout(12000));
             }
             var fields = extract(title, due);
             if (fields != null && fields.isEmpty()) {
