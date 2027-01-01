@@ -83,6 +83,19 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         return open(context, selected, log, null, false, false, true, false, address, checkpoint);
     }
 
+    /**
+     * Attended diagnostic only: resumes the same non-submitted attempt after manual verification.
+     * Normal background processing never calls this path and never permits an existing selection.
+     */
+    public static MoocExercise openGradedRecovery(Context context, RawItem selected,
+            BiConsumer<String,Integer> log, String address, BiConsumer<Instant,Integer> checkpoint)
+            throws InputFailure, InterruptedException {
+        require(SpocReceipt.validAddress(address) && checkpoint != null);
+        var session = openSupervised(context, selected, log, address, checkpoint);
+        session.resumeActive = true;
+        return session;
+    }
+
     private final BiConsumer<String, Integer> sink;
     private final MoocBrowser browser;
     private Page list;
@@ -90,6 +103,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     private Details initial;
     private String verifiedRow;
     private boolean started;
+    private boolean resumeActive;
     private boolean dialog;
     private Page attempt;
     private Target target;
@@ -349,6 +363,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         require(row.count() == 1 && row.innerText().strip().lines().findFirst().orElse("").strip().equals(selected.title()));
         String visible = row.innerText();
         var detail = Details.parse(visible);
+        log("LIST_CONTINUE_HINT", visible.matches("(?s).*(?:继续作答|恢复作答|继续答题|继续测试|继续测验).*") ? 1 : 0);
+        log("LIST_ANSWERED_HINT", visible.matches("(?s).*(?:已作答|已有答案|已保存).*") ? 1 : 0);
         if (!receipt && !statusOnly) verifiedRow = MoocSnapshot.hash(visible);
         log("PAST_DUE", context.clock().instant().isAfter(selected.dueAt().orElseThrow()) ? 1 : 0);
         log("ATTEMPTS_KNOWN", detail.used >= 0 ? 1 : 0);
@@ -581,6 +597,12 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 && !visible.matches("(?s).*(?:已保存|草稿|继续作答|自动提交|自动交卷|付费|支付).*");
     }
 
+    /** Diagnosis-only eligibility for the same already-started attempt. */
+    static boolean gradedResumeEligible(Details detail, String visible) {
+        return detail.used == 0 && detail.total > 0 && fourthEligible(detail, visible) && !detail.timer
+                && !visible.matches("(?s).*(?:已保存|重新作答|重新开始|重新测试|重新测验|草稿|自动提交|自动交卷|付费|支付).*");
+    }
+
     /** Explicit single-use command, separate from passive discovery. The host must have
      * reserved this start and obtained consent even for the last remaining attempt. */
     public void begin(Runnable startGuard) throws InputFailure, InterruptedException {
@@ -598,7 +620,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             var visible = row.innerText();
             require(verifiedRow.equals(MoocSnapshot.hash(visible)) && initial.equals(Details.parse(visible)));
             boolean eligible = mode == Mode.GRADED
-                    ? gradedEligible(initial, visible)
+                    ? (resumeActive ? gradedResumeEligible(initial, visible) : gradedEligible(initial, visible))
                         && context.clock().instant().isBefore(selected.dueAt().orElseThrow())
                     : mode == Mode.FOURTH_ATTEMPT
                     ? context.clock().instant().isBefore(selected.dueAt().orElseThrow())
@@ -609,7 +631,9 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             require(eligible && !dialog);
             var entry = mode == Mode.GRADED
                     ? row.locator("a:visible,button:visible,[role=button]:visible,[role=link]:visible")
-                        .filter(new Locator.FilterOptions().setHasText(Pattern.compile("^\\s*前往(?:作答|测验)\\s*$")))
+                        .filter(new Locator.FilterOptions().setHasText(Pattern.compile(resumeActive
+                                ? "^\\s*(?:前往(?:作答|测验)|继续作答|恢复作答|继续答题|继续测试|继续测验)\\s*$"
+                                : "^\\s*前往(?:作答|测验)\\s*$")))
                     : mode == Mode.FOURTH_ATTEMPT ? fourthEntry() : entry();
             require(entry.count() == 1 && entry.isEnabled());
             require(Boolean.TRUE.equals(entry.evaluate("""
@@ -679,9 +703,15 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 log("OWNER_PAPER_VISIBLE", 1);
                 return;
             }
+            if (mode == Mode.GRADED && resumeActive) {
+                int existing = attempt.locator("input[type=radio]:checked").count();
+                log("GRADED_RECOVERY_CHECKED", Math.min(existing, 1000));
+                require(existing > 0 && existing <= 40);
+            }
             log("ATTEMPT_ARRIVAL", 1);
             var alias = new Target(selected.key(), selected.revision(), "active." + UUID.randomUUID());
-            var live = new MoocExercisePaper(attempt, alias, selected.title(), this::log, mode == Mode.GRADED);
+            var live = new MoocExercisePaper(attempt, alias, selected.title(), this::log,
+                    mode == Mode.GRADED, resumeActive);
             try {
                 live.verifyDocument();
             } catch (InputFailure stop) {
@@ -792,9 +822,14 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                     && !timedOut && state == Arrival.INTRO) {
                 boolean graded = mode == Mode.GRADED;
                 log((graded ? "GRADED_INTRO_" : "FOURTH_INTRO_") + entryStop.name(), 1);
-                if (graded) require(!attempt.locator("body").innerText().replaceAll("\\s", "").matches(
-                        ".*(?:计时|限时|倒计时|剩余时间|自动交卷|自动提交|缴费|支付|草稿|继续作答|重新作答).*"));
-                acceptStart(startGuard, graded ? "GRADED_START" : "FOURTH_START", graded);
+                if (graded) {
+                    String body = attempt.locator("body").innerText().replaceAll("\\s", "");
+                    if (resumeActive) {
+                        require(!body.matches(".*(?:计时|限时|倒计时|剩余时间|自动交卷|自动提交|缴费|支付|草稿|重新作答|重新开始).*"));
+                        log("GRADED_RESUME", 1);
+                    } else require(!body.matches(".*(?:计时|限时|倒计时|剩余时间|自动交卷|自动提交|缴费|支付|草稿|继续作答|重新作答).*"));
+                }
+                acceptStart(startGuard, graded ? "GRADED_START" : "FOURTH_START", graded, graded && resumeActive);
                 entryStop = MoocExercisePaper.entryStop(attempt, graded);
                 require(entryStop == EntryStop.NONE);
                 MoocExercisePaper.describe(attempt, prefix, this::log);
@@ -824,7 +859,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         } catch (RuntimeException ignored) {}
     }
 
-    private void acceptStart(Runnable startGuard, String label, boolean graded)
+    private void acceptStart(Runnable startGuard, String label, boolean graded, boolean resume)
             throws InputFailure, InterruptedException {
         startGuard.run();
         check();
@@ -843,8 +878,9 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         }
         startGuard.run();
         check();
-        var starts = attempt.getByText(Pattern.compile(
-                        "^\\s*(?:开始测验|开始测试|开始答题|进入作答|继续作答|继续答题|继续测试|继续测验)\\s*$"))
+        var starts = attempt.getByText(Pattern.compile(resume
+                        ? "^\\s*(?:继续作答|恢复作答|继续答题|继续测试|继续测验|继续考试)\\s*$"
+                        : "^\\s*(?:开始测验|开始测试|开始答题|进入作答|继续作答|继续答题|继续测试|继续测验)\\s*$"))
                 .filter(new Locator.FilterOptions().setVisible(true));
         int count = starts.count();
         log(label + "_BUTTONS", count);
@@ -1036,7 +1072,9 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 && guard != null && issued == null && choices != null && choices.size() == 10);
         verifyAttempt();
         if (mode == Mode.GRADED) {
-            require(stagedQuestions != null && attempt.locator("input[type=radio]:checked").count() == 0);
+            int existing = attempt.locator("input[type=radio]:checked").count();
+            log("GRADED_EXISTING_CHECKED", Math.min(existing, 1000));
+            require(stagedQuestions != null && (resumeActive || existing == 0));
             currentQuestions();
         }
         paper.stageVisual(choices);

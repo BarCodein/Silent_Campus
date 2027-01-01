@@ -246,6 +246,17 @@ class MoocOwnerListTest {
                 new MoocExercise.Details(1, 2, false, false, false, false), "有效提交次数 1/2"));
     }
 
+    @Test void gradedRecoveryRejectsResetAndDraftStates() {
+        var clean = new MoocExercise.Details(0, 2, false, false, false, false);
+        assertTrue(MoocExercise.gradedResumeEligible(clean, "有效提交次数 0/2 继续作答"));
+        assertTrue(MoocExercise.gradedResumeEligible(clean, "有效提交次数 0/2 已作答"));
+        assertTrue(MoocExercise.gradedResumeEligible(clean, "有效提交次数 0/2 前往作答"));
+        assertFalse(MoocExercise.gradedResumeEligible(clean, "有效提交次数 0/2 重新作答"));
+        assertFalse(MoocExercise.gradedResumeEligible(clean, "有效提交次数 0/2 已保存"));
+        assertFalse(MoocExercise.gradedResumeEligible(
+                new MoocExercise.Details(0, 2, false, true, false, false), "有效提交次数 0/2 继续作答"));
+    }
+
     @Test void exerciseIsExplicitAndDoesNotTurnOldHistoryIntoAReceipt() throws Exception {
         exerciseLifecycle(2);
     }

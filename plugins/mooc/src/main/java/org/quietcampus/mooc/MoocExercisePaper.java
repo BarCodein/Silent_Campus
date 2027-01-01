@@ -25,13 +25,20 @@ final class MoocExercisePaper {
     private List<Integer> checked;
     private boolean visual;
     private final boolean graded;
+    private final boolean recovery;
 
     MoocExercisePaper(Page page, Target target, String title, BiConsumer<String, Integer> log) {
         this(page, target, title, log, false);
     }
 
     MoocExercisePaper(Page page, Target target, String title, BiConsumer<String, Integer> log, boolean graded) {
+        this(page, target, title, log, graded, false);
+    }
+
+    MoocExercisePaper(Page page, Target target, String title, BiConsumer<String, Integer> log,
+            boolean graded, boolean recovery) {
         this.graded = graded;
+        this.recovery = recovery;
         this.page = page;
         this.url = page.url();
         this.document = page.evaluateHandle("document");
@@ -133,7 +140,7 @@ final class MoocExercisePaper {
     }
 
     private static final String CHECK = """
-            (doc, [title, graded]) => {
+            (doc, [title, graded, recovery]) => {
                 const norm = s => s.normalize('NFKC').replace(/[\\s:·、._-]+/g,'')
                         .replace(/(第[一二三四五六七八九十0-9]+周单元)测试/g,'$1测验');
                 const text = norm(document.body.innerText);
@@ -143,9 +150,11 @@ final class MoocExercisePaper {
                     'input[type=checkbox],textarea,[contenteditable=true],[role=checkbox],[role=radio]:not(input[type=radio])')]
                     .some(visible);
                 const consent = /承诺|本人同意|学术诚信|诚信声明|签署|我已阅读/.test(text);
-                const blocked = /缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证|草稿|已作答[1-9]/.test(text);
+                const answered = /已作答[1-9]/.test(text);
+                const blocked = /缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证|草稿/.test(text);
                 return doc === document && text.includes(norm(title)) &&
                     (!consent || graded) && !blocked
+                    && (!answered || recovery)
                     && (graded || !/(?<!不)(?<!不再)(计入|纳入|计分|算分|影响成绩|记录成绩)/.test(text))
                     && !control
                     && ![...document.querySelectorAll('iframe')].some(f=>f.getClientRects().length && f.checkVisibility());
@@ -207,7 +216,8 @@ final class MoocExercisePaper {
 
     void verifyDocument() throws InputFailure {
         require(entryStop(page, graded) == MoocExercise.EntryStop.NONE);
-        require(page.url().equals(url) && Boolean.TRUE.equals(document.evaluate(CHECK, List.of(title, graded))));
+        require(page.url().equals(url)
+                && Boolean.TRUE.equals(document.evaluate(CHECK, List.of(title, graded, recovery))));
     }
 
     // Keep the selectors scoped to the visible prompt and its own choices. Do not

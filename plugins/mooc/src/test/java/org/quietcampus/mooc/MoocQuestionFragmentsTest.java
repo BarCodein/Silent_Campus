@@ -73,6 +73,17 @@ class MoocQuestionFragmentsTest {
         }
     }
 
+    @Test void recoveryPaperAllowsExistingAnswersOnlyForExplicitRecovery() throws Exception {
+        try (var offline = new OfflinePage(
+                "<h1>第六周单元测试</h1><p>已作答9</p><input type=radio checked>", true)) {
+            var strict = new MoocExercisePaper(offline.page, QUIZ_TARGET, "第六周单元测试", (k,v) -> {}, true);
+            assertThrows(InputFailure.class, strict::verifyDocument);
+            var recovery = new MoocExercisePaper(
+                    offline.page, QUIZ_TARGET, "第六周单元测试", (k,v) -> {}, true, true);
+            recovery.verifyDocument();
+        }
+    }
+
     @Test void onlyOwnerEntryCountsAndInstructionsStayReadOnly() {
         try (var offline = new OfflinePage("""
                 <button id=other>查看</button><button id=enter>前往作答</button>
