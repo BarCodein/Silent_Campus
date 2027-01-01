@@ -689,7 +689,7 @@ class MoocOwnerListTest {
             }
             reads.incrementAndGet();
             route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody("""
-                    <title>合成近代物理</title><script>window.webUser={id:%d};window.moocTermDto={id:7}</script>
+                    <title>测验与作业</title><script>window.webUser={id:%d};window.moocTermDto={id:7}</script>
                     <section><h4>第五周单元测试</h4><p>截止时间 2026/12/05 08:00 有效提交次数 1/2</p>
                     <p>有效分数 35.00/50.00</p>
                     <table><tr><th>次数</th><th>测试时间</th><th>得分</th><th>操作</th></tr>

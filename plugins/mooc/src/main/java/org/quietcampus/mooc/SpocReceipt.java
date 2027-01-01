@@ -118,7 +118,7 @@ public final class SpocReceipt {
     private static void verify(Page page, String url, String account, String term, Locator title) throws InputFailure {
         require(url.equals(page.url()) && title.count() == 1 && MoocIdentity.ownerMarker(page, account) == 1
                 && Boolean.TRUE.equals(page.evaluate("""
-                    term => String(window.moocTermDto?.id) === term && document.title.includes('近代物理')
+                    term => String(window.moocTermDto?.id) === term
                         && ![...document.querySelectorAll('dialog[open],[role=dialog]')].some(e=>
                             e.getClientRects().length && e.checkVisibility({checkVisibilityCSS:true,checkOpacity:true}))
                     """, term)));
