@@ -31,7 +31,7 @@ public final class CampusRules {
             "发起.{0,5}签到|签到.{0,4}(?:开始|进行中|卡片|链接|截止|剩余)|"
                     + "(?:请|立即|马上|记得|进入|参与|完成|点击).{0,8}签到|限时签到");
     private static final Pattern QUESTION = Pattern.compile(
-            "请问|有人知道|谁知道|有没有人|怎么签|签到了吗|签到码是|是否|(?:吗|么|没|了吗)[?？。!]*$|[?？]$");
+            "请问|有人知道|谁知道|有没有人|怎么签|签到了吗|签到码是|^[^请，,。！]*是否|(?:吗|么|没|了吗)[?？。!]*$|[?？]$");
     private static final Pattern NOT_CANCELLED = Pattern.compile(
             "(?:未|没|并非|不|别)(?:有|会|要|能|曾)?(?:被)?(?:取消|撤销|作废|撤回|过期|失效|截止|结束)");
     private static final Pattern CANCELLED = Pattern.compile(
@@ -87,7 +87,7 @@ public final class CampusRules {
             return inactive(Category.FINISHED, deadline, "来源明确标记已完成");
         }
         boolean question = QUESTION.matcher(body.isEmpty() ? title : body).find();
-        boolean definite = !question && !debunked && !NOT_CANCELLED.matcher(text).find();
+        boolean definite = !question && !text.contains("是否") && !debunked && !NOT_CANCELLED.matcher(text).find();
         if (definite && (CANCELLED.matcher(text.strip()).find() || CANCELLED.matcher(body).find())) {
             return inactive(Category.CANCELLED, deadline, "存在明确取消或免交说明");
         }

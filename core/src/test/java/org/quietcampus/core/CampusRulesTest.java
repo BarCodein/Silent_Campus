@@ -27,6 +27,14 @@ class CampusRulesTest extends RuleFixture {
     }
 
     @Test
+    void requestForConfirmationIsAnActionInAnOrdinaryGroup() {
+        var result = RULES.evaluate(message("请确认是否参加，今晚八点前填写报名表"), EMPTY);
+        assertTrue(result.createTask());
+        assertNotEquals(SILENT, result.delivery());
+        assertEquals(Task.Handler.HUMAN, result.handler());
+    }
+
+    @Test
     void checkInCardAndItsReceiptsAreDifferentAndOldCardDoesNotInterrupt() {
         var card = new RawItem(A, 1, RawItem.Kind.CHECK_IN, "本节课签到", "请立即签到", NOW,
                 Optional.empty(), RawItem.Progress.UNKNOWN);
@@ -112,7 +120,7 @@ class CampusRulesTest extends RuleFixture {
 
     @Test
     void questionsAndNegatedCancellationAreNotWithdrawalInstructions() {
-        for (String text : new String[]{"作业已取消了吗？", "作业没有取消", "作业不用交吗？", "签到是否已结束"}) {
+        for (String text : new String[]{"作业是否需要提交", "作业已取消了吗？", "作业没有取消", "作业不用交吗？", "签到是否已结束"}) {
             var result = RULES.evaluate(message(text), TEACHER);
             assertNotEquals(CANCELLED, result.category());
             assertNotEquals(EXPIRED, result.category());
