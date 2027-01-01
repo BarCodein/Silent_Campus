@@ -1051,6 +1051,16 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
 
     /** Ordered, in-memory question fields for the authorized attempt only. */
     public List<MoocReview.Question> currentQuestions() throws InputFailure, InterruptedException {
+        return currentQuestions(true);
+    }
+
+    /**
+     * The pre-submit re-read may differ from the model-input snapshot (for example after
+     * auto-save re-rendering). It must still be a stable, complete read, but it is not a
+     * dispatch gate. The public pre-fill read retains the staged-snapshot check.
+     */
+    private List<MoocReview.Question> currentQuestions(boolean requireStagedMatch)
+            throws InputFailure, InterruptedException {
         check();
         require((mode == Mode.GRADED || mode == Mode.THIRD_ATTEMPT || mode == Mode.FOURTH_ATTEMPT) && paper != null && started && !closed);
         try {
@@ -1087,7 +1097,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                         log("GRADED_QUESTIONS_PART_COUNTS_CHANGED", parts[2]);
                         boolean same = stagedQuestions.equals(current);
                         log("GRADED_QUESTIONS_MATCH", same ? 1 : 0);
-                        require(same);
+                        if (requireStagedMatch) require(same);
+                        else log("GRADED_QUESTIONS_UNBLOCKED_CHANGED", same ? 0 : 1);
                     }
                 }
                 log("CURRENT_QUESTIONS_OK", 1);
@@ -1224,7 +1235,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 phase = "SPOC_FRESH";
                 requireFresh();
                 phase = "REREAD_QUESTIONS";
-                currentQuestions();
+                currentQuestions(false);
                 phase = "FINAL_SELECTIONS";
                 log("PRESUBMIT_FINAL_SELECTIONS_BEGIN", 1);
                 require(paper.sameSelections(answers));

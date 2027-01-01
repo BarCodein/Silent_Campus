@@ -494,7 +494,7 @@ class MoocOwnerListTest {
         }
     }
 
-    @Test void gradedDryRunHoldsAfterEveryCheckWithoutCheckpointOrClick() throws Exception {
+    @Test void gradedDryRunHoldsAfterPostFillSnapshotChangeWithoutCheckpointOrClick() throws Exception {
         html = html.replace("2026/12/05", "2026/12/31");
         var prior = read(null);
         var item = prior.page().items().stream().filter(q -> q.title().equals("第5周 单元测验")).findFirst().orElseThrow();
@@ -516,8 +516,12 @@ class MoocOwnerListTest {
         var paper = new StringBuilder("<h1>第5周单元测试</h1>");
         for (int i = 0; i < 10; i++) {
             paper.append("<section><div class='j-title j-richTxt'>合成题").append(i).append("</div><ul>");
+            String mutation = i == 9
+                    ? " onchange=\"document.querySelector('.j-title.j-richTxt').textContent='合成题0改'\""
+                    : "";
             for (String choice : List.of("甲", "乙", "丙", "丁"))
                 paper.append("<li><input type=radio name=r").append(i)
+                        .append(mutation)
                         .append("><span class=f-richEditorText>").append(choice).append("</span></li>");
             paper.append("</ul></section>");
         }
@@ -562,6 +566,11 @@ class MoocOwnerListTest {
             assertTrue(recording.contains("PRESUBMIT_DISPATCH_SELECTIONS_OK=1"), recording::toString);
             assertTrue(recording.contains("SELECT_MATCH=1"), recording::toString);
             assertTrue(recording.contains("PRESUBMIT_WRITE_OK=1"), recording::toString);
+            assertTrue(recording.contains("GRADED_QUESTIONS_CHANGED=1"), recording::toString);
+            assertTrue(recording.contains("GRADED_QUESTIONS_PROMPTS_CHANGED=1"), recording::toString);
+            assertTrue(recording.contains("GRADED_QUESTIONS_TEXT_PARTS_CHANGED=1"), recording::toString);
+            assertTrue(recording.contains("GRADED_QUESTIONS_MATCH=0"), recording::toString);
+            assertTrue(recording.contains("GRADED_QUESTIONS_UNBLOCKED_CHANGED=1"), recording::toString);
             assertFalse(recording.contains("WRITE_STOP=1"), recording::toString);
             assertFalse(recording.stream().anyMatch(event -> event.startsWith("SUBMIT_ISSUED")
                     || event.startsWith("SUBMIT_CLICK")), recording::toString);
