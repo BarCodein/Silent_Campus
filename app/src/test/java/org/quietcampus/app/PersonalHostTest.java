@@ -77,6 +77,31 @@ class PersonalHostTest {
         return host;
     }
 
+    @Test void malformedPauseKeepsOnlyThatSourcePausedAcrossRestart() throws Exception {
+        var source = new SourceKey("dingtalk", "school", "practice-class");
+        var key = "paused.dingtalk.practice-class";
+        try (var db = database()) {
+            db.putMetadata(key, "invalid");
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            var screen = new Recording();
+            try (var host = start(screen)) {
+                var snapshot = screen.settled();
+                assertTrue(snapshot.activity().get(source).paused());
+                assertEquals(1, snapshot.items().size());
+                assertNotEquals(source, snapshot.items().getFirst().key().source());
+                if (pass == 1) {
+                    host.setPaused(source, false).toCompletableFuture().join();
+                    assertEquals(5, screen.settled().items().size());
+                }
+            }
+            try (var db = database()) {
+                assertEquals("invalid", db.metadata(key).orElseThrow());
+                assertEquals(pass == 0, PersonalHost.paused(db, source));
+            }
+        }
+    }
+
     @Test void fullPipelineRetainsCompletionPauseAndAcknowledgementAcrossRestart() throws Exception {
         var screen = new Recording();
         UUID completed;

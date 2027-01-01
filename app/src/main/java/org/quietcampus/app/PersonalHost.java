@@ -172,15 +172,12 @@ final class PersonalHost implements WorkspaceHost {
     }
 
     static boolean paused(PrivateWorkspace db, SourceKey source) {
+        // A malformed flag is not consent to resume. Leave it untouched until an explicit change.
         return db.metadata(pauseKey(source)).or(() -> {
             // Legacy profiles supported a single DWS account only.
             if (!source.pluginId().equals("dingtalk")) return Optional.empty();
             return db.metadata("paused." + source.pluginId() + "." + source.scope());
-        }).map(value -> switch (value) {
-            case "1" -> true;
-            case "0" -> false;
-            default -> throw new IllegalStateException("Invalid pause state");
-        }).orElse(false);
+        }).map(value -> !"0".equals(value)).orElse(false);
     }
 
     WorkspaceWindow.Handle open() {
