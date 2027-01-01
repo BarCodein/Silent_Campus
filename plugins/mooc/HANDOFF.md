@@ -1,5 +1,11 @@
 # 中国大学 MOOC 与 SPOC 交接
 
+## 第六周 · 声明门禁移除、受控续答与登录失效
+
+- `440c9b2` 后，GRADED 自动入口不再因独立完成/诚信声明停止；说明页开始控件由 `acceptStart` 自动处理。`gradedEligible` 仍拒绝计时、已保存、草稿、重新作答和付费提示。
+- `9b39536` 增加 `openGradedRecovery` 和 `MoocExercisePaper` 的受控恢复分支，只供一次性诊断宿主使用。恢复模式允许已有勾选，但 `begin` 需要进入后确实发现已勾选选项，`stageVisual` 才可用；正常 `openGraded` 的非零勾选保护不变。新增 `LIST_CONTINUE_HINT`、`LIST_ANSWERED_HINT`、`GRADED_RECOVERY_CHECKED`、`GRADED_EXISTING_CHECKED` 事件，均只输出计数。
+- 实站结果：同一作答恢复后 10 题回填读回，但在提交前校验阶段 `WRITE_STOP=1`；没有提交检查点、没有点击提交。诊断宿主在 `WRITE_STOP` 后查不到 SPOC 回执，收尾只读查分另遇登录失效。详见[应用交接](../../app/HANDOFF.md)。不重试提交。
+
 ## 第五周后 · 正式 SPOC 回执
 
 只读入口为 `MoocExercise.lookup`。正式专用配置首次要求登录，获准另开一次可见专窗后由本人登录。独立启动器调用正式插件，实站查到第五周手动交卷的一条有效记录，次数、时间、得分与原窗口一致。已关闭释放，授权用尽。未进卷、未调用模型、未再次提交。
