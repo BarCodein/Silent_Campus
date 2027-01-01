@@ -476,7 +476,7 @@ class MoocQuestionFragmentsTest {
             var paper = new MoocExercisePaper(offline.page, QUIZ_TARGET, "合成标题", (k, v) -> {}, true);
             paper.bind(questions);
             paper.select(0, picks.getFirst(), () -> {});
-            offline.page.evaluate("document.body.insertAdjacentHTML('beforeend','<p>已作答1</p>')");
+            offline.page.evaluate("document.body.insertAdjacentHTML('beforeend','<p>已作答1，草稿已自动保存</p>')");
             paper.verifyDocument();
             offline.page.locator("input[type=radio]").nth(4).check();
             assertThrows(InputFailure.class, paper::verifyDocument);

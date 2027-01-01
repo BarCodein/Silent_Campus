@@ -139,7 +139,7 @@ final class MoocExercisePaper {
     }
 
     private static final String CHECK = """
-            (doc, [title, graded, recovery, progress]) => {
+            (doc, [title, graded, tracked]) => {
                 const norm = s => s.normalize('NFKC').replace(/[\\s:·、._-]+/g,'')
                         .replace(/(第[零一二三四五六七八九十百千万亿0-9]+周?单元)测试/g,'$1测验');
                 const text = norm(document.body.innerText);
@@ -150,13 +150,11 @@ final class MoocExercisePaper {
                     .some(visible) || [...doc.querySelectorAll('input[type=checkbox]')].some(r =>
                         !graded || !r.closest('li')?.querySelector('.f-richEditorText'));
                 const consent = /承诺|本人同意|学术诚信|诚信声明|签署|我已阅读/.test(text);
-                const answered = /已作答[1-9]/.test(text);
-                const blocked = /缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证|草稿/.test(text);
-                if (graded && !recovery && !progress &&
-                    doc.querySelector('input[type=radio]:checked,input[type=checkbox]:checked')) return false;
+                const blocked = /缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证/.test(text);
+                if (!tracked && (/已作答[1-9]|草稿/.test(text) ||
+                    graded && doc.querySelector('input[type=radio]:checked,input[type=checkbox]:checked'))) return false;
                 return doc === document && text.includes(norm(title)) &&
                     (!consent || graded) && !blocked
-                    && (!answered || recovery || progress)
                     && (graded || !/(?<!不)(?<!不再)(计入|纳入|计分|算分|影响成绩|记录成绩)/.test(text))
                     && !control
                     && ![...document.querySelectorAll('iframe')].some(f=>f.getClientRects().length && f.checkVisibility());
@@ -218,9 +216,9 @@ final class MoocExercisePaper {
 
     void verifyDocument() throws InputFailure {
         require(entryStop(page, graded) == MoocExercise.EntryStop.NONE);
-        boolean own = visual() && progress.stream().anyMatch(row -> !row.isEmpty());
+        // Once bound, compare actual marks below. A save banner can describe our own edit.
         require(page.url().equals(url) && Boolean.TRUE.equals(document.evaluate(CHECK,
-                List.of(title, graded, recovery, own))));
+                List.of(title, graded, recovery || visual()))));
         if (visual()) require(progress.equals(readMarks()));
     }
 
