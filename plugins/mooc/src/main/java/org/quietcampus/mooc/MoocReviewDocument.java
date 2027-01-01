@@ -34,7 +34,8 @@ final class MoocReviewDocument {
                 const pagers = find('.pagination,[aria-label=分页]');
                 const shown = nodes => nodes.filter(e => e.getClientRects().length &&
                     e.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})).length;
-                const fields = [...titles,...controls.flatMap(r=>[...r.closest('li')?.querySelectorAll('.f-richEditorText') || []])];
+                const prompts = titles.map(t => t.querySelector('.f-richEditorText') || t);
+                const fields = [...prompts,...controls.flatMap(r=>[...r.closest('li')?.querySelectorAll('.f-richEditorText') || []])];
                 const media = [...new Set(fields.flatMap(e=>[...e.querySelectorAll('img,svg,canvas,math,.katex,.MathJax')]))];
                 const imgs = media.filter(e=>e.localName==='img');
                 // An unrelated hidden site widget can stay busy throughout a complete review.

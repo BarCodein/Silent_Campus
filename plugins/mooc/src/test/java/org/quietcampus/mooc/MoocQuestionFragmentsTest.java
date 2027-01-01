@@ -457,6 +457,13 @@ class MoocQuestionFragmentsTest {
             html.append("</ul></section>");
         }
         try (var offline = new OfflinePage(html.toString())) {
+            // The title's decoration is broken. The illustration inside the question is valid.
+            offline.page.evaluate("""
+                    () => {
+                        const t = document.querySelector('.j-title');
+                        t.innerHTML = '<img class="j-icon"><span class="f-richEditorText">' + t.innerHTML + '</span>';
+                    }
+                    """);
             var batch = MoocReviewDocument.readLiveStable(offline.page, (k, v) -> {});
             List<MoocReview.Question> questions;
             try (batch) {
