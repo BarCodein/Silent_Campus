@@ -34,7 +34,10 @@ final class LiveMoocExercise implements MoocDelegation.Session {
             if (!active.getAsBoolean() || !permit.item().equals(selected.key())
                     || permit.revision() != selected.revision() || !clock.instant().isBefore(permit.until()))
                 throw new InputFailure(InputFailure.Reason.INVALID_DATA);
-            return queue.observeReceipt(selected, permit, MoocExercise.lookup(context, selected, permit.spoc()), active);
+            var record = MoocExercise.lookup(context, selected, permit.spoc());
+            return permit.ownerConfirm()
+                    ? queue.ownerConfirm(selected, permit, record, active)
+                    : queue.observeReceipt(selected, permit, record, active);
         }
         if (reconcile) return queue.reconcile(selected,
                 () -> new LiveMoocExercise(MoocExercise.open(context, selected, diagnostics)));

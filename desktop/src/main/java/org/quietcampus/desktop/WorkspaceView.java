@@ -569,6 +569,12 @@ final class WorkspaceView {
                     () -> requestSpoc(course, api, item, true));
             lookup.disableProperty().bind(busy);
             rows.getChildren().add(lookup);
+            if (api.canConfirmSpoc(item)) {
+                var confirm = button("人工确认收口", "按平台记录人工确认收口，不会重新交卷", "theme",
+                        () -> requestConfirmSpoc(course, api, item));
+                confirm.disableProperty().bind(busy);
+                rows.getChildren().add(confirm);
+            }
             boolean resume = api.canResumeSpoc(item);
             if ((state == WorkspaceCourses.Exercise.ELIGIBLE
                     || state == WorkspaceCourses.Exercise.LOGIN_REQUIRED || resume)
@@ -634,6 +640,27 @@ final class WorkspaceView {
         });
     }
 
+    private void requestConfirmSpoc(SourceHealth course, WorkspaceCourses api, RawItem item) {
+        if (!api.canConfirmSpoc(item)) return;
+        var receipt = api.receipt(item).strip();
+        var accept = new javafx.scene.control.ButtonType("确认收口");
+        var dialog = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.CONFIRMATION,
+                (receipt.isEmpty() ? "" : "当前平台记录：\n" + receipt + "\n\n")
+                + "原自动操作结果仍未知，不会被改为成功。\n"
+                + "确认后程序会再只读核对一次平台记录；只有仍能核实有效提交，才把本任务标记为已核对/已完成并停止自动处理。\n"
+                + "不会重新交卷，也不会修改平台。",
+                javafx.scene.control.ButtonType.CANCEL, accept);
+        dialog.initOwner(scene.getWindow());
+        dialog.setTitle("人工确认收口");
+        dialog.setHeaderText(course.name() + "\n" + item.title());
+        dialog.getDialogPane().setPrefWidth(520);
+        if (dialog.showAndWait().orElse(null) != accept) return;
+        services.runner().query(() -> api.confirmSpoc(item), queued -> {
+            if (!Boolean.TRUE.equals(queued))
+                message("未发起人工确认收口，请先重新核对 SPOC 成绩。", true);
+        });
+    }
+
     static String exerciseText(WorkspaceCourses.Exercise status) {
         return switch (status) {
             case RUNNING -> "正在后台处理，请稍候。";
@@ -645,13 +672,15 @@ final class WorkspaceView {
             case GRADE -> "测验页有计分提示。程序未作答或交卷，请到官网核对。";
             case PLEDGE_AND_GRADE -> "页面出现诚信或独立完成声明及计分提示。程序未作答或交卷，请本人到官网核对。";
             case CHECK_PLATFORM -> "操作结果待核对。请查看官网提交记录，程序不会重试。";
+            case OWNER_CONFIRMED -> "平台记录已由本人确认，本任务已收口；原自动操作结果仍未知，程序不会重交。";
             case COMPLETED -> "本次交卷已获平台记录确认。";
             default -> throw new IllegalArgumentException();
         };
     }
 
     void exerciseResult(WorkspaceCourses.Exercise status) {
-        message(exerciseText(status), status != WorkspaceCourses.Exercise.COMPLETED);
+        message(exerciseText(status), status != WorkspaceCourses.Exercise.COMPLETED
+                && status != WorkspaceCourses.Exercise.OWNER_CONFIRMED);
     }
 
     private Button pauseButton(SourceHealth source) {

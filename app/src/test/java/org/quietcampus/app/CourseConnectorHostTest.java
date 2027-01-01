@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.quietcampus.api.CourseConnector;
 import org.quietcampus.api.InputFailure;
 import org.quietcampus.app.StudyWindowCheck.SyntheticCourses;
+import org.quietcampus.core.ActionJournal;
 import org.quietcampus.core.SourceState;
 import org.quietcampus.desktop.StudyAssistant;
 import org.quietcampus.desktop.WorkspaceCommand;
@@ -17,6 +18,7 @@ import org.quietcampus.domain.RawItem;
 import org.quietcampus.domain.SourceKey;
 import org.quietcampus.domain.Task;
 import org.quietcampus.mooc.MoocPractice;
+import org.quietcampus.storage.PrivateActionJournal;
 import org.quietcampus.storage.PrivateWorkspace;
 import org.quietcampus.yuketang.YuketangPractice;
 
@@ -113,6 +115,15 @@ class CourseConnectorHostTest {
 
     private static <T> T get(CompletionStage<T> work) throws Exception {
         return work.toCompletableFuture().get(8, TimeUnit.SECONDS);
+    }
+
+    private static boolean await(java.util.function.BooleanSupplier condition) throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        while (System.nanoTime() < until) {
+            if (condition.getAsBoolean()) return true;
+            Thread.sleep(20);
+        }
+        return condition.getAsBoolean();
     }
 
     private PersonalHost start(List<CourseConnector> supplied) throws Exception {
@@ -372,6 +383,98 @@ class CourseConnectorHostTest {
             assertFalse(get(api.enrollExercise(item)));
             assertEquals(1, runs.get());
             assertEquals(WorkspaceCourses.Exercise.COMPLETED, api.exercise(item));
+        }
+    }
+
+    @Test void ownerClosureShowsVerifiedWithoutQueueingAnotherAttempt() throws Exception {
+        var reader = new OwnerList();
+        var attempts = new AtomicInteger();
+        var connector = new CourseConnectorHost.PublicMooc(sink -> reader.automatic, null, reader,
+                (db, context, item, permit, active) -> {
+                    attempts.incrementAndGet();
+                    return new MoocDelegation.Decision(MoocDelegation.Result.MANUAL, false);
+                });
+        Files.createDirectories(dir.resolve("MOOC-P0/Chrome"));
+        var closed = new RawItem(new ItemKey(PUBLIC.source, "week-8"), 1, RawItem.Kind.QUIZ,
+                "第5周单元测验", "提交", CLOCK.instant(), Optional.empty(), RawItem.Progress.UNKNOWN);
+        try (var db = new PrivateWorkspace(dir.resolve("private.qc"), KEY)) {
+            ExerciseClosure.confirm(db, CLOCK, closed, 1, 2);
+        }
+        try (var host = start(List.of(connector))) {
+            screen.settled();
+            var api = host.courses().orElseThrow();
+            assertTrue(get(api.confirm(readList(api).ticket(), "合成账号")).value().orElseThrow());
+            var data = screen.settled();
+            var item = data.items().stream().filter(i -> i.key().equals(closed.key())).findFirst().orElseThrow();
+            assertEquals(WorkspaceCourses.Exercise.OWNER_CONFIRMED, api.exercise(item));
+            assertEquals("人工确认时平台显示有效提交 1/2。", api.receipt(item));
+            assertFalse(api.canConfirmSpoc(item));
+            assertFalse(get(api.spocExercise(item,
+                    "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist", false)));
+            assertEquals(0, attempts.get());
+        }
+    }
+
+    @Test void lookupThenOwnerConfirmationCompletesTaskAndKeepsJournalUnknown() throws Exception {
+        var reader = new OwnerList();
+        var confirmations = new AtomicInteger();
+        var connector = new CourseConnectorHost.PublicMooc(sink -> reader.automatic, null, reader,
+                (db, context, item, permit, active) -> {
+                    if (!permit.lookup()) return new MoocDelegation.Decision(MoocDelegation.Result.MANUAL, false);
+                    if (!permit.ownerConfirm())
+                        return new MoocDelegation.Decision(MoocDelegation.Result.CHECK_PLATFORM, false,
+                                "SPOC 有效提交 1/2", true);
+                    confirmations.incrementAndGet();
+                    var record = new org.quietcampus.mooc.SpocReceipt.Record(1, 2, context.clock().instant(),
+                            java.math.BigDecimal.TEN, java.math.BigDecimal.TEN);
+                    var queue = new MoocDelegation(db, context.clock(), (exchange, limit, guard) -> "", (k, v) -> {});
+                    return queue.ownerConfirm(item, permit, record, active);
+                });
+        var item = new RawItem(new ItemKey(PUBLIC.source, "week-8"), 1, RawItem.Kind.QUIZ,
+                "第5周单元测验", "提交", CLOCK.instant(), Optional.of(CLOCK.instant().plusSeconds(86400)), RawItem.Progress.UNKNOWN);
+        var key = DelegationStore.key(item.key());
+        var operation = UUID.nameUUIDFromBytes(("live.mooc.v1/operation/" + key).getBytes(StandardCharsets.UTF_8));
+        var effect = UUID.nameUUIDFromBytes(("live.mooc.v1/effect/" + key).getBytes(StandardCharsets.UTF_8));
+        var binding = UUID.nameUUIDFromBytes(("live.mooc.v1/mooc.quiz.submit/" + item.revision() + "/" + key)
+                .getBytes(StandardCharsets.UTF_8));
+        try (var db = new PrivateWorkspace(dir.resolve("private.qc"), KEY)) {
+            var journal = new PrivateActionJournal(db);
+            var entry = new ActionJournal.Entry(operation, effect, binding, ActionJournal.Status.PENDING);
+            assertTrue(journal.reserve(entry));
+            journal.transition(entry, ActionJournal.Status.UNKNOWN);
+        }
+        try (var host = start(List.of(connector))) {
+            screen.settled();
+            var api = host.courses().orElseThrow();
+            assertTrue(get(api.confirm(readList(api).ticket(), "合成账号")).value().orElseThrow());
+            var data = screen.settled();
+            var selected = data.items().stream().filter(i -> i.key().equals(item.key())).findFirst().orElseThrow();
+            assertEquals(WorkspaceCourses.Exercise.CHECK_PLATFORM, api.exercise(selected));
+            assertTrue(get(api.spocExercise(selected, "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist", true)));
+            assertTrue(await(() -> api.canConfirmSpoc(selected)));
+            assertTrue(get(api.confirmSpoc(selected)));
+            assertTrue(await(() -> api.exercise(selected) == WorkspaceCourses.Exercise.OWNER_CONFIRMED));
+            boolean completed = false;
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            while (System.nanoTime() < until) {
+                var frame = screen.frames.poll(200, TimeUnit.MILLISECONDS);
+                if (frame == null) continue;
+                var task = frame.tasks().stream().filter(t -> t.evidence().equals(List.of(selected.key())))
+                        .findFirst().orElse(null);
+                if (task != null && task.status() == Task.Status.COMPLETED) {
+                    completed = true;
+                    break;
+                }
+            }
+            assertTrue(completed);
+            assertFalse(get(api.spocExercise(selected,
+                    "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist", false)));
+            assertEquals(1, confirmations.get());
+        }
+        try (var db = PrivateWorkspace.openExisting(dir.resolve("private.qc"), KEY)) {
+            assertTrue(ExerciseClosure.find(db, item).isPresent());
+            assertEquals(ActionJournal.Status.UNKNOWN,
+                    new PrivateActionJournal(db).find(operation).orElseThrow().status());
         }
     }
 

@@ -32,6 +32,10 @@ class WorkspaceTest {
         var login = WorkspaceView.exerciseText(WorkspaceCourses.Exercise.LOGIN_REQUIRED);
         assertTrue(login.contains("登录") && login.contains("未作答或交卷"));
         assertFalse(login.contains("结果待核对"));
+        var confirmed = WorkspaceView.exerciseText(WorkspaceCourses.Exercise.OWNER_CONFIRMED);
+        assertTrue(confirmed.contains("由本人确认") && confirmed.contains("原自动操作结果仍未知"));
+        assertTrue(confirmed.contains("不会重交"));
+        assertFalse(confirmed.contains("操作结果待核对"));
     }
 
     private static final Instant NOW = Instant.parse("2026-01-02T02:00:00Z");

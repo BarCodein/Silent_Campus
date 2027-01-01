@@ -10,7 +10,7 @@ import java.util.concurrent.CompletionStage;
 
 /** List refresh and preview never authorize solving. Only a separate explicit enrollment can do so. */
 public interface WorkspaceCourses {
-    enum Exercise { UNAVAILABLE, ELIGIBLE, RUNNING, RECORDED, LOGIN_REQUIRED, MANUAL, CHECK_PLATFORM, COMPLETED,
+    enum Exercise { UNAVAILABLE, ELIGIBLE, RUNNING, RECORDED, LOGIN_REQUIRED, MANUAL, CHECK_PLATFORM, OWNER_CONFIRMED, COMPLETED,
         START_PAGE, PLEDGE, GRADE, PLEDGE_AND_GRADE }
 
     /** A cached view, safe on the FX thread. */
@@ -25,6 +25,12 @@ public interface WorkspaceCourses {
     default String receipt(RawItem item) { return ""; }
     /** A lookup must never invoke the solver or the writer. */
     default CompletionStage<Boolean> spocExercise(RawItem item, String listAddress, boolean lookup) {
+        return java.util.concurrent.CompletableFuture.completedStage(false);
+    }
+    /** True only after a successful read-only lookup found a submission while the local result is unknown. */
+    default boolean canConfirmSpoc(RawItem item) { return false; }
+    /** Queues one final read-only check and a task-level owner closure. Never submits. */
+    default CompletionStage<Boolean> confirmSpoc(RawItem item) {
         return java.util.concurrent.CompletableFuture.completedStage(false);
     }
 

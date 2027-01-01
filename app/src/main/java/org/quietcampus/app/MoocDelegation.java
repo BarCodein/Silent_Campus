@@ -33,24 +33,34 @@ final class MoocDelegation {
     static final String SUBMIT = "mooc.quiz.submit";
     static final long MAX_MICRO_YUAN = 1_000_000;
 
-    enum Result { MANUAL, LOGIN_REQUIRED, RECORDED, CHECK_PLATFORM, COMPLETED, START_PAGE, PLEDGE, GRADE, PLEDGE_AND_GRADE }
-    record Decision(Result result, boolean newReport, String receipt) {
-        Decision(Result result, boolean newReport) { this(result, newReport, ""); }
+    enum Result { MANUAL, LOGIN_REQUIRED, RECORDED, CHECK_PLATFORM, OWNER_CONFIRMED, COMPLETED, START_PAGE, PLEDGE, GRADE, PLEDGE_AND_GRADE }
+    record Decision(Result result, boolean newReport, String receipt, boolean observedSubmission) {
+        Decision(Result result, boolean newReport) { this(result, newReport, "", false); }
+        Decision(Result result, boolean newReport, String receipt) { this(result, newReport, receipt, false); }
         @Override public String toString() { return "Decision[" + result + "]"; }
     }
     record Permit(ItemKey item, long revision, Instant until, boolean thirdWeekAttempt, boolean ownerClick,
-                  int generation, String spoc, boolean lookup) {
+                  int generation, String spoc, boolean lookup, boolean ownerConfirm) {
+        Permit(ItemKey item, long revision, Instant until, boolean thirdWeekAttempt, boolean ownerClick,
+               int generation, String spoc, boolean lookup) {
+            this(item, revision, until, thirdWeekAttempt, ownerClick, generation, spoc, lookup, false);
+        }
         Permit(ItemKey item, long revision, Instant until, boolean thirdWeekAttempt, boolean ownerClick, int generation) {
-            this(item, revision, until, thirdWeekAttempt, ownerClick, generation, null, false);
+            this(item, revision, until, thirdWeekAttempt, ownerClick, generation, null, false, false);
         }
         static Permit spoc(RawItem selected, Instant until, String address, boolean lookup) {
             if (!paired(selected) || !org.quietcampus.mooc.SpocReceipt.validAddress(address))
                 throw new IllegalArgumentException("Invalid linked list");
-            return new Permit(selected.key(), selected.revision(), until, false, false, 0, address, lookup);
+            return new Permit(selected.key(), selected.revision(), until, false, false, 0, address, lookup, false);
+        }
+        static Permit spocConfirm(RawItem selected, Instant until, String address) {
+            if (!paired(selected) || !org.quietcampus.mooc.SpocReceipt.validAddress(address))
+                throw new IllegalArgumentException("Invalid linked list");
+            return new Permit(selected.key(), selected.revision(), until, false, false, 0, address, true, true);
         }
         Permit supervised() {
             if (spoc == null || lookup || generation != 0) throw new IllegalStateException();
-            return new Permit(item, revision, until, false, false, 1, spoc, false);
+            return new Permit(item, revision, until, false, false, 1, spoc, false, false);
         }
         Permit(ItemKey item, long revision, Instant until) {
             this(item, revision, until, false, false, 0);
@@ -249,7 +259,22 @@ final class MoocDelegation {
         }
         if (state != Result.COMPLETED && state != Result.CHECK_PLATFORM && record.used() > 0)
             state = Result.RECORDED;
-        return new Decision(state, report, record.display());
+        return new Decision(state, report, record.display(), record.used() > 0);
+    }
+
+    Decision ownerConfirm(RawItem item, Permit permit, org.quietcampus.mooc.SpocReceipt.Record record,
+                          BooleanSupplier active) throws InputFailure {
+        check(permit, item, active);
+        if (!permit.ownerConfirm() || !permit.lookup() || !paired(item) || record == null
+                || record.used() <= 0 || record.total() <= 0 || record.used() > record.total())
+            throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+        if (ExerciseClosure.find(db, item).isPresent())
+            return new Decision(Result.OWNER_CONFIRMED, false, record.display(), true);
+        var prior = previous(item);
+        if (prior.isEmpty() || prior.get() != Result.CHECK_PLATFORM)
+            return new Decision(prior.orElse(Result.MANUAL), false, record.display(), true);
+        ExerciseClosure.confirm(db, clock, item, record.used(), record.total());
+        return new Decision(Result.OWNER_CONFIRMED, false, record.display(), true);
     }
 
     Decision run(RawItem item, Permit permit, BooleanSupplier active, Open open) {

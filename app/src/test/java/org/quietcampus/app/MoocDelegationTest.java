@@ -329,6 +329,49 @@ final class MoocDelegationTest {
         }
     }
 
+    @Test void ownerConfirmationClosesTaskOnlyAfterPositiveReadOnlyRecord() throws Exception {
+        var item = new RawItem(new ItemKey(quiz.key().source(), "manual-week"), 1, RawItem.Kind.QUIZ,
+                "第五周单元测验", "课程", clock.instant(), Optional.of(clock.instant().plusSeconds(3600)),
+                RawItem.Progress.UNKNOWN);
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var once = MoocDelegation.Permit.spoc(item, permit.until(), url, false);
+        var lookup = MoocDelegation.Permit.spoc(item, permit.until(), url, true);
+        var confirm = MoocDelegation.Permit.spocConfirm(item, permit.until(), url);
+        var record = new org.quietcampus.mooc.SpocReceipt.Record(1, 2, clock.instant(),
+                java.math.BigDecimal.TEN, java.math.BigDecimal.TEN);
+        try (var db = create()) {
+            db.inbox().commit(item.key().source(), new SourceState(2, Optional.of("updated"),
+                    SourceState.Status.CURRENT, Optional.of(clock.instant())), List.of(quiz, item));
+            var history = queue(db);
+            assertEquals(CHECK_PLATFORM, history.run(item, once, () -> true, () -> new Page(item)).result());
+            var observed = history.observeReceipt(item, lookup, record, () -> true);
+            assertEquals(CHECK_PLATFORM, observed.result());
+            assertTrue(observed.observedSubmission());
+            assertEquals(Optional.of(CHECK_PLATFORM), history.previous(item));
+            assertTrue(ExerciseClosure.find(db, item).isEmpty());
+            assertThrows(InputFailure.class, () -> history.ownerConfirm(item, lookup, record, () -> true));
+            assertThrows(InputFailure.class, () -> history.ownerConfirm(item, confirm,
+                    new org.quietcampus.mooc.SpocReceipt.Record(0, 2, clock.instant(),
+                            java.math.BigDecimal.ZERO, java.math.BigDecimal.TEN), () -> true));
+            assertTrue(ExerciseClosure.find(db, item).isEmpty());
+            var closed = history.ownerConfirm(item, confirm, record, () -> true);
+            assertEquals(OWNER_CONFIRMED, closed.result());
+            assertFalse(closed.newReport());
+            assertEquals(Optional.of(CHECK_PLATFORM), history.previous(item));
+            assertFalse(history.canResume(item));
+            assertEquals(0, sends);
+            assertEquals(CHECK_PLATFORM, history.run(item, once, () -> true, () -> fail()).result());
+            assertEquals(record.used(), ExerciseClosure.find(db, item).orElseThrow().used());
+            assertEquals(record.total(), ExerciseClosure.find(db, item).orElseThrow().total());
+        }
+        try (var db = PrivateWorkspace.openExisting(root.resolve("demo.qc"), key)) {
+            var history = queue(db);
+            assertEquals(Optional.of(CHECK_PLATFORM), history.previous(item));
+            assertTrue(ExerciseClosure.find(db, item).isPresent());
+            assertEquals(OWNER_CONFIRMED, history.ownerConfirm(item, confirm, record, () -> true).result());
+        }
+    }
+
     private final class Page implements MoocDelegation.Session {
         private final Target target;
         private boolean verified, change, readOnly;

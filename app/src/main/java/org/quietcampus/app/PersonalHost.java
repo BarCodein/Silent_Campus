@@ -455,13 +455,19 @@ final class PersonalHost implements WorkspaceHost {
         private record ExerciseRow(RawItem item, Exercise status) {}
         private volatile ExerciseRow exerciseRow;
         private volatile ExerciseRow thirdWeekHistory;
-        private record PairedRow(Exercise state, String receipt, boolean resumable) {}
+        private record PairedRow(Exercise state, String receipt, boolean resumable,
+                                 boolean confirmable, String address) {}
         private volatile Map<RawItem, PairedRow> linked = Map.of();
 
         private void updateLinked(RawItem item, Exercise status, String receipt) {
+            updateLinked(item, status, receipt, false, "");
+        }
+
+        private void updateLinked(RawItem item, Exercise status, String receipt,
+                                  boolean confirmable, String address) {
             var next = new HashMap<>(linked);
             next.put(item, new PairedRow(status, receipt, status != Exercise.RUNNING && status != Exercise.RECORDED
-                    && history.canResume(item)));
+                    && status != Exercise.OWNER_CONFIRMED && history.canResume(item), confirmable, address));
             linked = Map.copyOf(next);
         }
 
@@ -473,6 +479,18 @@ final class PersonalHost implements WorkspaceHost {
         @Override public String receipt(RawItem item) {
             var row = linked.get(item);
             return row == null ? "" : row.receipt();
+        }
+        @Override public boolean canConfirmSpoc(RawItem item) {
+            var row = linked.get(item);
+            return row != null && row.confirmable() && row.state() == Exercise.CHECK_PLATFORM;
+        }
+        @Override public CompletionStage<Boolean> confirmSpoc(RawItem item) {
+            if (item == null) return CompletableFuture.completedStage(false);
+            var row = linked.get(item);
+            if (row == null || !row.confirmable() || row.state() != Exercise.CHECK_PLATFORM
+                    || row.address() == null || row.address().isEmpty())
+                return CompletableFuture.completedStage(false);
+            return queueExercise(item, row.address(), true, true);
         }
         private volatile UUID exerciseRequest;
         private final MoocDelegation history = new MoocDelegation(db, clock,
@@ -502,9 +520,17 @@ final class PersonalHost implements WorkspaceHost {
                     if (!MoocDelegation.paired(item)) continue;
                     var row = linked.get(item);
                     if (row == null) {
-                        var status = history.previous(item).map(result -> Exercise.valueOf(result.name()))
-                                .orElse(Exercise.ELIGIBLE);
-                        row = new PairedRow(status, "", history.canResume(item));
+                        var closed = ExerciseClosure.find(db, item);
+                        if (closed.isPresent()) {
+                            var saved = closed.get();
+                            row = new PairedRow(Exercise.OWNER_CONFIRMED,
+                                    "人工确认时平台显示有效提交 " + saved.used() + "/" + saved.total() + "。",
+                                    false, false, "");
+                        } else {
+                            var status = history.previous(item).map(result -> Exercise.valueOf(result.name()))
+                                    .orElse(Exercise.ELIGIBLE);
+                            row = new PairedRow(status, "", history.canResume(item), false, "");
+                        }
                     }
                     next.put(item, row);
                 }
@@ -554,14 +580,27 @@ final class PersonalHost implements WorkspaceHost {
         }
 
         private CompletionStage<Boolean> queueExercise(RawItem item, String address, boolean lookup) {
+            return queueExercise(item, address, lookup, false);
+        }
+
+        private CompletionStage<Boolean> queueExercise(RawItem item, String address, boolean lookup, boolean confirm) {
             return submit(() -> {
                 var id = UUID.randomUUID();
                 boolean paired = address != null;
                 if (item == null || !(paired ? supportsSpoc(item) : MoocDelegation.eligible(item))) return false;
                 var prior = exercise(item);
+                if (confirm) {
+                    var row = linked.get(item);
+                    if (!lookup || prior != Exercise.CHECK_PLATFORM || row == null || !row.confirmable()
+                            || row.address() == null || !row.address().equals(address)
+                            || history.previous(item).orElse(null) != MoocDelegation.Result.CHECK_PLATFORM
+                            || ExerciseClosure.find(db, item).isPresent()) return false;
+                }
                 var until = clock.instant().plusSeconds(900);
                 boolean resume = paired && !lookup && canResumeSpoc(item) && history.canResume(item);
-                var grant = paired ? MoocDelegation.Permit.spoc(item, until, address, lookup)
+                var grant = paired ? (confirm
+                        ? MoocDelegation.Permit.spocConfirm(item, until, address)
+                        : MoocDelegation.Permit.spoc(item, until, address, lookup))
                         : new MoocDelegation.Permit(item.key(), item.revision(), until);
                 var permit = resume ? grant.supervised() : grant;
                 var task = timeline.exerciseTask(item);
@@ -570,6 +609,8 @@ final class PersonalHost implements WorkspaceHost {
                             || !teaching.hasPublicExercise()
                             || db.inbox().state(mooc).status() != SourceState.Status.CURRENT
                             || !db.inbox().items(mooc).contains(item)) return false;
+                    if (confirm && !canConfirmSpoc(item)) return false;
+                    if (!lookup && ExerciseClosure.find(db, item).isPresent()) return false;
                     if (!lookup && ((!resume && ((prior != Exercise.ELIGIBLE
                                     && prior != Exercise.LOGIN_REQUIRED) || history.previous(item).isPresent()))
                             || (paired ? item.progress() == RawItem.Progress.DONE
@@ -595,16 +636,29 @@ final class PersonalHost implements WorkspaceHost {
                     var result = decision == null ? history.previous(item).orElse(MoocDelegation.Result.MANUAL)
                             : decision.result();
                     var status = Exercise.valueOf(result.name());
-                    if (lookup && (decision == null || !decision.newReport()
-                            && decision.result() != MoocDelegation.Result.RECORDED)) status = prior;
+                    boolean nowConfirmable = false;
+                    String nextAddress = "";
+                    if (confirm) {
+                        if (decision == null || decision.result() != MoocDelegation.Result.OWNER_CONFIRMED
+                                && decision.result() != MoocDelegation.Result.COMPLETED) status = prior;
+                    } else if (lookup) {
+                        if (decision == null || !decision.newReport()
+                                && decision.result() != MoocDelegation.Result.RECORDED) status = prior;
+                        nowConfirmable = status == Exercise.CHECK_PLATFORM && decision != null
+                                && decision.observedSubmission();
+                        if (nowConfirmable) nextAddress = address;
+                    }
                     String details = decision != null ? decision.receipt() : "";
                     if (lookup && details.isEmpty()) details = "未能核对 SPOC 成绩，请检查列表地址和登录状态。";
-                    if (paired) updateLinked(item, status, details);
+                    if (paired) updateLinked(item, status, details, nowConfirmable, nextAddress);
                     else exerciseRow = new ExerciseRow(item, status);
                     if (status == Exercise.COMPLETED && decision != null && decision.newReport())
                         task.ifPresent(timeline::completeExercise);
+                    if (confirm && status == Exercise.OWNER_CONFIRMED)
+                        task.ifPresent(timeline::completeExercise);
                     publish();
-                    if (screen != null && (!lookup && status != Exercise.COMPLETED || decision != null && decision.newReport())) {
+                    if (screen != null && (!lookup && status != Exercise.COMPLETED
+                            || decision != null && decision.newReport() || confirm)) {
                         screen.exercise(status);
                     }
                     return null;
