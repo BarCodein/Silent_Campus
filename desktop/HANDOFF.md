@@ -2,6 +2,12 @@
 
 平台交互须标注实站观察、离线回放和用户可见结果的区别。 平台开发前执行根 AGENTS.md 的调研与验证要求，交接附[验收清单](../docs/tasks/coordination.md#平台调研与集成验收)所列证据和后续任务。
 
+## 2027-01-01 · SPOC 未知结果人工收口
+
+- `0f04730` 新增异常恢复界面：SPOC 成对小测的只读核对显示有效提交，且本地状态仍为 `CHECK_PLATFORM` 时，出现「人工确认收口」。确认弹窗说明旧自动操作仍未知；确认后由主程序再次只读复核，只有仍核实有效提交才完成本地任务，不会重新交卷或修改平台。
+- `WorkspaceCourses.Exercise` 新增 `OWNER_CONFIRMED`；`WorkspaceView` 显示“平台记录已由本人确认，本任务已收口；原自动操作结果仍未知，程序不会重交。”`exerciseResult` 将其作为成功收口消息处理。`WorkspaceCourses.canConfirmSpoc` 与 `confirmSpoc` 默认关闭，只有主程序实现才开启。
+- 定向 `WorkspaceTest` 12 项、`CourseConnectorHostTest` 25 项通过；覆盖只读回执后才出现入口、确认后任务完成、重启后状态保留及自动队列拒绝重排。未在真实第六周任务上执行人工确认。
+
 ## 12 月 30 日 · 练习与模型确认
 
 工作台按 Ctrl + 8 打开。Ctrl + 1、2、3 切换作业排版、小测助手、作业助手。工作台绑定 `WorkspaceStudy`，未提供 `assistant()` 时隐藏模型按钮。模型按钮只准备预览。详细交互和独立检查见 [STUDY-MODEL.md](STUDY-MODEL.md)。
