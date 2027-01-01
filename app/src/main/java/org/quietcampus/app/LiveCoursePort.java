@@ -148,8 +148,7 @@ final class LiveCoursePort implements PullInput, QuizDiscovery, AutoCloseable {
                                      MoocDelegation.Permit permit, java.util.function.BooleanSupplier active)
             throws InputFailure, InterruptedException {
         return serial(() -> {
-            if (!hasPublicExercise() || !(MoocDelegation.eligible(item)
-                    || permit != null && permit.spoc() != null && MoocDelegation.paired(item))) throw new InputFailure(INVALID_DATA);
+            if (!hasPublicExercise()) throw new InputFailure(INVALID_DATA);
             release();
             var bound = bindings.get(Slot.PUBLIC);
             if (invalid || !active.getAsBoolean()) throw new InputFailure(UNAVAILABLE);

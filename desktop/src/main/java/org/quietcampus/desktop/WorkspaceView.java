@@ -578,11 +578,11 @@ final class WorkspaceView {
             rows.getChildren().add(paragraph(BEFORE_SUBMIT_STOP, "small"));
         else if (state != WorkspaceCourses.Exercise.ELIGIBLE)
             rows.getChildren().add(paragraph(exerciseText(state), "small"));
+        String receipt = spoc ? api.receipt(item) : "";
+        if (!receipt.isBlank()) rows.getChildren().add(paragraph(receipt, "small"));
+        if (!course.current() || course.activity().paused() || course.activity().syncing()
+                || state == WorkspaceCourses.Exercise.RUNNING) return;
         if (spoc) {
-            String receipt = api.receipt(item);
-            if (!receipt.isBlank()) rows.getChildren().add(paragraph(receipt, "small"));
-            if (!course.current() || course.activity().paused() || course.activity().syncing()
-                    || state == WorkspaceCourses.Exercise.RUNNING) return;
             var lookup = button("核对 SPOC 成绩", "只读核对" + item.title(), "theme",
                     () -> requestSpoc(course, api, item, true));
             lookup.disableProperty().bind(busy);
@@ -611,7 +611,6 @@ final class WorkspaceView {
             }
         }
         if (!eligible || !api.supportsExpiredPractice(item)
-                || !course.current() || course.activity().paused() || course.activity().syncing()
                 || item.dueAt().filter(clock.instant()::isAfter).isEmpty()) return;
         var authorize = button("加入自动处理名单", "仅允许本次处理" + item.title(), "theme", () -> {
             var accept = new javafx.scene.control.ButtonType("授权一次");

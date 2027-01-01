@@ -536,7 +536,7 @@ final class PersonalHost implements WorkspaceHost {
         }
 
         @Override public CompletionStage<Boolean> spocExercise(RawItem item, String address, boolean lookup) {
-            if (item == null || !supportsSpoc(item) || !org.quietcampus.mooc.SpocReceipt.validAddress(address))
+            if (!org.quietcampus.mooc.SpocReceipt.validAddress(address))
                 return CompletableFuture.completedStage(false);
             return queueExercise(item, address, lookup ? ExerciseAction.LOOKUP : ExerciseAction.AUTOMATE);
         }
@@ -550,11 +550,6 @@ final class PersonalHost implements WorkspaceHost {
                 boolean paired = address != null;
                 if (item == null || !(paired ? supportsSpoc(item) : supportsExpiredPractice(item))) return false;
                 var prior = exercise(item);
-                if (confirm) {
-                    if (exercises.confirmationAddress(item).filter(address::equals).isEmpty()
-                            || history.previous(item).orElse(null) != MoocDelegation.Result.CHECK_PLATFORM
-                            || ExerciseClosure.find(db, item).isPresent()) return false;
-                }
                 var until = clock.instant().plusSeconds(900);
                 boolean resume = paired && requested == ExerciseAction.AUTOMATE && canResumeSpoc(item) && history.canResume(item);
                 var grant = paired ? (confirm
@@ -569,7 +564,9 @@ final class PersonalHost implements WorkspaceHost {
                             || !teaching.hasPublicExercise()
                             || db.inbox().state(mooc).status() != SourceState.Status.CURRENT
                             || !db.inbox().items(mooc).contains(item)) return false;
-                    if (confirm && !canConfirmSpoc(item)) return false;
+                    if (confirm && (exercises.confirmationAddress(item).filter(address::equals).isEmpty()
+                            || history.previous(item).orElse(null) != MoocDelegation.Result.CHECK_PLATFORM
+                            || ExerciseClosure.find(db, item).isPresent())) return false;
                     if (retake && exercises.retakeAddress(item, clock.instant()).filter(address::equals).isEmpty()) return false;
                     if (!lookup && ExerciseClosure.find(db, item).isPresent()) return false;
                     if (!lookup && ((!retake && !resume && ((prior != Exercise.ELIGIBLE
