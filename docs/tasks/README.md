@@ -1,6 +1,6 @@
 # 开发任务索引
 
-**[第 27 轮 · 单线精简执行中](../agents/round27/README.md)**　[整改清单](../agents/round27/CHECKLIST.md) · [整晚后备队列](../agents/round27/agent-a/START.md) · [分批提交计划](../agents/round27/DELIVERY.md) · [验收标准](../agents/round27/ACCEPTANCE.md)。A 独自执行，自动化优先，其他模块只处理特别关注问题和重大缺陷。旧并行计划已撤销。
+**[第 27 轮 · 单线精简已归档](../agents/round27/README.md)**　[验收报告](../agents/round27/agent-a/REPORT.md) · [21 项清单](../agents/round27/CHECKLIST.md) · [分批提交与恢复](../agents/round27/DELIVERY.md)。生产 Java 净减 232 行，合成续答、桌面实启和 1,290 项离线回归通过。新卷首次无头执行与实站多选待验。
 
 **[第 26 轮 · 离线重构已归档](../agents/round26/README.md)**　[验收报告](../agents/round26/agent-a/REPORT.md) · [源码导读](../agents/round26/SOURCE-MAP.md) · [结构与拦截处置](../agents/round26/DECISIONS.md)。第四周续答到独立回执、重启防重已通过合成验证。未访问实站，未启动下一轮。
 
