@@ -4,11 +4,9 @@ import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import org.quietcampus.api.QuizInput.Kind;
-import org.quietcampus.mooc.MoocReview.Question;
 
 import java.io.IOException;
 import java.io.StringReader;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -16,16 +14,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
 
-/**
- * The single paper-shape boundary for historical and live screenshots. It owns the question
- * label/index conversion, allowed kind/choice ranges, answer-letter sets and response decoding.
- */
+/** Decode model answers against the ordered fields of the same request. */
 final class StudyVision {
     private StudyVision() {}
 
     private static final int HISTORY_COUNT = 10;
     private static final int HISTORY_CHOICES = 4;
-    private static final int MAX_CHOICES = 26;
 
     // Keep only the answer shape in the decoder, not the original images or option text.
     record Field(Kind kind, int choices) {
@@ -44,32 +38,6 @@ final class StudyVision {
 
     static List<Field> historyFields() {
         return Collections.nCopies(HISTORY_COUNT, new Field(Kind.SINGLE, HISTORY_CHOICES));
-    }
-
-    static boolean fits(List<Question> questions, List<Field> fields) {
-        if (questions == null || fields == null || questions.size() != fields.size()) return false;
-        for (int i = 0; i < questions.size(); i++) {
-            var question = questions.get(i);
-            var field = fields.get(i);
-            if (question == null || field == null || question.index() != i
-                    || question.kind() != field.kind()
-                    || question.choices() == null || question.choices().size() != field.choices()) return false;
-        }
-        return true;
-    }
-
-    static List<Field> fields(List<Question> questions) {
-        if (questions == null || questions.isEmpty()) throw invalid();
-        var fields = new ArrayList<Field>(questions.size());
-        for (int i = 0; i < questions.size(); i++) {
-            var question = questions.get(i);
-            if (question == null || question.index() != i
-                    || question.kind() != Kind.SINGLE && question.kind() != Kind.MULTIPLE
-                    || question.choices() == null || question.choices().size() < 2
-                    || question.choices().size() > MAX_CHOICES) throw invalid();
-            fields.add(new Field(question.kind(), question.choices().size()));
-        }
-        return List.copyOf(fields);
     }
 
     static String label(int index) {

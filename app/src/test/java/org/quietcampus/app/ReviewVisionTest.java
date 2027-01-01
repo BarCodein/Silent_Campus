@@ -133,25 +133,25 @@ class ReviewVisionTest {
         });
         var draft = client.graded(questions, shots).run().draft();
         assertEquals(List.of(Set.of(1), Set.of(0, 2), Set.of(4)), LiveMoocExercise.selections(draft));
-        var fields = questions.stream().map(q -> new ReviewVision.Field(q.kind(), q.choices().size())).toList();
-        var eleven = java.util.Collections.nCopies(11, new ReviewVision.Field(Kind.SINGLE, 4));
-        assertEquals("D", ReviewVision.decode(ANSWERS.replace("}", ",\"Q11\":\"D\"}"), eleven).get(10));
+        var fields = questions.stream().map(q -> new StudyVision.Field(q.kind(), q.choices().size())).toList();
+        var eleven = java.util.Collections.nCopies(11, new StudyVision.Field(Kind.SINGLE, 4));
+        assertEquals("D", StudyVision.decode(ANSWERS.replace("}", ",\"Q11\":\"D\"}"), eleven).get(10));
         var invalid = new AtomicInteger();
-        assertThrows(IllegalArgumentException.class, () -> ReviewVision.decode(ANSWERS, eleven, invalid::set));
+        assertThrows(IllegalArgumentException.class, () -> StudyVision.decode(ANSWERS, eleven, invalid::set));
         assertEquals(11, invalid.get());
-        assertThrows(IllegalArgumentException.class, () -> ReviewVision.decode(response.replace("CA", "AE"),
+        assertThrows(IllegalArgumentException.class, () -> StudyVision.decode(response.replace("CA", "AE"),
                 fields, invalid::set));
         assertEquals(2, invalid.get());
         for (String bad : List.of(response.replace("CA", "AA"), response.replace("CA", "AE"),
                 response.replace("Q1", "Q2"), response.replace("B", "AB"), response.replace("B", "D"),
                 response.replace("\"Q2\":\"CA\",", "")))
-            assertThrows(IllegalArgumentException.class, () -> ReviewVision.decode(bad, fields));
+            assertThrows(IllegalArgumentException.class, () -> StudyVision.decode(bad, fields));
     }
 
     @Test void rejectsMissingDuplicateOrSensitiveContent() throws Exception {
         for (var bad : List.of("{}", ANSWERS.replace("Q10", "Q1"), ANSWERS.replace("\"D\"", "\"\""),
                 ANSWERS.replace("\"C\"", "\"AC\"")))
-            assertThrows(IllegalArgumentException.class, () -> ReviewVision.decode(bad));
+            assertThrows(IllegalArgumentException.class, () -> StudyVision.decode(bad));
         var client = new DeepSeekStudy(temp, (path, bytes) -> fail("Unexpected request"));
         var list = sample();
         var shots = java.util.Collections.nCopies(10, list.getFirst().prompt().get(1));

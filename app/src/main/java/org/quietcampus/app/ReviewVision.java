@@ -1,6 +1,5 @@
 package org.quietcampus.app;
 
-import org.quietcampus.api.QuizInput.Kind;
 import org.quietcampus.desktop.StudyAssistant.Failure;
 import org.quietcampus.desktop.StudyAssistant.Reason;
 import org.quietcampus.mooc.MoocReview.Part;
@@ -50,21 +49,16 @@ final class ReviewVision {
         }
     }
 
-    private final List<StudyVision.Field> fields;
     private final List<Map<String, Object>> blocks = new ArrayList<>();
     private final StringBuilder scan = new StringBuilder();
     private int images;
     private int encodedBytes;
 
-    private ReviewVision(List<StudyVision.Field> fields) {
-        this.fields = fields;
-    }
-
     static Input encode(List<Question> questions) throws Failure {
         var fields = StudyVision.historyFields();
         if (questions.size() != fields.size()) throw new Failure(Reason.INCOMPLETE);
-        if (!StudyVision.fits(questions, fields)) throw new Failure(Reason.INVALID);
-        var out = new ReviewVision(fields);
+        if (!fields.equals(shape(questions))) throw new Failure(Reason.INVALID);
+        var out = new ReviewVision();
         for (int i = 0; i < questions.size(); i++) {
             Question q = questions.get(i);
             out.field("\n" + StudyVision.label(i) + " 题干\n", q.prompt());
@@ -77,13 +71,8 @@ final class ReviewVision {
 
     static Input screenshots(List<Question> questions, List<Part> shots) throws Failure {
         if (questions.isEmpty() || shots.size() != questions.size()) throw new Failure(Reason.INCOMPLETE);
-        List<StudyVision.Field> fields;
-        try {
-            fields = StudyVision.fields(questions);
-        } catch (IllegalArgumentException invalid) {
-            throw new Failure(Reason.INVALID);
-        }
-        var out = new ReviewVision(fields);
+        var fields = shape(questions);
+        var out = new ReviewVision();
         for (int i = 0; i < questions.size(); i++) {
             var q = questions.get(i);
             var shot = shots.get(i);
@@ -94,6 +83,15 @@ final class ReviewVision {
             out.image(shot.png());
         }
         return new Input(List.copyOf(out.blocks), out.scan.toString(), out.images, out.encodedBytes, fields);
+    }
+
+    private static List<StudyVision.Field> shape(List<Question> questions) throws Failure {
+        var fields = new ArrayList<StudyVision.Field>(questions.size());
+        for (var question : questions) {
+            if (question == null || question.index() != fields.size()) throw new Failure(Reason.INVALID);
+            fields.add(new StudyVision.Field(question.kind(), question.choices().size()));
+        }
+        return List.copyOf(fields);
     }
 
     private void scanField(List<Part> parts) {
@@ -132,25 +130,5 @@ final class ReviewVision {
             blocks.add(Map.of("type", "text", "text", fragment.toString()));
             fragment.setLength(0);
         }
-    }
-
-    static Map<Integer, String> decode(String text) {
-        return StudyVision.decode(text);
-    }
-
-    // Keep only the answer shape in the decoder, not the original images or option text.
-    record Field(Kind kind, int choices) {
-        String check(String letters) {
-            return new StudyVision.Field(kind, choices).check(letters);
-        }
-    }
-
-    static Map<Integer, String> decode(String text, List<Field> fields) {
-        return decode(text, fields, ignored -> {});
-    }
-
-    static Map<Integer, String> decode(String text, List<Field> fields, IntConsumer badQuestion) {
-        var shared = fields.stream().map(field -> new StudyVision.Field(field.kind(), field.choices())).toList();
-        return StudyVision.decode(text, shared, badQuestion);
     }
 }
