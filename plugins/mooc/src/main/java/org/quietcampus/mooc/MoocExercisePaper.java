@@ -23,7 +23,6 @@ final class MoocExercisePaper {
     private final String title;
     private Sheet original;
     private List<Integer> checked;
-    private boolean visual;
     private final boolean graded;
     private final boolean recovery;
 
@@ -51,7 +50,7 @@ final class MoocExercisePaper {
         return Boolean.TRUE.equals(page.evaluate("""
                 title => {
                     const norm = s => s.normalize('NFKC').replace(/[\\s:·、._-]+/g,'')
-                        .replace(/(第[一二三四五六七八九十0-9]+周单元)测试/g,'$1测验');
+                        .replace(/(第[零一二三四五六七八九十百千万亿0-9]+周?单元)测试/g,'$1测验');
                     return norm(document.body.innerText).includes(norm(title));
                 }
                 """, title));
@@ -142,28 +141,22 @@ final class MoocExercisePaper {
     private static final String CHECK = """
             (doc, [title, graded, recovery, progress]) => {
                 const norm = s => s.normalize('NFKC').replace(/[\\s:·、._-]+/g,'')
-                        .replace(/(第[一二三四五六七八九十0-9]+周单元)测试/g,'$1测验');
+                        .replace(/(第[零一二三四五六七八九十百千万亿0-9]+周?单元)测试/g,'$1测验');
                 const text = norm(document.body.innerText);
                 const visible = e => e.getClientRects().length && !e.closest('[hidden],[inert],[aria-hidden=true]')
                     && e.checkVisibility({checkVisibilityCSS:true, checkOpacity:true});
                 const control = [...document.querySelectorAll(
-                    'input[type=checkbox],textarea,[contenteditable=true],[role=checkbox],[role=radio]:not(input[type=radio])')]
-                    .some(visible);
+                    'textarea,[contenteditable=true],[role=checkbox]:not(input),[role=radio]:not(input)')]
+                    .some(visible) || [...doc.querySelectorAll('input[type=checkbox]')].some(r =>
+                        !graded || !r.closest('li')?.querySelector('.f-richEditorText'));
                 const consent = /承诺|本人同意|学术诚信|诚信声明|签署|我已阅读/.test(text);
                 const answered = /已作答[1-9]/.test(text);
                 const blocked = /缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证|草稿/.test(text);
-                // A fresh paper may start reporting answered items after our first verified click.
-                // Any mark outside this execution's read-back set still stops the next write.
-                if (graded && !recovery && !progress.length && doc.querySelector('input[type=radio]:checked'))
-                    return false;
-                if (progress.length) {
-                    const radios = [...doc.querySelectorAll('input[type=radio]')];
-                    if (radios.length !== progress.length * 4 ||
-                        radios.some((r,i) => r.checked !== (progress[Math.floor(i/4)] === i%4))) return false;
-                }
+                if (graded && !recovery && !progress &&
+                    doc.querySelector('input[type=radio]:checked,input[type=checkbox]:checked')) return false;
                 return doc === document && text.includes(norm(title)) &&
                     (!consent || graded) && !blocked
-                    && (!answered || recovery || progress.some(option => option >= 0))
+                    && (!answered || recovery || progress)
                     && (graded || !/(?<!不)(?<!不再)(计入|纳入|计分|算分|影响成绩|记录成绩)/.test(text))
                     && !control
                     && ![...document.querySelectorAll('iframe')].some(f=>f.getClientRects().length && f.checkVisibility());
@@ -225,9 +218,10 @@ final class MoocExercisePaper {
 
     void verifyDocument() throws InputFailure {
         require(entryStop(page, graded) == MoocExercise.EntryStop.NONE);
-        require(page.url().equals(url)
-                && Boolean.TRUE.equals(document.evaluate(CHECK, List.of(title, graded, recovery,
-                        graded && visual && !recovery ? checked : List.of()))));
+        boolean own = visual() && progress.stream().anyMatch(row -> !row.isEmpty());
+        require(page.url().equals(url) && Boolean.TRUE.equals(document.evaluate(CHECK,
+                List.of(title, graded, recovery, own))));
+        if (visual()) require(progress.equals(readMarks()));
     }
 
     // Keep the selectors scoped to the visible prompt and its own choices. Do not
@@ -370,46 +364,101 @@ final class MoocExercisePaper {
         return List.copyOf(answers);
     }
 
-    void stageVisual(List<Integer> answers) throws InputFailure {
-        require(answers != null && answers.size() == 10 && answers.stream().allMatch(v -> v != null && v >= 0 && v < 4));
-        visual = true;
-        checked = new ArrayList<>(Collections.nCopies(answers.size(), -1));
+    // Keep references inside the verified document. Never look up a replacement control by
+    // a page-wide position after the model's answer has been staged.
+    private static final String BIND = """
+            (doc, shape) => {
+                const map = %s;
+                const original = map(doc);
+                if (original.error || original.groups.length !== shape.length ||
+                    original.groups.some(({options,multiple},i) =>
+                        options.length!==shape[i][0] || multiple!==shape[i][1])) return null;
+                const text = original.fields.map(f => f.innerText);
+                const read = () => {
+                    const now = map(doc);
+                    if (now.error || now.groups.length!==shape.length ||
+                        now.controls.length!==original.controls.length ||
+                        now.controls.some((r,i)=>r!==original.controls[i]) ||
+                        now.fields.some((f,i)=>f!==original.fields[i] || f.innerText!==text[i]) ||
+                        now.groups.some(({options,multiple},i)=>
+                            options.length!==shape[i][0] || multiple!==shape[i][1])) return null;
+                    return now.groups.map(g=>g.options.flatMap((r,k)=>r.checked ? [k] : []));
+                };
+                return {read, option:(i,k)=>original.groups[i].options[k]};
+            }
+            """.formatted(MoocReviewDocument.MAP_LIVE);
+
+    private JSHandle mapping;
+    private List<Set<Integer>> progress;
+    private List<MoocReview.Question> structure;
+
+    static List<Set<Integer>> validate(List<MoocReview.Question> questions, List<Set<Integer>> selections)
+            throws InputFailure {
+        require(questions != null && !questions.isEmpty() && selections != null && selections.size() == questions.size());
+        var plan = new ArrayList<Set<Integer>>();
+        for (int i = 0; i < questions.size(); i++) {
+            var q = questions.get(i);
+            var picks = selections.get(i);
+            require(q.index() == i && picks != null && !picks.isEmpty()
+                    && (q.kind() == Kind.MULTIPLE || picks.size() == 1)
+                    && picks.stream().allMatch(k -> k != null && k >= 0 && k < q.choices().size()));
+            plan.add(Set.copyOf(picks));
+        }
+        return List.copyOf(plan);
     }
 
-    boolean visual() { return visual; }
+    void bind(List<MoocReview.Question> questions) throws InputFailure {
+        require(mapping == null);
+        var shape = questions.stream().map(q -> List.of(q.choices().size(), q.kind() == Kind.MULTIPLE)).toList();
+        mapping = document.evaluateHandle(BIND, shape);
+        structure = List.copyOf(questions);
+        progress = readMarks();
+        int existing = (int) progress.stream().filter(row -> !row.isEmpty()).count();
+        log.accept("EXISTING_QUESTIONS", existing);
+        require(recovery ? existing > 0 : existing == 0);
+    }
 
-    boolean sameSelections(List<Integer> expected) throws InputFailure {
+    boolean visual() { return mapping != null; }
+
+    private List<Set<Integer>> readMarks() throws InputFailure {
+        var raw = (List<?>) mapping.evaluate("bound => bound && bound.read()");
+        require(raw != null && raw.size() == structure.size());
+        var rows = new ArrayList<Set<Integer>>();
+        for (var entry : raw) {
+            var set = new HashSet<Integer>();
+            for (var value : (List<?>) entry) set.add((Integer) value);
+            rows.add(Set.copyOf(set));
+        }
+        return rows;
+    }
+
+    boolean compatibleDraft(List<Set<Integer>> expected) throws InputFailure {
+        if (!recovery || !visual() || progress.size() != expected.size() || !progress.equals(readMarks())) return false;
+        for (int i = 0; i < progress.size(); i++)
+            if (!progress.get(i).isEmpty() && !progress.get(i).equals(expected.get(i))) return false;
+        return true;
+    }
+
+    boolean sameSelections(List<Set<Integer>> expected) throws InputFailure {
         log.accept("SELECT_SCAN_BEGIN", 1);
-        require(expected != null && expected.size() == 10);
-        var marks = (List<?>) document.evaluate("""
-                () => [...document.querySelectorAll('input[type=radio]')].map(r => r.checked ? 1 : 0)
-                """);
-        int total = marks == null ? -1 : marks.size();
-        log.accept("SELECT_RADIOS", Math.max(total, 0));
-        require(marks != null && total == 40);
-        int checked = 0, empty = 0, multiple = 0, different = 0;
+        var marks = readMarks();
+        require(expected != null && expected.size() == marks.size());
+        int empty = 0, multiple = 0, different = 0, radios = 0;
         int firstEmpty = 0, firstMultiple = 0, firstDifferent = 0;
-        for (int i = 0; i < 10; i++) {
-            int selected = -1;
-            int group = 0;
-            for (int k = 0; k < 4; k++) {
-                if (!Integer.valueOf(1).equals(marks.get(i * 4 + k))) continue;
-                group++;
-                if (selected == -1) selected = k;
-            }
-            checked += group;
-            if (group == 0) {
-                empty++;
-                if (firstEmpty == 0) firstEmpty = i + 1;
-            } else if (group > 1) {
-                multiple++;
-                if (firstMultiple == 0) firstMultiple = i + 1;
-            } else if (selected != expected.get(i)) {
-                different++;
-                if (firstDifferent == 0) firstDifferent = i + 1;
+        for (int i = 0; i < marks.size(); i++) {
+            var row = marks.get(i);
+            boolean single = structure.get(i).kind() == Kind.SINGLE;
+            if (single) radios += structure.get(i).choices().size();
+            if (row.isEmpty()) {
+                if (empty++ == 0) firstEmpty = i + 1;
+            } else if (single && row.size() > 1) {
+                if (multiple++ == 0) firstMultiple = i + 1;
+            } else if (!row.equals(expected.get(i))) {
+                if (different++ == 0) firstDifferent = i + 1;
             }
         }
-        log.accept("SELECT_CHECKED", checked);
+        log.accept("SELECT_RADIOS", radios);
+        log.accept("SELECT_CHECKED", marks.stream().mapToInt(Set::size).sum());
         log.accept("SELECT_EMPTY", empty);
         log.accept("SELECT_MULTI", multiple);
         log.accept("SELECT_DIFF", different);
@@ -423,36 +472,77 @@ final class MoocExercisePaper {
         return true;
     }
 
-    void select(int position, int option) throws InputFailure {
+    void select(int position, Set<Integer> wanted, Runnable guard) throws InputFailure, InterruptedException {
+        if (!visual()) {
+            require(wanted.size() == 1);
+            selectLegacy(position, wanted.iterator().next());
+            return;
+        }
+        log.accept("FILL_COMPARE", position + 1);
+        require(progress.equals(readMarks()));
+        var q = structure.get(position);
+        boolean single = q.kind() == Kind.SINGLE;
+        if (wanted.equals(progress.get(position))) log.accept("REUSED_SELECTION", position + 1);
+        for (int k = 0; k < q.choices().size(); k++) {
+            boolean on = wanted.contains(k);
+            if ((single && !on) || progress.get(position).contains(k) == on) continue;
+            guard.run();
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            require(progress.equals(readMarks()));
+            var handle = mapping.evaluateHandle("(bound, pair) => bound.option(...pair)", List.of(position, k));
+            try {
+                var input = handle.asElement();
+                require(input != null && input.isEnabled() && input.isChecked() != on);
+                log.accept("FILL_CLICK", position + 1);
+                click(input);
+                log.accept("FILL_CHECK", position + 1);
+                page.waitForCondition(() -> input.isChecked() == on, new Page.WaitForConditionOptions().setTimeout(2500));
+            } finally {
+                handle.dispose();
+            }
+            var next = new HashSet<>(progress.get(position));
+            if (single) next.clear();
+            if (on) next.add(k);
+            else next.remove(k);
+            progress.set(position, Set.copyOf(next));
+            require(progress.equals(readMarks()));
+        }
+        require(progress.get(position).equals(wanted));
+    }
+
+    private static void click(ElementHandle input) throws InputFailure {
+        var options = new ElementHandle.ClickOptions().setTimeout(4000);
+        if (input.isVisible()) {
+            input.click(options);
+            return;
+        }
+        var label = input.evaluateHandle("""
+                r => [...r.labels].find(l => r.closest('li').contains(l) && l.control===r &&
+                    l.getClientRects().length && !l.closest('[hidden],[inert],[aria-hidden=true]') &&
+                    l.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) || null
+                """);
+        try {
+            require(label.asElement() != null);
+            label.asElement().click(options);
+        } finally {
+            label.dispose();
+        }
+    }
+
+    private void selectLegacy(int position, int option) throws InputFailure {
         require(checked.get(position) == -1 && option >= 0 && option < 4);
         var radio = page.locator("li input[type=radio]").nth(position * 4 + option);
         require(radio.isEnabled());
         if (!radio.isChecked()) {
-            if (radio.isVisible()) {
-                radio.click(new com.microsoft.playwright.Locator.ClickOptions().setTimeout(4000));
-            } else {
-                var label = radio.evaluateHandle("""
-                        r => [...(r.labels || [])].find(l => l.getClientRects().length &&
-                            !l.closest('[hidden],[inert],[aria-hidden=true]') &&
-                            l.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})) || null
-                        """);
-                try {
-                    var element = label.asElement();
-                    require(element != null);
-                    element.click(new ElementHandle.ClickOptions().setTimeout(4000));
-                } finally {
-                    label.dispose();
-                }
+            var element = radio.elementHandle();
+            try {
+                click(element);
+            } finally {
+                element.dispose();
             }
             page.waitForCondition(radio::isChecked, new Page.WaitForConditionOptions().setTimeout(2500));
         }
         checked.set(position, option);
-        if (visual) {
-            require(radio.isChecked());
-            for (int k = 0; k < 4; k++)
-                if (k != option) require(!page.locator("li input[type=radio]").nth(position * 4 + k).isChecked());
-        } else {
-            snapshot();
-        }
+        snapshot();
     }
 }

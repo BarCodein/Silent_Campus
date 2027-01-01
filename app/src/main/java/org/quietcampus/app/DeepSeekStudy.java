@@ -164,11 +164,19 @@ final class DeepSeekStudy implements StudyAssistant {
 
     Request<Map<Integer, String>> graded(List<org.quietcampus.mooc.MoocReview.Question> questions,
             List<org.quietcampus.mooc.MoocReview.Part> screenshots) throws Failure {
+        return graded(questions, screenshots, ignored -> {});
+    }
+
+    Request<Map<Integer, String>> graded(List<org.quietcampus.mooc.MoocReview.Question> questions,
+            List<org.quietcampus.mooc.MoocReview.Part> screenshots, java.util.function.IntConsumer badQuestion)
+            throws Failure {
         var input = ReviewVision.screenshots(questions, screenshots);
         if (SENSITIVE.matcher(Normalizer.normalize(input.text(), Normalizer.Form.NFKC)).find())
             throw new Failure(Reason.SENSITIVE);
-        return preparePayload("单元测验 · 10 张整题截图", ReviewVision.SCREEN_INSTRUCTION,
-                input.blocks(), input.images(), input.encodedBytes(), 16384, ReviewVision::decode, true);
+        var fields = questions.stream().map(q -> new ReviewVision.Field(q.kind(), q.choices().size())).toList();
+        return preparePayload("单元测验 · " + input.images() + " 张整题截图", ReviewVision.screenInstruction(input.images()),
+                input.blocks(), input.images(), input.encodedBytes(), 16384,
+                text -> ReviewVision.decode(text, fields, badQuestion), true);
     }
 
     private <T> Request<T> preparePayload(String markdown, String instruction, Object content, int images,

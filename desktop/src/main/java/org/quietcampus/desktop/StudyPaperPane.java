@@ -33,6 +33,7 @@ final class StudyPaperPane {
     private final StudyWindow owner;
     private final Clock clock;
     private final Function<Window, Path> folder;
+    private final StudyHandwritingPane handwritingPane;
     private final StudySplit split;
     private final TextField title = new TextField();
     private final TextArea body = new TextArea();
@@ -57,6 +58,7 @@ final class StudyPaperPane {
         this.owner = owner;
         this.clock = clock;
         this.folder = folder;
+        handwritingPane = new StudyHandwritingPane(owner::handwriting, folder, title::getText, body::getText);
         title.setId("study-title");
         title.setPromptText("填写标题，可留空");
         title.setAccessibleText("作业标题");
@@ -117,7 +119,7 @@ final class StudyPaperPane {
         VBox.setVgrow(preview, Priority.ALWAYS);
         var output = new FlowPane(10, 4, label("A4  ·  本地明文文件", "small"), export, pdf);
         output.setAlignment(Pos.CENTER_RIGHT);
-        var result = new VBox(10, toolbar, preview, output);
+        var result = new VBox(10, toolbar, preview, output, handwritingPane);
         result.setMinHeight(0);
         split = new StudySplit(editor, result, "编辑正文", "图片预览");
         body.textProperty().addListener((o, old, value) -> invalidate());
@@ -292,5 +294,10 @@ final class StudyPaperPane {
                 result -> owner.note("已导出 " + result.pages() + (document ? " 页 PDF" : " 张图片")
                         + "，位于所选目录下的 " + result.directory().getFileName() + "。未上传。", false),
                 "导出失败。请检查目标目录的写入权限及可用空间。");
+    }
+
+    /** Cancel an in-flight optional handwriting job when the workbench is invalidated or closed. */
+    void cancelHandwriting() {
+        handwritingPane.cancelActive();
     }
 }

@@ -411,6 +411,14 @@ class MoocOwnerListTest {
     }
 
     @Test void gradedAttemptConfirmsExactlyOnceAgainstFreshSpocRow() throws Exception {
+        gradedAttempt(false);
+    }
+
+    @Test void mixedAttemptReadsBackEveryGroupAndConfirmsOnce() throws Exception {
+        gradedAttempt(true);
+    }
+
+    private void gradedAttempt(boolean mixed) throws Exception {
         html = html.replace("2026/12/05", "2026/12/31");
         var prior = read(null);
         var item = prior.page().items().stream().filter(q -> q.title().equals("第5周 单元测验")).findFirst().orElseThrow();
@@ -429,11 +437,16 @@ class MoocOwnerListTest {
         var recording = new ArrayList<String>();
         var submissions = new java.util.concurrent.atomic.AtomicInteger();
         var paper = new StringBuilder("<h1>第5周单元测试</h1>");
-        for (int i = 0; i < 10; i++) {
-            paper.append("<section><div class='j-title j-richTxt'>合成题").append(i).append("</div><ul>");
-            for (String choice : List.of("甲","乙","丙","丁"))
-                paper.append("<li><input type=radio name=r").append(i)
-                        .append("><span class=f-richEditorText>").append(choice).append("</span></li>");
+        if (mixed) paper.append("<p>共3题</p>");
+        var widths = mixed ? List.of(3, 4, 5) : Collections.nCopies(10, 4);
+        for (int i = 0; i < widths.size(); i++) {
+            boolean multi = mixed && i == 1;
+            paper.append("<section>");
+            if (mixed) paper.append("<span class=j-type>").append(multi ? "多选题" : "单选题").append("</span>");
+            paper.append("<div class='j-title j-richTxt'>合成题").append(i).append("</div><ul>");
+            for (int k = 0; k < widths.get(i); k++)
+                paper.append("<li><input type=").append(multi ? "checkbox" : "radio").append(" name=r").append(i)
+                        .append("><span class=f-richEditorText>").append("甲乙丙丁戊".charAt(k)).append("</span></li>");
             paper.append("</ul></section>");
         }
         paper.append("""
@@ -452,7 +465,9 @@ class MoocOwnerListTest {
         MoocBrowser.Replay replay = route -> {
             String url = route.request().url();
             String body;
-            if (url.equals(HOME+"learn/sample-2?hiddenMenu=1&tid=7")) body = start.toString();
+            if (url.equals(HOME+"learn/sample-2?hiddenMenu=1&tid=7")) body = !mixed ? start.toString() :
+                    start.toString().replace("fetch('/accept')",
+                            "if ([...document.querySelectorAll('li input')].map(e=>+e.checked).join('')==='010101000001') fetch('/accept')");
             else if (url.equals(HOME+"accept")) { submissions.incrementAndGet(); body = "ok"; }
             else if (url.equals(list.split("#")[0])) {
                 boolean done = submissions.get() == 1;
@@ -478,21 +493,40 @@ class MoocOwnerListTest {
                     "GRADED_START_CHECKBOXES=1", "GRADED_START_BOX_CLICK=1",
                     "GRADED_START_BUTTONS=1", "GRADED_START_CLICK=1")));
             var questions = session.currentQuestions();
-            var shots = session.questionScreenshots(questions);
-            assertEquals(10, new java.util.HashSet<>(shots).size());
-            for (var shot : shots) {
-                assertTrue(shot.text().isEmpty());
-                var bitmap = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(shot.png()));
-                assertEquals(1200, bitmap.getWidth());
-                assertTrue(bitmap.getHeight() > 300);
-            }
             var op = UUID.randomUUID();
             var request = new ActionOutput.Request(op, item.key(), "mooc.quiz.submit", Map.of());
-            session.stageVisual(op, Collections.nCopies(10, 0), () -> {});
+            if (mixed) {
+                assertEquals(widths, questions.stream().map(q -> q.choices().size()).toList());
+                var screenshots = session.questionScreenshots(questions);
+                assertEquals(questions.size(), new HashSet<>(screenshots).size());
+                assertTrue(screenshots.stream().allMatch(shot -> shot.text().isEmpty() && shot.png().length > 0));
+                assertEquals(List.of("SINGLE", "MULTIPLE", "SINGLE"),
+                        questions.stream().map(q -> q.kind().name()).toList());
+                assertThrows(InputFailure.class, () -> session.stageSelections(op,
+                        List.of(Set.of(0, 2), Set.of(1), Set.of(4)), () -> {}));
+                session.stageSelections(op, List.of(Set.of(1), Set.of(0, 2), Set.of(4)), () -> {});
+            } else {
+                var shots = session.questionScreenshots(questions);
+                assertEquals(10, new java.util.HashSet<>(shots).size());
+                for (var shot : shots) {
+                    assertTrue(shot.text().isEmpty());
+                    var bitmap = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(shot.png()));
+                    assertEquals(1200, bitmap.getWidth());
+                    assertTrue(bitmap.getHeight() > 300);
+                }
+                session.stageVisual(op, Collections.nCopies(10, 0), () -> {});
+            }
             assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
             assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
             assertEquals(ActionOutput.Outcome.CONFIRMED, session.receipt(request), recording::toString);
             assertEquals(1, submissions.get());
+            assertEquals(widths.size(), recording.stream().filter(k -> k.startsWith("READ_BACK=")).count());
+            int last = widths.size();
+            assertTrue(recording.containsAll(List.of("FILL_TOTAL=" + last, "FILL_VERIFY=" + last,
+                    "FILL_COMPARE=" + last, "FILL_CLICK=" + last, "FILL_CHECK=" + last, "READ_BACK=" + last)));
+            assertTrue(recording.indexOf("READ_BACK=" + last) < recording.indexOf("checkpoint=2"));
+            if (mixed) assertTrue(recording.containsAll(List.of("LIVE_QUESTIONS=3", "LIVE_SINGLE=2",
+                    "LIVE_MULTIPLE=1", "LIVE_CHOICES=12", "SELECT_CHECKED=4")));
             assertEquals(2, Collections.frequency(recording, "SPOC_COUNTS_MATCH=1")); // before entry and submission
             assertEquals(1, Collections.frequency(recording, "checkpoint=2"));
             assertEquals(1, Collections.frequency(recording, "SUBMIT_CONFIRM_CLICK=1"));
@@ -593,9 +627,28 @@ class MoocOwnerListTest {
     }
 
     @Test void receiptRequiresSameAttemptMinuteAndScore() throws Exception {
+        var detail = new MoocExercise.Details(1, 2, false, false, false, false);
+        assertTrue(MoocExercise.retakeEligible(detail, "有效提交次数 1/2 前往作答"));
+        var declared = MoocExercise.Details.parse("有效提交次数 1/2 诚信声明 独立完成");
+        assertTrue(declared.commitment());
+        assertTrue(MoocExercise.retakeEligible(declared, "诚信声明 独立完成"));
+        assertFalse(MoocExercise.retakeEligible(detail, "限时 15 分钟"));
+        assertTrue(SpocReceipt.supportsTitle("第 １２ 单元测试"));
+        assertTrue(SpocReceipt.heading("第十二周单元测试").matcher("第十二周 单元测验").matches());
+        assertTrue(SpocReceipt.heading("第7单元测试").matcher("第七单元测验").matches());
+        assertFalse(SpocReceipt.heading("第7单元测试").matcher("第七周单元测验").matches());
+        assertFalse(SpocReceipt.supportsTitle("第七单元作业"));
         var time = Samples.CLOCK.instant();
         var record = SpocReceipt.parse(List.of("1","2","0","50","1","2026/12/30 12:00","0.00(最终)"));
         assertTrue(record.confirms(2, time.plusSeconds(40), time.plusSeconds(50)));
+        assertFalse(record.confirms(1, 2, time, time));
+        var second = SpocReceipt.parse(List.of("2","2","40","50","2","2026/12/30 12:00","20.00",
+                "1","2026/12/30 11:00","40.00(最终)"));
+        assertTrue(second.confirms(1, 2, time, time));
+        assertFalse(second.confirms(2, time, time));
+        assertEquals("20.00", second.points().toPlainString());
+        assertThrows(InputFailure.class, () -> SpocReceipt.parse(List.of("2","2","40","50",
+                "1","2026/12/30 11:00","40","1","2026/12/30 12:00","20")));
         assertFalse(record.confirms(2, time.plusSeconds(60), time.plusSeconds(90)));
         assertFalse(record.confirms(2, time.minusSeconds(180), time));
         assertFalse(record.confirms(1, time, time));

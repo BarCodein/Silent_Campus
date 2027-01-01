@@ -4,6 +4,7 @@ import com.microsoft.playwright.ElementHandle;
 import com.microsoft.playwright.JSHandle;
 import com.microsoft.playwright.Page;
 import org.quietcampus.api.InputFailure;
+import org.quietcampus.api.QuizInput;
 import org.quietcampus.mooc.MoocReview.Batch;
 import org.quietcampus.mooc.MoocReview.Part;
 import org.quietcampus.mooc.MoocReview.Question;
@@ -62,11 +63,71 @@ final class MoocReviewDocument {
             }
             """;
 
+    // Shared by the live reader and writer. Only native choices in the same question block
+    // are mapped. Any unassigned control (including a declaration) invalidates the mapping.
+    static final String MAP_LIVE = """
+            doc => {
+                const selector = '.j-title .j-richTxt,.j-title.j-richTxt';
+                const input = 'input[type=radio],input[type=checkbox]';
+                const titles = [...doc.querySelectorAll(selector)], controls = [...doc.querySelectorAll(input)];
+                const groups = [], fields = [], names = new Set();
+                const visible = e => e.getClientRects().length && !e.closest('[hidden],[inert],[aria-hidden=true]') &&
+                    e.checkVisibility({checkVisibilityCSS:true,checkOpacity:true});
+                const usable = r => visible(r) || [...r.labels].some(l=>r.closest('li')?.contains(l) && visible(l));
+                const fail = error => ({error,index:groups.length});
+                const totals = [...doc.body.innerText.normalize('NFKC').matchAll(/共\\s*(\\d+)\\s*(?:道)?题/g)];
+                if (doc !== document || !titles.length || totals.some(t=>Number(t[1])!==titles.length))
+                    return fail(7);
+                if ([...doc.querySelectorAll('textarea,[contenteditable=true],.pagination,[aria-label=分页]')]
+                        .some(visible)) return fail(8);
+                // A course search box in the site header is outside the answer sheet.
+                const editors = [...doc.querySelectorAll('input[type=text]')].filter(visible);
+                if (editors.some(e => !(e.compareDocumentPosition(titles[0]) & Node.DOCUMENT_POSITION_FOLLOWING)
+                        || !(e.closest('header,nav,[role=search],[role=banner],[role=navigation],.m-search')
+                            || e.matches('[placeholder*=搜],[aria-label*=搜]')))) return fail(9);
+                let offset = 0;
+                for (const title of titles) {
+                    let block = title.parentElement;
+                    while (block && block!==doc.body && !block.querySelector(input)) block=block.parentElement;
+                    if (!block || block===doc.body || !visible(title) || block.querySelectorAll(selector).length!==1)
+                        return fail(2);
+                    const options = [...block.querySelectorAll(input)];
+                    if (editors.some(e => block.contains(e))) return fail(9);
+                    const multiple = options[0].type==='checkbox';
+                    const label = [...block.querySelectorAll('.j-type,.question-type,[data-role=type],.j-title')]
+                        .filter(visible).map(e=>e.innerText.trim()).join(' ');
+                    const single = /单(?:项)?选(?:择)?题/.test(label);
+                    const multi = /多(?:项)?选(?:择)?题/.test(label);
+                    if (multiple ? !multi || single : multi) return fail(8);
+                    if (options.length<2 || options.length>26 || options.some((r,k)=>
+                        r!==controls[offset+k] || r.type!==options[0].type || !usable(r) ||
+                        r.matches(':disabled') || r.closest('[aria-disabled=true]'))) return fail(2);
+                    if (!multiple && options[0].name) {
+                        if (names.has(options[0].name) || options.some(r=>r.name!==options[0].name)) return fail(2);
+                        names.add(options[0].name);
+                    }
+                    fields.push(title);
+                    for (const r of options) {
+                        const li = r.closest('li');
+                        if (!li || !block.contains(li) || li.querySelectorAll(input).length!==1 ||
+                            li.querySelectorAll('.f-richEditorText').length!==1) return fail(2);
+                        const field = li.querySelector('.f-richEditorText');
+                        if (!visible(field) || field.contains(r)) return fail(2);
+                        fields.push(field);
+                    }
+                    groups.push({options,multiple});
+                    offset+=options.length;
+                }
+                if (offset!==controls.length) return fail(2);
+                return {groups,controls,fields};
+            }
+            """;
+
     private static final String MEASURE_LIVE = """
             doc => {
                 const find = s => [...doc.querySelectorAll(s)];
                 const selector = '.j-title .j-richTxt,.j-title.j-richTxt';
-                const titles = find(selector), controls = find('input[type=radio]');
+                const titles = find(selector), controls = find('input[type=radio],input[type=checkbox]');
                 const busy = find('[aria-busy=true]'), loading = find('.loading');
                 const pagers = find('.pagination,[aria-label=分页]');
                 const shown = nodes => nodes.filter(e => e.getClientRects().length &&
@@ -81,7 +142,8 @@ final class MoocReviewDocument {
                 const imgs = media.filter(e=>e.localName==='img');
                 const counts = {
                     DOC:Number(doc===document), TITLES:titles.length, TITLES_VISIBLE:shown(titles),
-                    RADIOS:controls.length, DISABLED:controls.filter(e=>e.disabled).length,
+                    CONTROLS:controls.length, RADIOS:controls.filter(r=>r.type==='radio').length,
+                    CHECKBOXES:controls.filter(r=>r.type==='checkbox').length, DISABLED:controls.filter(e=>e.disabled).length,
                     CHECKED:controls.filter(e=>e.checked).length, USABLE:controls.filter(usable).length,
                     BUSY:busy.length, BUSY_VISIBLE:shown(busy),
                     PAGER:pagers.length, PAGER_VISIBLE:shown(pagers),
@@ -91,8 +153,8 @@ final class MoocReviewDocument {
                     FORMULAS:media.filter(e=>e.matches('math,.katex,.MathJax,[data-latex]')).length,
                     FONTS:Number(doc.fonts?.status==='loading')
                 };
-                const ready = counts.DOC && counts.TITLES===10 && counts.RADIOS===40 &&
-                    counts.DISABLED===0 && counts.USABLE===40 &&
+                const ready = counts.DOC && counts.TITLES>0 && counts.CONTROLS>=2*counts.TITLES &&
+                    counts.DISABLED===0 && counts.USABLE===counts.CONTROLS &&
                     !counts.BUSY_VISIBLE && !counts.PAGER_VISIBLE && !counts.LOADING_VISIBLE;
                 return {selector,titles,controls,counts,ready,nodes:[...fields,...controls,...media]};
             }
@@ -129,7 +191,7 @@ final class MoocReviewDocument {
                         previous = nodes;
                         since = performance.now();
                     }
-                    const complete = ready && counts.TITLES_VISIBLE===10 && counts.FIELDS===50 &&
+                    const complete = ready && counts.TITLES_VISIBLE===counts.TITLES && counts.FIELDS===counts.TITLES+counts.CONTROLS &&
                         !counts.PENDING && !counts.BROKEN && !counts.FONTS;
                     return {counts,stable:Boolean(complete && performance.now()-since>=350)};
                 };
@@ -335,16 +397,12 @@ final class MoocReviewDocument {
                 };
                 try {
                     check(ready, 1);
+                    const mapped = (%s)(doc);
+                    if (mapped.error) return {...mapped,slot,counts};
                     for (const [i,title] of titles.entries()) {
                         index = i; slot = -1;
-                        let group = title.parentElement;
-                        while (group && group!==doc.body && !group.querySelector('li input[type=radio]')) group=group.parentElement;
-                        check(group && group!==doc.body && group.querySelectorAll(selector).length===1 && visible(title), 2);
-                        const radios = [...group.querySelectorAll('li input[type=radio]')];
-                        check(!group.querySelector('input[type=checkbox],textarea,[contenteditable=true]') &&
-                            radios.length===4 && radios.every((r,k)=>r===controls[4*i+k] && usable(r) &&
-                                !r.disabled && !r.matches(':disabled') && !r.closest('[aria-disabled=true]')), 2);
-                        const containers = [title,...radios.map(r=>r.closest('li'))];
+                        const {options,multiple} = mapped.groups[i];
+                        const containers = [title,...options.map(r=>r.closest('li'))];
                         const fields = containers.map((container,k)=>{
                             slot = k;
                             const rich = container.querySelectorAll('.f-richEditorText');
@@ -356,14 +414,14 @@ final class MoocReviewDocument {
                         });
                         check(!/(见图|下图|如图)/.test(fields.flat().join('')) ||
                             fields.flat().some(p=>typeof p==='number'), 5);
-                        rows.push(fields);
+                        rows.push({fields,multiple});
                     }
                     return {rows, images, counts, error:0};
                 } catch (code) {
                     return {error:Number.isInteger(code)?code:6,index,slot,counts};
                 }
             }
-            """.formatted(MEASURE_LIVE);
+            """.formatted(MEASURE_LIVE, MAP_LIVE);
 
     static Batch read(Page page, BiConsumer<String,Integer> log) throws InputFailure, InterruptedException {
         JSHandle document = page.evaluateHandle("document");
@@ -374,8 +432,15 @@ final class MoocReviewDocument {
         }
     }
 
-    /** Reads the current, enabled third-week paper for one explicitly authorized attempt. */
-    static Batch readLiveStable(Page page, BiConsumer<String,Integer> log)
+    // History alone has a ten-item answer key. A live paper has no key.
+    static final class LiveBatch implements AutoCloseable {
+        private List<Question> questions;
+        LiveBatch(List<Question> questions) { this.questions = List.copyOf(questions); }
+        List<Question> questions() { return java.util.Objects.requireNonNull(questions); }
+        @Override public void close() { questions = null; }
+    }
+
+    static LiveBatch readLiveStable(Page page, BiConsumer<String,Integer> log)
             throws InputFailure, InterruptedException {
         JSHandle document = page.evaluateHandle("document");
         try {
@@ -393,6 +458,13 @@ final class MoocReviewDocument {
                 require(Boolean.TRUE.equals(finalSample.get("stable")));
             } catch (com.microsoft.playwright.TimeoutError timeout) {
                 log.accept("LIVE_SETTLE_TIMEOUT", 1);
+                if (!page.isClosed()) {
+                    var last = (Map<?,?>) observer.evaluate("sample=>sample().counts");
+                    counts(last, "TIMEOUT", log);
+                    if ((int) last.get("PAGER_VISIBLE") > 0) log.accept("LIVE_PAGED", 1);
+                    if ((int) last.get("FIELDS") != (int) last.get("TITLES") + (int) last.get("CONTROLS"))
+                        log.accept("LIVE_MISSING_FIELDS", 1);
+                }
                 throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
             } catch (com.microsoft.playwright.PlaywrightException lost) {
                 log.accept("LIVE_OBSERVER_LOST", 1);
@@ -403,13 +475,14 @@ final class MoocReviewDocument {
             var questions = collectLive(document, log, true);
             var repeated = collectLive(document, log, false);
             int imageOnlyChanges = 0;
-            for (int i = 0; i < 10; i++) {
+            require(questions.size() == repeated.size());
+            for (int i = 0; i < questions.size(); i++) {
                 if (!questions.get(i).equals(repeated.get(i))) {
                     if (!sameStructure(questions.get(i), repeated.get(i))) {
                         log.accept("REVIEW_CHANGED_ROW", i);
                         if (!sameStructure(questions.get(i).prompt(), repeated.get(i).prompt()))
                             log.accept("REVIEW_CHANGED_FIELD", 0);
-                        for (int k = 0; k < 4; k++)
+                        for (int k = 0; k < Math.min(questions.get(i).choices().size(), repeated.get(i).choices().size()); k++)
                             if (!sameStructure(questions.get(i).choices().get(k), repeated.get(i).choices().get(k)))
                                 log.accept("REVIEW_CHANGED_FIELD", k + 1);
                         throw new InputFailure(InputFailure.Reason.INVALID_DATA);
@@ -419,14 +492,14 @@ final class MoocReviewDocument {
             }
             if (imageOnlyChanges > 0) log.accept("REVIEW_IMAGE_BYTES_CHANGED_ROWS", imageOnlyChanges);
             log.accept("LIVE_MATCHED", questions.size());
-            return new Batch(questions, new byte[10]);
+            return new LiveBatch(questions);
         } finally {
             document.dispose();
         }
     }
 
     static boolean sameStructure(Question first, Question second) {
-        if (first.index() != second.index()
+        if (first.index() != second.index() || first.kind() != second.kind()
                 || !sameStructure(first.prompt(), second.prompt())
                 || first.choices().size() != second.choices().size()) return false;
         for (int k = 0; k < first.choices().size(); k++)
@@ -459,6 +532,10 @@ final class MoocReviewDocument {
                 row = (int) data.get("index");
                 field = (int) data.get("slot");
                 log.accept("LIVE_BLOCKER", error);
+                if (error == 7) log.accept("LIVE_COUNT_MISMATCH", 1);
+                if (error == 8) log.accept("LIVE_KIND_UNSUPPORTED", 1);
+                if (error == 9) log.accept("LIVE_TEXT_INPUT", 1);
+                if (error == 2) log.accept("LIVE_CONTROL_MISMATCH", 1);
                 throw new InputFailure(InputFailure.Reason.INVALID_DATA);
             }
             var rows = (List<?>) data.get("rows");
@@ -468,7 +545,9 @@ final class MoocReviewDocument {
             for (row = 0; row < rows.size(); row++) {
                 interrupted();
                 int before = images;
-                var fields = (List<?>) rows.get(row);
+                var group = (Map<?,?>) rows.get(row);
+                var fields = (List<?>) group.get("fields");
+                var kind = Boolean.TRUE.equals(group.get("multiple")) ? QuizInput.Kind.MULTIPLE : QuizInput.Kind.SINGLE;
                 var content = new ArrayList<List<Part>>();
                 for (field = 0; field < fields.size(); field++) {
                     var parts = new ArrayList<Part>();
@@ -486,22 +565,25 @@ final class MoocReviewDocument {
                     content.add(List.copyOf(parts));
                 }
                 if (images != before) illustrated++;
-                var q = new Question(row, content.getFirst(), content.subList(1, 5));
+                var q = new Question(row, content.getFirst(), content.subList(1, content.size()), kind);
                 field = -1;
-                require(prompts.add(q.prompt()) && new HashSet<>(q.choices()).size() == 4);
+                require(prompts.add(q.prompt()) && new HashSet<>(q.choices()).size() == q.choices().size());
                 result.add(q);
             }
-            require(images == (int) data.get("count") && result.size() == 10);
+            require(images == (int) data.get("count") && !result.isEmpty());
             if (initial) {
                 log.accept("LIVE_QUESTIONS", result.size());
-                log.accept("LIVE_CHOICES", 4 * result.size());
+                log.accept("LIVE_CHOICES", result.stream().mapToInt(q -> q.choices().size()).sum());
+                int multiple = (int) result.stream().filter(q -> q.kind() == QuizInput.Kind.MULTIPLE).count();
+                log.accept("LIVE_SINGLE", result.size() - multiple);
+                log.accept("LIVE_MULTIPLE", multiple);
                 log.accept("LIVE_ILLUSTRATED", illustrated);
                 log.accept("LIVE_PNG", images);
             }
             return List.copyOf(result);
         } catch (RuntimeException | InputFailure failure) {
-            if (row >= 0 && row < 10) log.accept("LIVE_FAILED_ROW", row);
-            if (field >= 0 && field < 5) log.accept("LIVE_FAILED_FIELD", field);
+            if (row >= 0) log.accept("LIVE_FAILED_ROW", row);
+            if (field >= 0 && field <= 26) log.accept("LIVE_FAILED_FIELD", field);
             interrupted();
             throw new InputFailure(InputFailure.Reason.INVALID_DATA);
         } finally {

@@ -125,4 +125,7 @@ public interface WorkspaceStudy {
 
     /** No model is contacted until a specific prepared request is approved in the study window. */
     default Optional<StudyAssistant> assistant() { return Optional.empty(); }
+
+    /** Optional deployment-configured handwriting export. No discovery or process starts on this call. */
+    default Optional<StudyHandwriting> handwriting() { return Optional.empty(); }
 }

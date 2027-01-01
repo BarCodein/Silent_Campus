@@ -306,6 +306,7 @@ class CourseConnectorHostTest {
         boolean conflict;
         boolean updateStatus;
         boolean expiredQuiz;
+        volatile RawItem fourth;
 
         CourseConnectorHost.PublicMooc connector() {
             return new CourseConnectorHost.PublicMooc(sink -> automatic, null, this);
@@ -339,6 +340,7 @@ class CourseConnectorHostTest {
                         rows.get(5).title() + " · 互评", "互评", CLOCK.instant(),
                         Optional.of(CLOCK.instant().plusSeconds(86400L * 9)), RawItem.Progress.UNKNOWN));
             }
+            if (rows.size() > 6) fourth = rows.get(6);
             return new CourseConnectorHost.Import(new CourseConnector.Match(name, title, term),
                     new org.quietcampus.api.PullInput.Page(rows, Optional.of("saved-" + revision), partial));
         }
@@ -372,8 +374,12 @@ class CourseConnectorHostTest {
             var data = screen.settled();
             var item = data.items().stream().filter(MoocDelegation::eligible).findFirst().orElseThrow();
             assertEquals(WorkspaceCourses.Exercise.ELIGIBLE, api.exercise(item));
+            assertTrue(api.supportsExpiredPractice(item));
+            assertTrue(api.supportsSpoc(item));
             var third = data.items().stream().filter(BoundExerciseCheck::thirdWeek).findFirst().orElseThrow();
-            assertEquals(WorkspaceCourses.Exercise.UNAVAILABLE, api.exercise(third));
+            assertTrue(api.supportsSpoc(third));
+            assertFalse(api.supportsExpiredPractice(third));
+            assertEquals(WorkspaceCourses.Exercise.ELIGIBLE, api.exercise(third));
             assertFalse(get(api.enrollExercise(third)));
             assertFalse(get(api.enrollExercise(data.items().stream()
                     .filter(i -> i.kind() == RawItem.Kind.ASSIGNMENT).findFirst().orElseThrow())));
@@ -432,7 +438,7 @@ class CourseConnectorHostTest {
             var api = host.courses().orElseThrow();
             assertTrue(get(api.confirm(readList(api).ticket(), "合成账号")).value().orElseThrow());
             var items = screen.settled().items().stream().filter(MoocDelegation::paired).toList();
-            assertEquals(2, items.size());
+            assertEquals(6, items.size());
             assertTrue(api.spocAddress(items.getFirst()).isEmpty());
             assertTrue(get(api.spocExercise(items.getFirst(), url, true)));
             assertTrue(await(() -> api.spocAddress(items.getLast()).equals(Optional.of(url))));
@@ -444,7 +450,7 @@ class CourseConnectorHostTest {
         try (var host = start(List.of(connector))) {
             var api = host.courses().orElseThrow();
             var saved = screen.settled().items().stream().filter(MoocDelegation::paired).toList();
-            assertEquals(2, saved.size());
+            assertEquals(6, saved.size());
             for (var quiz : saved) assertEquals(Optional.of(url), api.spocAddress(quiz));
             assertEquals(2, calls.get());
         }

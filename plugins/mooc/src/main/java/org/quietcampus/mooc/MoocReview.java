@@ -2,6 +2,7 @@ package org.quietcampus.mooc;
 
 import org.quietcampus.api.CourseConnector;
 import org.quietcampus.api.InputFailure;
+import org.quietcampus.api.QuizInput;
 import org.quietcampus.domain.RawItem;
 
 import java.util.Arrays;
@@ -28,11 +29,17 @@ public final class MoocReview {
         @Override public int hashCode() { return 31 * text.hashCode() + Arrays.hashCode(png); }
     }
 
-    public record Question(int index, List<Part> prompt, List<List<Part>> choices) {
+    public record Question(int index, List<Part> prompt, List<List<Part>> choices, QuizInput.Kind kind) {
+        public Question(int index, List<Part> prompt, List<List<Part>> choices) {
+            this(index, prompt, choices, QuizInput.Kind.SINGLE);
+        }
+
         public Question {
             prompt = List.copyOf(prompt);
             choices = choices.stream().map(List::copyOf).toList();
-            if (index < 0 || index > 9 || prompt.isEmpty() || choices.size() != 4 || choices.stream().anyMatch(List::isEmpty))
+            if (index < 0 || prompt.isEmpty() || choices.size() < 2 || choices.size() > 26
+                    || choices.stream().anyMatch(List::isEmpty)
+                    || kind != QuizInput.Kind.SINGLE && kind != QuizInput.Kind.MULTIPLE)
                 throw new IllegalArgumentException("Invalid review question");
         }
         @Override public String toString() { return "Question[private]"; }
@@ -49,7 +56,8 @@ public final class MoocReview {
             this.key = key.clone();
             if (questions.size() != 10 || key.length != 10) throw new IllegalArgumentException();
             for (int i = 0; i < 10; i++)
-                if (questions.get(i).index() != i) throw new IllegalArgumentException();
+                if (questions.get(i).index() != i || questions.get(i).kind() != QuizInput.Kind.SINGLE
+                        || questions.get(i).choices().size() != 4) throw new IllegalArgumentException();
         }
 
         public synchronized List<Question> questions() {

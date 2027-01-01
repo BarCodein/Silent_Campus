@@ -27,6 +27,59 @@ import static org.quietcampus.app.Round12IntegrationTest.NOW;
 class Round12WindowCheck {
     @TempDir Path folder;
 
+    @Test void exerciseFeedbackTracksLookupAndRetakeWithoutInboxChanges() throws Exception {
+        var reader = new CourseConnectorHostTest.OwnerList();
+        var lookup = new java.util.concurrent.CountDownLatch(1);
+        var retake = new java.util.concurrent.CountDownLatch(1);
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var connector = new CourseConnectorHost.PublicMooc(sink -> reader.automatic, null, reader,
+                (db, context, item, permit, active) -> {
+                    if (permit.lookup()) {
+                        assertTrue(SpocPairing.remember(db, context, url));
+                        assertTrue(lookup.await(12, TimeUnit.SECONDS));
+                        return new MoocDelegation.Decision(MoocDelegation.Result.RECORDED,
+                                false, "有效提交 1/2", true, true);
+                    }
+                    assertTrue(permit.isRetake());
+                    assertTrue(retake.await(12, TimeUnit.SECONDS));
+                    return new MoocDelegation.Decision(MoocDelegation.Result.CHECK_PLATFORM, false);
+                });
+        var host = StudyWindowCheck.personal(folder.resolve("exercise-feedback"), NOW, List.of(connector));
+        var handle = host.open();
+        try {
+            handle.ready().toCompletableFuture().get(15, TimeUnit.SECONDS);
+            title = "QuietCampus";
+            click("来源");
+            var api = host.courses().orElseThrow();
+            var candidate = api.readWithOwner(java.util.UUID.randomUUID(), step -> true)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS).value().orElseThrow();
+            assertTrue(api.confirm(candidate.ticket(), "合成账号")
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS).value().orElseThrow());
+            click("mooc-assessments-toggle");
+            var item = reader.fourth;
+            assertTrue(api.spocExercise(item, url, true).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            until("lookup", root -> feedback(root).contains("第4周单元测验 · 正在核对 SPOC 成绩"));
+            lookup.countDown();
+            until("result", root -> feedback(root).contains("已核对 SPOC 成绩")
+                    && contains(root, "有效提交 1/2") && !contains(root, "正在核对 SPOC 成绩")
+                    && root.lookupAll(".button").stream().anyMatch(n ->
+                            n instanceof Button button && "第二次作答".equals(button.getText())));
+            assertTrue(api.retakeSpoc(item).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            until("retake", root -> feedback(root).contains("第4周单元测验 · 正在处理第二次作答"));
+            retake.countDown();
+            until("stopped", root -> feedback(root).contains("操作结果待核对") && !contains(root, "正在处理"));
+        } finally {
+            lookup.countDown();
+            retake.countDown();
+            handle.close();
+            handle.closed().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static String feedback(Parent root) {
+        return ((Label) root.lookup("#feedback")).getText();
+    }
+
     @Test void settingsAndCourseList() throws Exception {
         var host = Round12IntegrationTest.practice(Files.createDirectory(folder.resolve("demo")), NOW);
         var demo = host.open();

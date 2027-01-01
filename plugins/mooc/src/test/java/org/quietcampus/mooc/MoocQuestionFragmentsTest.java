@@ -446,7 +446,7 @@ class MoocQuestionFragmentsTest {
     @Test void liveIllustratedReaderAndLabelClicksWorkOffline() throws Exception {
         var image = "<img width=3 height=3 src=\"data:image/gif;base64,"
                 + "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==\">";
-        var html = new StringBuilder("<h1>合成标题</h1>");
+        var html = new StringBuilder("<header><input type=text placeholder='搜索课程'></header><h1>合成标题</h1>");
         for (int i = 0; i < 10; i++) {
             html.append("<section><div class=\"j-title j-richTxt\">合成题目").append(i)
                     .append(i == 0 ? image : "").append("</div><ul>");
@@ -464,18 +464,20 @@ class MoocQuestionFragmentsTest {
                 assertTrue(questions.getFirst().prompt().stream().anyMatch(p -> p.png().length > 0));
                 assertEquals(40, questions.stream().mapToInt(q -> q.choices().size()).sum());
             }
-            var picks = List.of(0, 1, 2, 3, 0, 1, 2, 3, 0, 1);
+            var picks = List.of(0, 1, 2, 3, 0, 1, 2, 3, 0, 1).stream().map(java.util.Set::of).toList();
             var paper = new MoocExercisePaper(offline.page, QUIZ_TARGET, "合成标题", (k, v) -> {}, true);
-            paper.stageVisual(picks);
-            paper.select(0, picks.getFirst());
+            paper.bind(questions);
+            paper.select(0, picks.getFirst(), () -> {});
             offline.page.evaluate("document.body.insertAdjacentHTML('beforeend','<p>已作答1</p>')");
             paper.verifyDocument();
             offline.page.locator("input[type=radio]").nth(4).check();
             assertThrows(InputFailure.class, paper::verifyDocument);
             offline.page.locator("input[type=radio]").nth(4).evaluate("r => r.checked=false");
-            for (int i = 1; i < picks.size(); i++) paper.select(i, picks.get(i));
+            for (int i = 1; i < picks.size(); i++) paper.select(i, picks.get(i), () -> {});
             assertTrue(paper.sameSelections(picks));
             assertEquals(10, offline.page.locator("input[type=radio]:checked").count());
+            offline.page.evaluate("document.querySelector('section').insertAdjacentHTML('beforeend','<input type=text>')");
+            assertThrows(InputFailure.class, () -> MoocReviewDocument.readLiveStable(offline.page, (k, v) -> {}));
             assertEquals(0, offline.requests.get());
         }
     }
@@ -538,11 +540,13 @@ class MoocQuestionFragmentsTest {
         }
         var events = new ArrayList<String>();
         try (var offline = new OfflinePage(html.toString())) {
-            var picks = List.of(0, 1, 2, 3, 0, 1, 2, 3, 0, 1);
+            var picks = List.of(0, 1, 2, 3, 0, 1, 2, 3, 0, 1).stream().map(java.util.Set::of).toList();
             var paper = new MoocExercisePaper(
                     offline.page, QUIZ_TARGET, "合成标题", (key, count) -> events.add(key + "=" + count));
-            paper.stageVisual(picks);
-            for (int i = 0; i < picks.size(); i++) paper.select(i, picks.get(i));
+            try (var batch = MoocReviewDocument.readLiveStable(offline.page, (key, count) -> {})) {
+                paper.bind(batch.questions());
+            }
+            for (int i = 0; i < picks.size(); i++) paper.select(i, picks.get(i), () -> {});
             assertTrue(paper.sameSelections(picks));
             assertTrue(events.containsAll(List.of("SELECT_RADIOS=40", "SELECT_CHECKED=10",
                     "SELECT_EMPTY=0", "SELECT_MULTI=0", "SELECT_DIFF=0", "SELECT_MATCH=1")));

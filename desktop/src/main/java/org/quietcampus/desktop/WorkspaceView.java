@@ -137,6 +137,8 @@ final class WorkspaceView {
     private ReadingPane reading;
     private Agenda agenda;
     private WorkspaceSnapshot previous;
+    private WorkspaceCourses.ExerciseUpdate exerciseUpdate;
+    private boolean transientBusyMessage;
     private final Set<SourceKey> recoveryGaps = new java.util.HashSet<>();
     private Page page = Page.TODAY;
     private Optional<SourceKey> source = Optional.empty();
@@ -388,7 +390,11 @@ final class WorkspaceView {
                 newGap |= recoveryGaps.add(entry.key());
             }
         }
-        if (!newGap && before != null && !recheck && before.inbox().equals(data.inbox())
+        // A read-only lookup changes neither the inbox nor the course sync timestamp.
+        var update = services.courses().flatMap(WorkspaceCourses::exerciseUpdate)
+                .filter(event -> data.items().contains(event.item())).orElse(null);
+        boolean exerciseChanged = !java.util.Objects.equals(exerciseUpdate, update);
+        if (!exerciseChanged && !newGap && before != null && !recheck && before.inbox().equals(data.inbox())
                 && before.items().equals(data.items()) && before.tasks().equals(data.tasks())
                 && before.states().equals(data.states()) && before.flags().equals(data.flags())
                 && before.activity().equals(data.activity())
@@ -396,7 +402,12 @@ final class WorkspaceView {
             return;
         }
         this.agenda = agenda;
-        if (refreshing && !busy.get()) {
+        if (exerciseChanged) {
+            exerciseUpdate = update;
+            refreshing = false;
+            if (update == null) clearFeedback();
+            else showExerciseUpdate(update);
+        } else if (refreshing && !busy.get()) {
             refreshStatus();
         }
         hasFlags = !data.flags().isEmpty();
@@ -558,9 +569,16 @@ final class WorkspaceView {
     private void addExercise(VBox rows, SourceHealth course, WorkspaceCourses api, RawItem item) {
         var state = api.exercise(item);
         if (state == WorkspaceCourses.Exercise.UNAVAILABLE) return;
-        if (api.supportsSpoc(item)) {
-            if (state != WorkspaceCourses.Exercise.ELIGIBLE)
-                rows.getChildren().add(paragraph(exerciseText(state), "small"));
+        boolean spoc = api.supportsSpoc(item);
+        boolean eligible = state == WorkspaceCourses.Exercise.ELIGIBLE
+                || state == WorkspaceCourses.Exercise.LOGIN_REQUIRED;
+        if (state == WorkspaceCourses.Exercise.RUNNING && exerciseUpdate != null && exerciseUpdate.item().equals(item))
+            rows.getChildren().add(paragraph(runningText(exerciseUpdate.action()), "small"));
+        else if (state == WorkspaceCourses.Exercise.CHECK_PLATFORM && api.stoppedBeforeDispatch(item))
+            rows.getChildren().add(paragraph(BEFORE_SUBMIT_STOP, "small"));
+        else if (state != WorkspaceCourses.Exercise.ELIGIBLE)
+            rows.getChildren().add(paragraph(exerciseText(state), "small"));
+        if (spoc) {
             String receipt = api.receipt(item);
             if (!receipt.isBlank()) rows.getChildren().add(paragraph(receipt, "small"));
             if (!course.current() || course.activity().paused() || course.activity().syncing()
@@ -575,9 +593,15 @@ final class WorkspaceView {
                 confirm.disableProperty().bind(busy);
                 rows.getChildren().add(confirm);
             }
+            if (api.canRetakeSpoc(item)) {
+                String action = api.stoppedBeforeDispatch(item) ? "继续第二次作答" : "第二次作答";
+                var second = button(action, action + item.title(), "theme",
+                        () -> requestRetake(course, api, item));
+                second.disableProperty().bind(busy);
+                rows.getChildren().add(second);
+            }
             boolean resume = api.canResumeSpoc(item);
-            if ((state == WorkspaceCourses.Exercise.ELIGIBLE
-                    || state == WorkspaceCourses.Exercise.LOGIN_REQUIRED || resume)
+            if ((eligible || resume)
                     && item.progress() != RawItem.Progress.DONE
                     && item.dueAt().filter(clock.instant()::isBefore).isPresent()) {
                 var enroll = button(resume ? "继续自动处理" : "加入自动处理名单", (resume ? "继续自动处理" : "一次性授权") + item.title(), "theme",
@@ -585,16 +609,9 @@ final class WorkspaceView {
                 enroll.disableProperty().bind(busy);
                 rows.getChildren().add(enroll);
             }
-            return;
         }
-        if (state != WorkspaceCourses.Exercise.ELIGIBLE
-                && state != WorkspaceCourses.Exercise.LOGIN_REQUIRED) {
-            rows.getChildren().add(paragraph(exerciseText(state), "small"));
-            return;
-        }
-        if (state == WorkspaceCourses.Exercise.LOGIN_REQUIRED)
-            rows.getChildren().add(paragraph(exerciseText(state), "small"));
-        if (!course.current() || course.activity().paused() || course.activity().syncing()
+        if (!eligible || !api.supportsExpiredPractice(item)
+                || !course.current() || course.activity().paused() || course.activity().syncing()
                 || item.dueAt().filter(clock.instant()::isAfter).isEmpty()) return;
         var authorize = button("加入自动处理名单", "仅允许本次处理" + item.title(), "theme", () -> {
             var accept = new javafx.scene.control.ButtonType("授权一次");
@@ -617,6 +634,26 @@ final class WorkspaceView {
         rows.getChildren().add(authorize);
     }
 
+    private void requestRetake(SourceHealth course, WorkspaceCourses api, RawItem item) {
+        if (!api.canRetakeSpoc(item)) return;
+        boolean draft = api.stoppedBeforeDispatch(item);
+        var accept = new javafx.scene.control.ButtonType(draft ? "授权继续草稿并交卷" : "授权第二次作答并交卷");
+        var dialog = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.CONFIRMATION,
+                api.receipt(item) + "\n这是最后一次计分机会。仅在课程允许 AI 作答和自动提交时授权。"
+                + "\n程序将去标识整题图发给 DeepSeek 深度思考一次，最多 1 元。"
+                + (draft ? "\n只续已有草稿，不重新开考。已有勾选与新答案不符时停止。" : "程序会自动勾选说明页复选框并开始，遇计时就停。")
+                + "回填可能触发保存，交卷一次后核对 SPOC 第二条成绩。",
+                javafx.scene.control.ButtonType.CANCEL, accept);
+        dialog.initOwner(scene.getWindow());
+        dialog.setTitle("确认第二次作答");
+        dialog.setHeaderText(course.name() + "\n" + item.title());
+        dialog.getDialogPane().setPrefWidth(620);
+        if (dialog.showAndWait().orElse(null) == accept)
+            services.runner().query(() -> api.retakeSpoc(item), queued -> {
+                if (!Boolean.TRUE.equals(queued)) message("未启动第二次作答，请核对课程状态。", true);
+            });
+    }
+
     private void requestSpoc(SourceHealth course, WorkspaceCourses api, RawItem item, boolean lookup) {
         String title = lookup ? "只读核对 SPOC 成绩" : "确认自动处理一次";
         String header = course.name() + "\n" + item.title();
@@ -624,7 +661,7 @@ final class WorkspaceView {
                 ? "只查提交记录和成绩，不进卷、不交卷。"
                 : "仅在课程允许 AI 作答和自动提交时授权。本次会计分，可能用掉一次机会。\n"
                 + (api.canResumeSpoc(item) ? "程序会自动处理说明页并开始；仅在本课程允许 AI 作答和自动提交时继续。\n" : "")
-                + "程序只发送 10 张去标识的整题重排截图给 DeepSeek，开启深度思考，费用上限 1 元。\n"
+                + "单选、多选每题发送一张去标识的整题重排图给 DeepSeek，开启深度思考，费用上限 1 元。\n"
                 + "答案完整后自动回填、提交并确认一次，再核对 SPOC 成绩。网页可能自动保存。";
         String action = lookup ? "只查成绩" : "授权一次并自动交卷";
         var saved = api.spocAddress(item);
@@ -695,11 +732,46 @@ final class WorkspaceView {
         });
     }
 
+    private static String runningText(WorkspaceCourses.ExerciseAction action) {
+        return switch (action) {
+            case LOOKUP -> "正在核对 SPOC 成绩";
+            case CONFIRM -> "正在复核 SPOC 提交记录并确认完成";
+            case RETAKE -> "正在处理第二次作答";
+            case RESUME -> "正在继续自动作答";
+            case AUTOMATE -> "正在自动作答";
+        };
+    }
+
+    private static final String BEFORE_SUBMIT_STOP = "回填或提交前检查中断，程序未点击交卷，不会自动重试。";
+
+    private void showExerciseUpdate(WorkspaceCourses.ExerciseUpdate update) {
+        String name = update.item().title() + " · ";
+        var state = update.status();
+        if (state == WorkspaceCourses.Exercise.RUNNING) {
+            message(name + runningText(update.action()), false);
+            feedback.setGraphic(WorkspaceIcon.REFRESH.graphic());
+        } else if (state == WorkspaceCourses.Exercise.CHECK_PLATFORM
+                && services.courses().filter(api -> api.stoppedBeforeDispatch(update.item())).isPresent()) {
+            String lookup = update.action() != WorkspaceCourses.ExerciseAction.LOOKUP ? ""
+                    : update.receiptRead() ? "已核对 SPOC 成绩。" : "未能核对 SPOC 成绩。";
+            message(name + lookup + BEFORE_SUBMIT_STOP, true);
+        } else if (update.action() == WorkspaceCourses.ExerciseAction.LOOKUP) {
+            if (!update.receiptRead()) message(name + "未能核对 SPOC 成绩，请检查登录状态和列表地址。", true);
+            else if (state == WorkspaceCourses.Exercise.CHECK_PLATFORM)
+                message(name + "已读取 SPOC 成绩，尚未确认本次提交。程序不会重试。", true);
+            else if (state == WorkspaceCourses.Exercise.COMPLETED) message(name + exerciseText(state), false);
+            else message(name + "已核对 SPOC 成绩。", false);
+        } else {
+            message(name + exerciseText(state), state != WorkspaceCourses.Exercise.COMPLETED
+                    && state != WorkspaceCourses.Exercise.OWNER_CONFIRMED);
+        }
+    }
+
     static String exerciseText(WorkspaceCourses.Exercise status) {
         return switch (status) {
             case RUNNING -> "正在后台处理，请稍候。";
-            case RECORDED -> "平台已有有效提交记录，本程序不会再次交卷。";
-            case MANUAL -> "自动处理已停止，未交卷。请到官网核对剩余次数、计分规则和独立作答要求。";
+            case RECORDED -> "平台已有有效提交记录。本次只核对了成绩。";
+            case MANUAL -> "自动处理已停止，未交卷。请查看该测验的停止位置。";
             case LOGIN_REQUIRED -> "平台登录已失效，自动处理尚未开始，未作答或交卷。请在专用浏览器重新登录后再发起。";
             case START_PAGE -> "已停在测验说明页，程序未点击开始。请到官网查看作答要求。";
             case PLEDGE -> "页面出现诚信或独立完成声明。程序未作答或交卷，请本人到官网处理。";
@@ -758,6 +830,11 @@ final class WorkspaceView {
         if (value) {
             refreshing = false;
             message("正在处理…", false);
+            transientBusyMessage = true;
+        } else if (transientBusyMessage) {
+            if (exerciseUpdate != null && exerciseUpdate.status() == WorkspaceCourses.Exercise.RUNNING)
+                showExerciseUpdate(exerciseUpdate);
+            else clearFeedback();
         }
     }
 
@@ -806,7 +883,14 @@ final class WorkspaceView {
         }
     }
 
+    private void clearFeedback() {
+        transientBusyMessage = false;
+        feedback.setText("");
+        feedback.setGraphic(null);
+    }
+
     private void message(String text, boolean warning) {
+        transientBusyMessage = false;
         feedback.getStyleClass().remove("warning-text");
         if (warning) {
             feedback.getStyleClass().add("warning-text");

@@ -22,7 +22,8 @@ public final class SpocReceipt {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm")
             .withResolverStyle(ResolverStyle.STRICT);
     private static final Pattern SCORE = Pattern.compile("(\\d{1,5}(?:\\.\\d{1,2})?)分?(?:\\(最终\\))?");
-    private static final Pattern WEEK = Pattern.compile("第([一二三四五六七八九十0-9]+)周单元(?:测试|测验)");
+    private static final Pattern QUIZ = Pattern.compile(
+            "第([1-9][0-9]*|[一二三四五六七八九十][零一二三四五六七八九十百千万亿]*)(周?)[:·、._-]*单元(?:测试|测验)");
 
     public static boolean validAddress(String address) {
         return address != null && address.matches(
@@ -30,31 +31,48 @@ public final class SpocReceipt {
     }
 
     public record Record(int used, int total, Instant minute, BigDecimal points, BigDecimal maximum) {
-        // First attempts only. A later retake or a best-score summary cannot confirm this operation.
         public boolean confirms(int limit, Instant sent, Instant now) {
-            return used == 1 && total == limit && sent != null && !sent.isAfter(now)
+            return confirms(0, limit, sent, now);
+        }
+        public boolean confirms(int previous, int limit, Instant sent, Instant now) {
+            return (previous == 0 || previous == 1 && limit == 2)
+                    && used == previous + 1 && total == limit && sent != null && !sent.isAfter(now)
                     && minute != null && points != null && maximum != null
                     && !minute.isBefore(sent.truncatedTo(ChronoUnit.MINUTES))
                     && !minute.isAfter(now) && !minute.isAfter(sent.plusSeconds(120));
         }
         public String display() {
             if (used == 0) return "SPOC 有效提交 0/" + total;
-            return "SPOC 第 1 次 · " + DATE.format(minute.atZone(CHINA)) + " · "
-                    + points.toPlainString() + "/" + maximum.toPlainString() + " 分 · 有效提交 1/" + total;
+            return "SPOC 第 " + used + " 次 · " + DATE.format(minute.atZone(CHINA)) + " · "
+                    + points.toPlainString() + "/" + maximum.toPlainString() + " 分 · 有效提交 " + used + "/" + total;
         }
         @Override public String toString() { return "SpocReceipt[private]"; }
     }
 
+    public static boolean supportsTitle(String title) {
+        return title != null && quizTitle(title).matches();
+    }
+
+    private static java.util.regex.Matcher quizTitle(String title) {
+        return QUIZ.matcher(java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFKC)
+                .replaceAll("[\\s\\p{Z}]+", ""));
+    }
+
     static Pattern heading(String title) throws InputFailure {
-        var m = WEEK.matcher(java.text.Normalizer.normalize(title, java.text.Normalizer.Form.NFKC)
-                .replaceAll("[\\s\\p{Z}:·、._-]+", ""));
+        require(title != null);
+        var m = quizTitle(title);
         require(m.matches());
         String n = m.group(1);
         int index = "零一二三四五六七八九".indexOf(n);
         if (n.matches("[1-9]")) index = Integer.parseInt(n);
         String week = index > 0 && n.length() == 1
                 ? "[" + index + "零一二三四五六七八九".charAt(index) + (char)('０' + index) + "]" : n;
-        return Pattern.compile("^\\s*第\\s*" + week + "\\s*周[\\s:：·、._-]*单元\\s*(?:测验|测试)\\s*$");
+        if (n.length() > 1 && n.matches("[0-9]+")) {
+            var digits = new StringBuilder();
+            for (char c : n.toCharArray()) digits.append('[').append(c).append((char)('０' + c - '0')).append(']');
+            week = digits.toString();
+        }
+        return Pattern.compile("^\\s*第\\s*" + week + "\\s*" + m.group(2) + "[\\s:：·、._-]*单元\\s*(?:测验|测试)\\s*$");
     }
 
     static Record read(BrowserContext context, String url, String account, String term, RawItem item,
@@ -130,8 +148,8 @@ public final class SpocReceipt {
                 if(used==='0')return rows.length || scores.some(s=>Number(s[1])!==0) ||
                     /20\\d\\d\\/\\d\\d\\/\\d\\d \\d\\d:\\d\\d\\s+\\d+\\.\\d+\\s*(?:\\(最终\\))?\\s*查看/.test(t)
                     ? [] : [used,total];
-                if(headers.length!==1||rows.length!==1||scores.length!==1)return [];
-                return [used,total,...scores[0].slice(1),...rows[0].slice(0,3)];
+                if(headers.length!==1||rows.length!==Number(used)||scores.length!==1)return [];
+                return [used,total,...scores[0].slice(1),...rows.flatMap(a=>a.slice(0,3))];
               }
               return null;
             }
@@ -139,20 +157,31 @@ public final class SpocReceipt {
     }
 
     static Record parse(List<?> data) throws InputFailure {
-        require(data != null && (data.size() == 2 || data.size() == 7));
+        require(data != null && data.size() >= 2);
         try {
             int used = Integer.parseInt((String)data.get(0)), total = Integer.parseInt((String)data.get(1));
             require(total > 0 && total <= 10000);
             if (used == 0 && data.size() == 2) return new Record(0, total, null, null, null);
-            require(used == 1 && data.size() == 7 && "1".equals(data.get(4)));
-            var minute = LocalDateTime.parse((String)data.get(5), DATE).atZone(CHINA).toInstant();
-            var score = SCORE.matcher(((String)data.get(6)).replaceAll("\\s+", ""));
-            require(score.matches());
-            var points = new BigDecimal(score.group(1));
+            require(used >= 1 && used <= total && data.size() == 4 + 3 * used);
             var maximum = new BigDecimal((String)data.get(3));
-            require(points.compareTo(new BigDecimal((String)data.get(2))) == 0
-                    && maximum.signum() > 0 && points.compareTo(maximum) <= 0);
-            return new Record(used, total, minute, points, maximum);
+            require(maximum.signum() > 0);
+            var attempts = new Record[used];
+            var best = BigDecimal.ZERO;
+            for (int i = 4; i < data.size(); i += 3) {
+                int number = Integer.parseInt((String)data.get(i));
+                require(number > 0 && number <= used && attempts[number - 1] == null);
+                var minute = LocalDateTime.parse((String)data.get(i + 1), DATE).atZone(CHINA).toInstant();
+                var score = SCORE.matcher(((String)data.get(i + 2)).replaceAll("\\s+", ""));
+                require(score.matches());
+                var points = new BigDecimal(score.group(1));
+                require(points.compareTo(maximum) <= 0);
+                attempts[number - 1] = new Record(number, total, minute, points, maximum);
+                best = best.max(points);
+            }
+            for (int i = 1; i < used; i++)
+                require(!attempts[i].minute().isBefore(attempts[i - 1].minute()));
+            require(best.compareTo(new BigDecimal((String)data.get(2))) == 0);
+            return attempts[used - 1];
         } catch (RuntimeException bad) {
             throw new InputFailure(InputFailure.Reason.INVALID_DATA);
         }

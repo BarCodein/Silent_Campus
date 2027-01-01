@@ -13,6 +13,13 @@ public interface WorkspaceCourses {
     enum Exercise { UNAVAILABLE, ELIGIBLE, RUNNING, RECORDED, LOGIN_REQUIRED, MANUAL, CHECK_PLATFORM, OWNER_CONFIRMED, COMPLETED,
         START_PAGE, PLEDGE, GRADE, PLEDGE_AND_GRADE }
 
+    enum ExerciseAction { LOOKUP, CONFIRM, RETAKE, RESUME, AUTOMATE }
+    /** Cached independently of the inbox. One request can publish RUNNING and a terminal result. */
+    record ExerciseUpdate(UUID request, RawItem item, ExerciseAction action, Exercise status, boolean receiptRead) {
+        @Override public String toString() { return "ExerciseUpdate[" + action + ", " + status + "]"; }
+    }
+    default Optional<ExerciseUpdate> exerciseUpdate() { return Optional.empty(); }
+
     /** A cached view, safe on the FX thread. */
     default Exercise exercise(RawItem item) { return Exercise.UNAVAILABLE; }
 
@@ -21,10 +28,17 @@ public interface WorkspaceCourses {
         return java.util.concurrent.CompletableFuture.completedStage(false);
     }
     default boolean canResumeSpoc(RawItem item) { return false; }
+    default boolean canRetakeSpoc(RawItem item) { return false; }
+    default CompletionStage<Boolean> retakeSpoc(RawItem item) {
+        return java.util.concurrent.CompletableFuture.completedStage(false);
+    }
     default boolean supportsSpoc(RawItem item) { return false; }
+    /** An earlier no-score exercise may also have a read-only SPOC record. */
+    default boolean supportsExpiredPractice(RawItem item) { return !supportsSpoc(item); }
     /** Cached course setting. A verified list is not an exercise permit. */
     default Optional<String> spocAddress(RawItem item) { return Optional.empty(); }
     default String receipt(RawItem item) { return ""; }
+    default boolean stoppedBeforeDispatch(RawItem item) { return false; }
     /** A lookup must never invoke the solver or the writer. */
     default CompletionStage<Boolean> spocExercise(RawItem item, String listAddress, boolean lookup) {
         return java.util.concurrent.CompletableFuture.completedStage(false);

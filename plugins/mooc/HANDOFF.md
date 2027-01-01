@@ -1,5 +1,12 @@
 # 中国大学 MOOC 与 SPOC 交接
 
+## 第 25 轮 · 动态题数与单多选
+
+- 新测验继续使用 `openGraded → begin → currentQuestions → questionScreenshots`。题序、选项均从 0 开始。每个 `MoocReview.Question` 的第四个参数为 `QuizInput.Kind`，三参构造默认 SINGLE。题数由当前完整题块确定，除历史卷外不设十题要求，单题支持 2 至 26 项。历史 Batch 仍是十题四选的本地比对。
+- `stageSelections(operation, selections, guard)` 接收与题序对应的非空选项集合，单选只能一个。旧 `stageVisual` 仅接单选。校验通过只暂存，`execute` 才写，`receipt` 独立查分。每个选项变化前检查授权和当前勾选，按组读回。已恢复且与目标一致的选择不重复点击。READ_BACK 按题计，SELECT_CHECKED 按实际勾选计，不能混用。
+- 现场能力边界为可见题块、单个选项字段及原生 radio 或 checkbox。多选还须有明确可见多选题标记。读取和写入共享同一组定位，校验顺序、文本、控件和题型；多余控件、分页、题数不符或重排后定位失效时停下。LIVE_FAILED_ROW 从 0 开始，LIVE_BLOCKER 的 2、7、8 分别提示控件映射、声明题数、题型或内容不支持。读取超时另查 REVIEW_TIMEOUT_*。
+- `SpocReceipt.supportsTitle` 与查分共用标题规则，分别支持“第 N 周单元”和“第 N 单元”下的测验或测试，不凭标题推导授权。保留旧周次入口、任务键、所属课期、同一行成绩、首次提交检查点与未知不重交语义。没有真实多选实测。[分线验收](../../docs/agents/round25/agent-b/REPORT.md)。
+
 第 24 轮 A 在 B 停写后复核了普通作答页已选项的检查时机。首次读取前和回填前由 `MoocExercisePaper.verifyDocument` 检查原有勾选，无需依赖页面出现进度文案。显式恢复保持独立，本轮未实站作答。最终摘要与增量验证见[集成验收](../../docs/agents/round24/agent-a/REPORT.md)。
 
 ## 第 24 轮 · 统一新任务和续答执行

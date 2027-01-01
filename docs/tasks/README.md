@@ -1,5 +1,7 @@
 # 开发任务索引
 
+**[第 25 轮 · 已归档](../agents/round25/README.md)**　[验收结果](../agents/round25/agent-a/REPORT.md) · [接口与归属](../agents/round25/DELIVERY.md) · [MOOC 控件](../agents/round25/agent-b/REPORT.md) · [整题截图](../agents/round25/agent-c/REPORT.md) · [主观作业](../agents/round25/agent-d/REPORT.md) · [手写导出](../agents/round25/agent-e/REPORT.md)。第四周原草稿无头续答与回执核验通过，新卷首次无头作答待验。
+
 **[第一阶段 · 第 24 轮已暂停](../agents/round24/README.md)**　[验收记录](../agents/round24/agent-a/REPORT.md)涵盖 SPOC 配对、执行统一与重启恢复。新任务无头提交仍待现场验证。[五线任务与验收](../agents/round24/ACCEPTANCE.md) · [接口与归属](../agents/round24/DELIVERY.md)。
 
 **第五、六周 · 正式集成**　[第五周现场对照](../agents/round22/REPORT.md) · [第六周有头续跑](../../app/HANDOFF.md) · [SPOC 回执核对](../../plugins/mooc/HANDOFF.md)。第六周诊断入口已完成实站提交与独立核验，主程序原操作仍待核对。正式入口全新任务的无头闭环待验。

@@ -195,12 +195,14 @@ final class StudyWindow {
     void dispose() {
         if (disposed) return;
         disposed = true;
+        paper.cancelHandwriting();
         worker.shutdownNow();
         if (window.isShowing()) window.hide();
     }
 
     /** Withdraw a stale sheet immediately without discarding edits to the local notebook. */
     void invalidateCourse() {
+        paper.cancelHandwriting();
         if (!dirty) {
             dispose();
             return;
@@ -415,5 +417,6 @@ final class StudyWindow {
 
     Optional<WorkspaceStudy.CourseQuiz> course() { return course; }
     Optional<StudyAssistant> assistant() { return course.isPresent() ? Optional.empty() : study.assistant(); }
+    Optional<StudyHandwriting> handwriting() { return study.handwriting(); }
     Stage stage() { return window; }
 }
