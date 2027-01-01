@@ -1,5 +1,12 @@
 # 中国大学 MOOC 与 SPOC 交接
 
+## 第六周 · 门禁移除、图片稳定性放宽与实站提交
+
+- `176f744`、`43c94f4`：`MoocExercise.currentQuestions` 不再要求后续读取与模型输入前的暂存题面完全相等；文本、选项数量和图片部件差异只记计数，不再阻断。`openGradedRecoveryDryRun` 仍可在全部校验后强制停机。
+- `0ff275b`：SPOC 列表明细展开等待由 6 秒调整为 12 秒，避免慢响应时在只读前置检查超时。
+- `30fdaca`：`MoocReviewDocument.readLiveStable` 的同一次读取双采样改为比较题号、文本和部件结构，图片 PNG 字节不同不再阻断，只记录 `REVIEW_IMAGE_BYTES_CHANGED_ROWS`。文本变化仍抛出 `INVALID_DATA`。新增离线用例覆盖两条分支。
+- 实站结果：同一作答进入时已有 9 个勾选；10 题回填后复读出现 4 题 8 个图片部件字节变化，记录后继续；最终 10 个选项一致，提交按钮只有一个且可用，提交和确认各点击一次，平台回执确认有效提交 1/2，独立只读复查仍为 1/2。诊断记录 `diagnostic/23/sixth-complete-4` 为 `CONFIRMED`。详见[应用交接](../../app/HANDOFF.md)。
+
 ## 第六周 · 提交前断点诊断
 
 - `4d5c2db` 新增预提交逐项计数事件与诊断停机：`MoocExercisePaper.sameSelections` 输出 `SELECT_*`（含首题序号，不含选项内容）；`MoocExercise.execute` 输出逐项校验与阶段事件，失败时输出 `WRITE_STOP_PHASE_*`。`openGradedRecoveryDryRun` 在全部校验通过后、提交检查点之前停机，且不会点击提交。新增断言确认停机时检查点为 0、提交为 0。
