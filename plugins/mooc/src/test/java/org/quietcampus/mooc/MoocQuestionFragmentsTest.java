@@ -469,6 +469,53 @@ class MoocQuestionFragmentsTest {
         }
     }
 
+    @Test void liveStabilityAllowsImageByteChangesButStillRejectsTextChanges() throws Exception {
+        var first = pixelPng(0xffffffff);
+        var second = pixelPng(0xff000000);
+        var image = "<img width=3 height=3 src=\"" + first + "\">";
+        var html = new StringBuilder("<h1>合成标题</h1>");
+        for (int i = 0; i < 10; i++) {
+            html.append("<section><div class=\"j-title j-richTxt\">合成题目").append(i)
+                    .append(i == 0 ? image : "").append("</div><ul>");
+            for (String option : List.of("甲", "乙", "丙", "丁"))
+                html.append("<li><label><input type=radio name=q").append(i)
+                        .append("><span class=f-richEditorText>").append(option).append("</span></label></li>");
+            html.append("</ul></section>");
+        }
+        var events = new ArrayList<String>();
+        try (var offline = new OfflinePage(html.toString())) {
+            var batch = MoocReviewDocument.readLiveStable(offline.page, (key, value) -> {
+                events.add(key + "=" + value);
+                if ("LIVE_PNG".equals(key)) {
+                    offline.page.locator("img").evaluate("(e, src) => { e.src = src; }", second);
+                    offline.page.waitForCondition(() -> Boolean.TRUE.equals(
+                                    offline.page.locator("img").evaluate("e => e.complete && e.naturalWidth > 0")),
+                            new Page.WaitForConditionOptions().setTimeout(3000));
+                }
+            });
+            try (batch) {
+                assertEquals(10, batch.questions().size());
+            }
+            assertTrue(events.contains("REVIEW_IMAGE_BYTES_CHANGED_ROWS=1"), events::toString);
+            assertTrue(events.contains("LIVE_MATCHED=10"), events::toString);
+            assertFalse(events.contains("REVIEW_CHANGED_ROW=0"), events::toString);
+        }
+        events.clear();
+        try (var offline = new OfflinePage(html.toString())) {
+            var stopped = assertThrows(InputFailure.class, () -> MoocReviewDocument.readLiveStable(
+                    offline.page, (key, value) -> {
+                        events.add(key + "=" + value);
+                        if ("LIVE_PNG".equals(key))
+                            offline.page.locator(".j-title.j-richTxt").first()
+                                    .evaluate("e => e.textContent = '合成题目0改'");
+                    }));
+            assertEquals(INVALID_DATA, stopped.reason());
+            assertTrue(events.contains("REVIEW_CHANGED_ROW=0"), events::toString);
+            assertTrue(events.contains("REVIEW_CHANGED_FIELD=0"), events::toString);
+            assertFalse(events.contains("LIVE_MATCHED=10"), events::toString);
+        }
+    }
+
     @Test void selectionDiagnosticsReportOnlyCountsAndQuestionIndex() throws Exception {
         var html = new StringBuilder();
         for (int i = 0; i < 10; i++) {
@@ -758,5 +805,13 @@ class MoocQuestionFragmentsTest {
         @Override public void close() {
             context.close();
         }
+    }
+
+    private static String pixelPng(int rgb) throws Exception {
+        var image = new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(0, 0, rgb);
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", out);
+        return "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(out.toByteArray());
     }
 }

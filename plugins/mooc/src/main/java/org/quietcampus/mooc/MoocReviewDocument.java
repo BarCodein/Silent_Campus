@@ -402,16 +402,46 @@ final class MoocReviewDocument {
             }
             var questions = collectLive(document, log, true);
             var repeated = collectLive(document, log, false);
-            for (int i = 0; i < 10; i++)
+            int imageOnlyChanges = 0;
+            for (int i = 0; i < 10; i++) {
                 if (!questions.get(i).equals(repeated.get(i))) {
-                    log.accept("REVIEW_CHANGED_ROW", i);
-                    throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+                    if (!sameStructure(questions.get(i), repeated.get(i))) {
+                        log.accept("REVIEW_CHANGED_ROW", i);
+                        if (!sameStructure(questions.get(i).prompt(), repeated.get(i).prompt()))
+                            log.accept("REVIEW_CHANGED_FIELD", 0);
+                        for (int k = 0; k < 4; k++)
+                            if (!sameStructure(questions.get(i).choices().get(k), repeated.get(i).choices().get(k)))
+                                log.accept("REVIEW_CHANGED_FIELD", k + 1);
+                        throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+                    }
+                    imageOnlyChanges++;
                 }
+            }
+            if (imageOnlyChanges > 0) log.accept("REVIEW_IMAGE_BYTES_CHANGED_ROWS", imageOnlyChanges);
             log.accept("LIVE_MATCHED", questions.size());
             return new Batch(questions, new byte[10]);
         } finally {
             document.dispose();
         }
+    }
+
+    private static boolean sameStructure(Question first, Question second) {
+        if (first.index() != second.index()
+                || !sameStructure(first.prompt(), second.prompt())
+                || first.choices().size() != second.choices().size()) return false;
+        for (int k = 0; k < first.choices().size(); k++)
+            if (!sameStructure(first.choices().get(k), second.choices().get(k))) return false;
+        return true;
+    }
+
+    private static boolean sameStructure(List<Part> first, List<Part> second) {
+        if (first.size() != second.size()) return false;
+        for (int i = 0; i < first.size(); i++) {
+            boolean image = first.get(i).text().isEmpty();
+            if (image != second.get(i).text().isEmpty()) return false;
+            if (!image && !first.get(i).text().equals(second.get(i).text())) return false;
+        }
+        return true;
     }
 
     private static List<Question> collectLive(JSHandle document, BiConsumer<String,Integer> log, boolean initial)
