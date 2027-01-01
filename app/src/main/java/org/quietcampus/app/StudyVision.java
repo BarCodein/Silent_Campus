@@ -24,9 +24,11 @@ final class StudyVision {
     // Keep only the answer shape in the decoder, not the original images or option text.
     record Field(Kind kind, int choices) {
         String check(String letters) {
-            if (letters.isEmpty() || letters.length() > choices
-                    || kind == Kind.SINGLE && letters.length() != 1) throw invalid();
-            char[] sorted = letters.toCharArray();
+            char[] sorted = letters.strip().toCharArray();
+            if (sorted.length == 0 || sorted.length > choices || kind == Kind.SINGLE && sorted.length != 1)
+                throw invalid();
+            for (int i = 0; i < sorted.length; i++)
+                if (sorted[i] >= 'a' && sorted[i] <= 'z') sorted[i] -= 'a' - 'A';
             Arrays.sort(sorted);
             for (int i = 0; i < sorted.length; i++) {
                 if (sorted[i] < 'A' || sorted[i] >= 'A' + choices

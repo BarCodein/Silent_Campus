@@ -36,6 +36,10 @@ class StudyVisionTest {
         assertEquals(List.of(3, 4, 5), live.fields().stream().map(StudyVision.Field::choices).toList());
         assertEquals(Map.of(0, "B", 1, "AC", 2, "E"),
                 live.decode("{\"Q1\":\"B\",\"Q2\":\"AC\",\"Q3\":\"E\"}"));
+        assertEquals(Map.of(0, "B", 1, "AC", 2, "E"),
+                live.decode("{\"Q1\":\" b \",\"Q2\":\"cA\",\"Q3\":\"e\"}"));
+        assertThrows(IllegalArgumentException.class,
+                () -> live.decode("{\"Q1\":\"B\",\"Q2\":\"aA\",\"Q3\":\"E\"}"));
     }
 
     @Test void sharedShapeStillRejectsWrongQuestionOrder() throws Exception {
