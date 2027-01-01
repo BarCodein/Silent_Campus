@@ -76,6 +76,7 @@ final class PersonalHost implements WorkspaceHost {
     private final PracticeExtensions extensions;
     private final Set<SourceKey> sources;
     private final CourseActions courseActions;
+    private final Object exerciseWork = new Object();
     private volatile Set<SourceKey> enabledCourses = Set.of();
     private final java.util.concurrent.ExecutorService previews = Executors.newFixedThreadPool(2,
             Thread.ofPlatform().daemon().name("quietcampus-preview-", 0).factory());
@@ -119,7 +120,10 @@ final class PersonalHost implements WorkspaceHost {
             if (disabled) paused.add(source);
             sync.setEnabled(source, !disabled);
         }
-        if (courseActions != null) addCourses(sync.teaching().labels());
+        if (courseActions != null) {
+            addCourses(sync.teaching().labels());
+            courseActions.restoreCompletions();
+        }
         if (sync.practice()) {
             if (optedIn(COURSE_OPT_IN)) addCourses(sync.courses().basic());
             sync.courses().options().forEach((id, option) -> {
@@ -458,6 +462,7 @@ final class PersonalHost implements WorkspaceHost {
         private record PairedRow(Exercise state, String receipt, boolean resumable,
                                  boolean confirmable, String address) {}
         private volatile Map<RawItem, PairedRow> linked = Map.of();
+        private volatile Optional<String> pairedList = Optional.empty();
 
         private void updateLinked(RawItem item, Exercise status, String receipt) {
             updateLinked(item, status, receipt, false, "");
@@ -472,6 +477,9 @@ final class PersonalHost implements WorkspaceHost {
         }
 
         @Override public boolean supportsSpoc(RawItem item) { return linked.containsKey(item); }
+        @Override public Optional<String> spocAddress(RawItem item) {
+            return supportsSpoc(item) ? pairedList : Optional.empty();
+        }
         @Override public boolean canResumeSpoc(RawItem item) {
             var row = linked.get(item);
             return row != null && row.resumable();
@@ -512,8 +520,18 @@ final class PersonalHost implements WorkspaceHost {
             return source.equals(mooc) && (ownerRequest != null || exerciseRequest != null);
         }
 
+        void restoreCompletions() {
+            if (!teaching.hasPublicExercise()) return;
+            for (var item : db.inbox().items(mooc)) {
+                if (MoocDelegation.paired(item) && (ExerciseClosure.find(db, item).isPresent()
+                        || history.previous(item).orElse(null) == MoocDelegation.Result.COMPLETED))
+                    timeline.restoreExercise(item);
+            }
+        }
+
         void observeExercise(List<RawItem> items) {
             if (exerciseRequest != null) return;
+            pairedList = teaching.hasPublicExercise() ? SpocPairing.address(db) : Optional.empty();
             var next = new HashMap<RawItem,PairedRow>();
             if (teaching.hasPublicExercise()) {
                 for (var item : items) {
@@ -612,18 +630,23 @@ final class PersonalHost implements WorkspaceHost {
                     if (confirm && !canConfirmSpoc(item)) return false;
                     if (!lookup && ExerciseClosure.find(db, item).isPresent()) return false;
                     if (!lookup && ((!resume && ((prior != Exercise.ELIGIBLE
-                                    && prior != Exercise.LOGIN_REQUIRED) || history.previous(item).isPresent()))
+                                    && prior != Exercise.LOGIN_REQUIRED) || !history.unstarted(item)))
                             || (paired ? item.progress() == RawItem.Progress.DONE
                                 || !clock.instant().isBefore(item.dueAt().orElseThrow())
                                 : !clock.instant().isAfter(item.dueAt().orElseThrow())))) return false;
+                    if (paired && (!lookup || prior == Exercise.CHECK_PLATFORM))
+                        task.ifPresent(expected -> timeline.linkExercise(item, expected));
                     exerciseRequest = id;
                     if (paired) updateLinked(item, Exercise.RUNNING, "");
                     else exerciseRow = new ExerciseRow(item, Exercise.RUNNING);
                 }
                 CompletableFuture.supplyAsync(() -> {
                     try {
-                        return teaching.exercise(item, permit, () -> !closing && id.equals(exerciseRequest)
-                                && task.map(t -> db.tasks().find(t.task().id()).filter(t::equals).isPresent()).orElse(true));
+                        synchronized (exerciseWork) {
+                            if (closing || !id.equals(exerciseRequest)) return null;
+                            return teaching.exercise(item, permit, () -> !closing && id.equals(exerciseRequest)
+                                    && task.map(t -> db.tasks().find(t.task().id()).filter(t::equals).isPresent()).orElse(true));
+                        }
                     } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         return null;
@@ -650,7 +673,11 @@ final class PersonalHost implements WorkspaceHost {
                     }
                     String details = decision != null ? decision.receipt() : "";
                     if (lookup && details.isEmpty()) details = "未能核对 SPOC 成绩，请检查列表地址和登录状态。";
-                    if (paired) updateLinked(item, status, details, nowConfirmable, nextAddress);
+                    // A failed read-only preflight never consumed a grant or entered a paper.
+                    if (paired && !lookup && status == Exercise.MANUAL && history.unstarted(item)) {
+                        if (details.isBlank()) details = "尚未进入测验，可检查登录或模型配置后重新授权。";
+                        updateLinked(item, Exercise.ELIGIBLE, details);
+                    } else if (paired) updateLinked(item, status, details, nowConfirmable, nextAddress);
                     else exerciseRow = new ExerciseRow(item, status);
                     if (status == Exercise.COMPLETED && decision != null && decision.newReport())
                         task.ifPresent(timeline::completeExercise);
@@ -779,6 +806,8 @@ final class PersonalHost implements WorkspaceHost {
                     exerciseRequest = null;
                     exerciseRow = null;
                     thirdWeekHistory = null;
+                    linked = Map.of();
+                    pairedList = Optional.empty();
                 }
                 requests.cancelSource(source);
             }
@@ -1008,8 +1037,11 @@ final class PersonalHost implements WorkspaceHost {
                 if (courseActions != null) courseActions.cancelAll();
                 previews.shutdownNow();
                 cleanup = CompletableFuture.runAsync(() -> {
-                    try (db; focus; sync; extensions) {
-                        reminders.release();
+                    // Allow an interrupted browser operation to finish recording its outcome before db.close().
+                    synchronized (exerciseWork) {
+                        try (db; focus; sync; extensions) {
+                            reminders.release();
+                        }
                     }
                 }, worker);
                 worker.shutdown();

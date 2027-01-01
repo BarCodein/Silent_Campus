@@ -1,0 +1,11 @@
+# DPSK D · MOOC 自动处理内部拦截静态审查 · 运行记录
+
+- **STARTED　2027-01-01 22:38:51 北京时间。** 已核 `docs/agents/round24/README.md` 独立行 `STATE=RUNNING`；主仓 `git rev-parse HEAD`=`BASE`=`62f8289e4e3690244a50df23d0bd6ddfa8248802`。开工 `git status --short` 显示已有 `AGENTS.md`、`docs/tasks/README.md` 修改及未跟踪 `docs/agents/round24/`、`docs/architecture/source-guide.md`、`人类日志.txt`；全部保留，未读取 `人类日志.txt`，不清理、不暂存、不提交。目标源码文件相对 HEAD 无本地修改。本线只写 `target-round24/D/run-NNN/` 新目录和本 REPORT，只做源码/文档静态审查，不启动应用、浏览器、构建或测试，不联网、不访问真实课程/账号/个人库/旧现场资料，不写平台、不调用模型、不派生代理。首交前发现优先按“是否仍会阻止正常执行”排序；所有结论须能回指 HEAD 中方法或调用点，已修复项与历史路径分列。
+
+- **FIRST_DELIVERY　2027-01-01 22:49 北京时间。** 交付 [`priority.md`](../../../target-round24/D/run-001/priority.md)，20,736 字节，SHA-256 `b316cc40dfdd08ddf1ea846c31ebe10167868caf6a1ac5b685788d9e2a7298d8`。列出六项，P0 两项为预留后未提交失败无再次授权入口、普通路径拒绝程序自填产生的“已作答 N”；P1 四项为固定 10 题能力边界、慢响应剩余 6 秒/5 秒短尾、回执已确认后退出不补本地任务、题面门禁移除过宽。交付前复核 `STATE=RUNNING`、HEAD 与 BASE 一致。开工后其他线已并行修改关键源码并新增 SPOC 配对文件；报告所有结论仍只取 BASE，不把工作树改动算作基线修复，也不覆盖这些改动。
+
+- **FIRST_DELIVERY_ADDENDUM　2027-01-01 22:49 北京时间。** 交付 [`priority-addendum.md`](../../../target-round24/D/run-001/priority-addendum.md)，4,787 字节，SHA-256 `212b118efaf9fb292ba4e450aad9f16115aadcec430b975dad91170ec6cc4720`。发现人工确认收口后，界面仍提供的只读 SPOC 核对若命中同一首份记录和原检查点，会把原 `UNKNOWN`/`PENDING` 自动操作日志转为 `CONFIRMED`，并重新走 `COMPLETED` 报告，违反“旧日志保持 UNKNOWN、原自动操作结果仍未知”的已声明语义。BASE 的 `observeReceipt` 未检查 `ExerciseClosure`，现有测试也没有收口后再核对的序列。建议 A 在旧记录人工收口前修正；已交付首件文件未改动。复核时 STATE=RUNNING、HEAD=BASE。
+
+- **AUDIT_DELIVERY　2027-01-01 22:51 北京时间。** 交付 [`audit.md`](../../../target-round24/D/run-001/audit.md)，34,056 字节，SHA-256 `057ace77a60e10647fda066a4a94c7f62bdcddc6a70e84794e0a72acffa434da`。含正式入口到回执/本地更新的 BASE 调用链、19 项分类矩阵（删除/合并/改日志/保留/待证、责任线和最小回归）、不应报成当前阻塞的已修/历史项、待证平台事实、修复依赖顺序和纯静态复现命令。未发现应无条件整项删除的安全保护；建议优先处理人工收口守卫、普通路径自我进度、跨模型调用题面结构、受控恢复与本地任务对账。
+- **FINAL　2027-01-01 22:51 北京时间。** 实耗约 12 分 14 秒（STARTED 22:38:51 起）。输入为 BASE `62f8289e4e3690244a50df23d0bd6ddfa8248802`，关键证据均用 `git show BASE:<path>` 和 `git grep BASE` 静态核对；最终 `STATE=RUNNING`、`git rev-parse HEAD` 仍等于 BASE。只写了本线 REPORT 与 `target-round24/D/run-001/` 下三份文档，未改源码、测试、构建配置、历史轮次或他人文件；未暂存、提交、推送。没有运行应用、浏览器、构建或测试，没有联网、读取 `人类日志.txt`、访问账号/个人库/实站或调用模型，故所有平台表现、实际延迟、新任务题数及人工收口后的界面表现均为未验，测试建议不是测试结果。工作树最终仍有其他线修改及 SPOC 配对新增文件，全部保留。
+- **STOPPED　2027-01-01 22:51 北京时间。** 本线交付完成并停写，后续仅由 A 按 BASE 与冻结版本增量验收，不以本报告直接删除或改写任何源码。

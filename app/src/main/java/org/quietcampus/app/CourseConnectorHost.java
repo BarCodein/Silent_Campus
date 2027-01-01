@@ -337,7 +337,8 @@ final class CourseConnectorHost implements AutoCloseable {
             var before = db.metadataBatch(Set.of(slot.metadata()));
             if (!before.values().isEmpty()) throw new IllegalStateException("Binding already exists");
             db.updateMetadata(before.version(), Map.of(slot.metadata(),
-                    String.join("\n", match.accountLabel(), match.course(), match.group())), Set.of());
+                    String.join("\n", match.accountLabel(), match.course(), match.group())),
+                    slot == Slot.PUBLIC ? Set.of(SpocPairing.KEY) : Set.of());
         });
         return new Approval(Map.of(slot.source, slot.title(match)), choice.list());
     }

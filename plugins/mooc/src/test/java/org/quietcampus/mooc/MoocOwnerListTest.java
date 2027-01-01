@@ -437,6 +437,7 @@ class MoocOwnerListTest {
             paper.append("</ul></section>");
         }
         paper.append("""
+                <p id="progress"></p>
                 <button onclick="document.querySelector('dialog').showModal()">提交答案</button>
                 <dialog>确认提交答案吗？<button onclick="fetch('/accept');this.parentNode.close()">确定</button></dialog>
                 """);
@@ -445,7 +446,9 @@ class MoocOwnerListTest {
                 .append("<label><input type=checkbox id=pledge>我已阅读并独立完成</label>")
                 .append("<button id=start>开始测验</button>")
                 .append("<template id=paper>").append(paper).append("</template>")
-                .append("<script>document.getElementById('start').onclick=()=>{window.starts++;document.body.innerHTML=document.getElementById('paper').innerHTML;};</script>");
+                .append("<script>document.getElementById('start').onclick=()=>{window.starts++;document.body.innerHTML=document.getElementById('paper').innerHTML;"
+                        + "document.body.onchange=()=>document.getElementById('progress').textContent='已作答'+"
+                        + "document.querySelectorAll('input:checked').length;};</script>");
         MoocBrowser.Replay replay = route -> {
             String url = route.request().url();
             String body;
@@ -467,6 +470,9 @@ class MoocOwnerListTest {
         };
         try (var session = MoocExercise.openGraded(context, item, (k,v) -> recording.add(k+"="+v), list,
                 (sent,total) -> recording.add("checkpoint="+total), replay)) {
+            assertThrows(InputFailure.class, () -> MoocExercise.openGraded(context, item, (k,v) -> {},
+                    list, (sent,total) -> {}, replay));
+            assertThrows(InputFailure.class, () -> MoocConnector.acquire(profile));
             session.begin(() -> {});
             assertTrue(recording.containsAll(List.of("GRADED_INTRO_START_PAGE=1",
                     "GRADED_START_CHECKBOXES=1", "GRADED_START_BOX_CLICK=1",
@@ -492,6 +498,8 @@ class MoocOwnerListTest {
             assertEquals(1, Collections.frequency(recording, "SUBMIT_CONFIRM_CLICK=1"));
             assertTrue(session.verifiedReceipt().orElseThrow().display().contains("35.00/50.00"));
         }
+        MoocConnector.acquire(profile);
+        MoocConnector.release(profile);
     }
 
     @Test void gradedDryRunHoldsAfterPostFillSnapshotChangeWithoutCheckpointOrClick() throws Exception {
@@ -513,15 +521,18 @@ class MoocOwnerListTest {
         var recording = new ArrayList<String>();
         var checkpoints = new java.util.concurrent.atomic.AtomicInteger();
         var submissions = new java.util.concurrent.atomic.AtomicInteger();
+        String first = MoocQuestionFragmentsTest.pixelPng(0xffffffff);
+        String second = MoocQuestionFragmentsTest.pixelPng(0xff000000);
         var paper = new StringBuilder("<h1>第5周单元测试</h1>");
         for (int i = 0; i < 10; i++) {
-            paper.append("<section><div class='j-title j-richTxt'>合成题").append(i).append("</div><ul>");
+            paper.append("<section><div class='j-title j-richTxt'>合成题").append(i)
+                    .append(i == 0 ? "<img width=3 height=3 src='" + first + "'>" : "").append("</div><ul>");
             String mutation = i == 9
-                    ? " onchange=\"document.querySelector('.j-title.j-richTxt').textContent='合成题0改'\""
+                    ? " onchange=\"document.querySelector('img').src='" + second + "'\""
                     : "";
             for (String choice : List.of("甲", "乙", "丙", "丁"))
                 paper.append("<li><input type=radio name=r").append(i)
-                        .append(mutation)
+                        .append(i == 0 && choice.equals("乙") ? " checked" : "").append(mutation)
                         .append("><span class=f-richEditorText>").append(choice).append("</span></li>");
             paper.append("</ul></section>");
         }
@@ -531,7 +542,7 @@ class MoocOwnerListTest {
         var start = new StringBuilder("<script>window.webUser={id:1};window.starts=0</script>")
                 .append("<h1>第5周单元测试</h1><p>本人承诺独立完成</p>")
                 .append("<label><input type=checkbox id=pledge>我已阅读并独立完成</label>")
-                .append("<button id=start>开始测验</button>")
+                .append("<button id=start>继续测验</button>")
                 .append("<template id=paper>").append(paper).append("</template>")
                 .append("<script>document.getElementById('start').onclick=()=>{window.starts++;document.body.innerHTML=document.getElementById('paper').innerHTML;};</script>");
         MoocBrowser.Replay replay = route -> {
@@ -553,14 +564,14 @@ class MoocOwnerListTest {
             }
             route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody(body));
         };
-        try (var session = MoocExercise.openGraded(context, item, (key, value) -> recording.add(key + "=" + value),
+        try (var session = MoocExercise.openGradedRecoveryDryRun(context, item, (key, value) -> recording.add(key + "=" + value),
                 list, (sent, total) -> checkpoints.incrementAndGet(), replay)) {
             session.begin(() -> {});
             assertEquals(10, session.currentQuestions().size());
             var operation = UUID.randomUUID();
             var request = new ActionOutput.Request(operation, item.key(), "mooc.quiz.submit", Map.of());
             session.stageVisual(operation, Collections.nCopies(10, 0), () -> {});
-            session.holdBeforeSubmitForDiagnostic();
+            assertTrue(recording.contains("GRADED_RECOVERY_CHECKED=1"), recording::toString);
             assertEquals(ActionOutput.Outcome.UNKNOWN, session.execute(request));
             assertTrue(recording.contains("PRESUBMIT_DRY_RUN_HELD=1"), recording::toString);
             assertTrue(recording.contains("PRESUBMIT_DISPATCH_SELECTIONS_OK=1"), recording::toString);
@@ -568,7 +579,7 @@ class MoocOwnerListTest {
             assertTrue(recording.contains("PRESUBMIT_WRITE_OK=1"), recording::toString);
             assertTrue(recording.contains("GRADED_QUESTIONS_CHANGED=1"), recording::toString);
             assertTrue(recording.contains("GRADED_QUESTIONS_PROMPTS_CHANGED=1"), recording::toString);
-            assertTrue(recording.contains("GRADED_QUESTIONS_TEXT_PARTS_CHANGED=1"), recording::toString);
+            assertTrue(recording.contains("GRADED_QUESTIONS_IMAGE_PARTS_CHANGED=1"), recording::toString);
             assertTrue(recording.contains("GRADED_QUESTIONS_MATCH=0"), recording::toString);
             assertTrue(recording.contains("GRADED_QUESTIONS_UNBLOCKED_CHANGED=1"), recording::toString);
             assertFalse(recording.contains("WRITE_STOP=1"), recording::toString);

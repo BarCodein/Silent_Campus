@@ -425,7 +425,7 @@ final class MoocReviewDocument {
         }
     }
 
-    private static boolean sameStructure(Question first, Question second) {
+    static boolean sameStructure(Question first, Question second) {
         if (first.index() != second.index()
                 || !sameStructure(first.prompt(), second.prompt())
                 || first.choices().size() != second.choices().size()) return false;

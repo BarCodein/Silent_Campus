@@ -33,8 +33,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     private final RawItem selected;
     private enum Mode { GRADED, SECOND_ATTEMPT, THIRD_STATUS, FOURTH_STATUS, THIRD_ATTEMPT, FOURTH_ATTEMPT, OWNER_CLICK }
     private final Mode mode;
-    private String spoc;
-    private java.util.function.BiConsumer<Instant,Integer> checkpoint;
+    private final String spoc;
+    private final BiConsumer<Instant,Integer> checkpoint;
     private SpocReceipt.Record verifiedReceipt;
     private List<MoocReview.Question> stagedQuestions;
 
@@ -49,7 +49,14 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     /** Optional manual login handoff before any directory or grade observation. */
     public static SpocReceipt.Record lookup(Context context, RawItem selected, String address,
             java.util.function.BooleanSupplier confirmHome) throws InputFailure, InterruptedException {
-        require(context.bindings().size() == 1 && SpocReceipt.validAddress(address));
+        return lookup(context, selected, address, confirmHome, (key, value) -> {});
+    }
+
+    /** The same read-only lookup, with anonymous progress events from the bound browser. */
+    public static SpocReceipt.Record lookup(Context context, RawItem selected, String address,
+            java.util.function.BooleanSupplier confirmHome, BiConsumer<String,Integer> log)
+            throws InputFailure, InterruptedException {
+        require(log != null && context.bindings().size() == 1 && SpocReceipt.validAddress(address));
         var b = context.bindings().getFirst();
         require(b.source().equals(SOURCE) && b.section().equals("mooc") && b.course().contains("近代物理")
                 && b.access().contains(Access.TASKS) && selected.key().source().equals(SOURCE)
@@ -57,6 +64,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         SpocReceipt.heading(selected.title());
         acquire(context.profile());
         try (var browser = confirmHome == null ? MoocBrowser.restore(null) : MoocBrowser.assistedRestore(confirmHome)) {
+            browser.diagnostics(log);
             browser.exerciseList(context, b);
             return browser.spocRecord(b, selected, address);
         } finally {
@@ -72,15 +80,13 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     static MoocExercise openGraded(Context context, RawItem selected, BiConsumer<String,Integer> log,
             String address, BiConsumer<Instant,Integer> checkpoint, MoocBrowser.Replay replay)
             throws InputFailure, InterruptedException {
-        require(SpocReceipt.validAddress(address) && checkpoint != null);
-        return open(context, selected, log, replay, false, false, false, false, address, checkpoint);
+        return open(context, selected, log, replay, new Opening(Mode.GRADED, false, false, false), address, checkpoint);
     }
 
-    /** Visible grant for an interrupted SPOC attempt; start pages are handled by the authorized run. */
+    /** Same fresh attempt as openGraded, with a visible window. */
     public static MoocExercise openSupervised(Context context, RawItem selected, BiConsumer<String,Integer> log,
             String address, BiConsumer<Instant,Integer> checkpoint) throws InputFailure, InterruptedException {
-        require(SpocReceipt.validAddress(address) && checkpoint != null);
-        return open(context, selected, log, null, false, false, true, false, address, checkpoint);
+        return open(context, selected, log, null, new Opening(Mode.GRADED, true, false, false), address, checkpoint);
     }
 
     /**
@@ -90,10 +96,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     public static MoocExercise openGradedRecovery(Context context, RawItem selected,
             BiConsumer<String,Integer> log, String address, BiConsumer<Instant,Integer> checkpoint)
             throws InputFailure, InterruptedException {
-        require(SpocReceipt.validAddress(address) && checkpoint != null);
-        var session = openSupervised(context, selected, log, address, checkpoint);
-        session.resumeActive = true;
-        return session;
+        return open(context, selected, log, null, new Opening(Mode.GRADED, true, true, false), address, checkpoint);
     }
 
     /**
@@ -103,14 +106,17 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     public static MoocExercise openGradedRecoveryDryRun(Context context, RawItem selected,
             BiConsumer<String,Integer> log, String address, BiConsumer<Instant,Integer> checkpoint)
             throws InputFailure, InterruptedException {
-        var session = openGradedRecovery(context, selected, log, address, checkpoint);
-        session.holdBeforeSubmitForDiagnostic();
-        return session;
+        return openGradedRecoveryDryRun(context, selected, log, address, checkpoint, null);
     }
 
-    /** All pre-submit checks still run; dispatch is suppressed only after every check passes. */
-    void holdBeforeSubmitForDiagnostic() {
-        holdBeforeSubmit = true;
+    static MoocExercise openGradedRecoveryDryRun(Context context, RawItem selected,
+            BiConsumer<String,Integer> log, String address, BiConsumer<Instant,Integer> checkpoint,
+            MoocBrowser.Replay replay) throws InputFailure, InterruptedException {
+        return open(context, selected, log, replay, new Opening(Mode.GRADED, true, true, true), address, checkpoint);
+    }
+
+    private record Opening(Mode mode, boolean visible, boolean resumeActive, boolean holdBeforeSubmit) {
+        Opening(Mode mode, boolean visible) { this(mode, visible, false, false); }
     }
 
     private final BiConsumer<String, Integer> sink;
@@ -120,8 +126,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     private Details initial;
     private String verifiedRow;
     private boolean started;
-    private boolean resumeActive;
-    private boolean holdBeforeSubmit;
+    private final boolean resumeActive;
+    private final boolean holdBeforeSubmit;
     private boolean dialog;
     private Page attempt;
     private Target target;
@@ -136,14 +142,18 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     private boolean closed;
     private volatile boolean acceptSubmitDialog;
 
-    private MoocExercise(Context context, RawItem selected, BiConsumer<String, Integer> sink, MoocBrowser browser,
-                         Mode mode) {
+    private MoocExercise(Context context, RawItem selected, BiConsumer<String, Integer> sink,
+                         MoocBrowser.Replay replay, Opening opening, String spoc, BiConsumer<Instant,Integer> checkpoint) {
         this.context = context;
         this.binding = context.bindings().getFirst();
         this.selected = selected;
-        this.mode = mode;
+        this.mode = opening.mode();
+        this.resumeActive = opening.resumeActive();
+        this.holdBeforeSubmit = opening.holdBeforeSubmit();
+        this.spoc = spoc;
+        this.checkpoint = checkpoint;
         this.sink = sink;
-        this.browser = browser;
+        this.browser = MoocBrowser.restore(replay, opening.visible());
     }
 
     public static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics)
@@ -167,32 +177,35 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     public static MoocExercise openThirdWeekAttemptVisible(Context context, RawItem selected,
                                                             BiConsumer<String, Integer> diagnostics)
             throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, null, true, false, true);
+        return open(context, selected, diagnostics, null, new Opening(Mode.THIRD_ATTEMPT, true), null, null);
     }
 
     /** Explicit single-use fourth-week attempt for the user-authorized verification run. */
     public static MoocExercise openFourthWeekAttempt(Context context, RawItem selected,
                                                       BiConsumer<String, Integer> diagnostics)
             throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, null, false, false, false, true);
+        return open(context, selected, diagnostics, null, new Opening(Mode.FOURTH_ATTEMPT, false), null, null);
     }
 
     /** Visible counterpart for attended diagnosis. */
     public static MoocExercise openFourthWeekAttemptVisible(Context context, RawItem selected,
                                                              BiConsumer<String, Integer> diagnostics)
             throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, null, false, false, true, true);
+        return open(context, selected, diagnostics, null, new Opening(Mode.FOURTH_ATTEMPT, true), null, null);
     }
 
     static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics,
                              MoocBrowser.Replay replay, boolean thirdAttempt) throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, replay, thirdAttempt, false);
+        require(selected != null);
+        Mode mode = thirdAttempt ? Mode.THIRD_ATTEMPT : fourthWeek(selected.title()) ? Mode.FOURTH_STATUS
+                : thirdWeek(selected.title()) ? Mode.THIRD_STATUS : Mode.SECOND_ATTEMPT;
+        return open(context, selected, diagnostics, replay, new Opening(mode, false), null, null);
     }
 
     /** Observe the owner's own entry. No automatic start or click fallback. */
     public static MoocExercise openThirdWeekWithOwner(Context context, RawItem selected,
             BiConsumer<String, Integer> diagnostics) throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, null, true, true);
+        return open(context, selected, diagnostics, null, new Opening(Mode.OWNER_CLICK, true), null, null);
     }
 
     /** Interactive diagnostic only. The owner operates both buttons. Never return a writable session. */
@@ -205,31 +218,14 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             Runnable guard, MoocBrowser.Replay replay) throws InputFailure, InterruptedException {
         require(guard != null);
         guard.run();
-        try (var session = open(context, selected, diagnostics, replay, true, true, replay == null)) {
+        try (var session = open(context, selected, diagnostics, replay, new Opening(Mode.OWNER_CLICK, true), null, null)) {
             session.begin(guard, true);
         }
     }
 
     private static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics,
-            MoocBrowser.Replay replay, boolean thirdAttempt, boolean owner) throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, replay, thirdAttempt, owner, owner);
-    }
-
-    private static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics,
-            MoocBrowser.Replay replay, boolean thirdAttempt, boolean owner, boolean visible)
+            MoocBrowser.Replay replay, Opening opening, String spoc, BiConsumer<Instant,Integer> checkpoint)
             throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, replay, thirdAttempt, owner, visible, false);
-    }
-
-    private static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics,
-            MoocBrowser.Replay replay, boolean thirdAttempt, boolean owner, boolean visible, boolean fourthAttempt)
-            throws InputFailure, InterruptedException {
-        return open(context, selected, diagnostics, replay, thirdAttempt, owner, visible, fourthAttempt, null, null);
-    }
-
-    private static MoocExercise open(Context context, RawItem selected, BiConsumer<String, Integer> diagnostics,
-            MoocBrowser.Replay replay, boolean thirdAttempt, boolean owner, boolean visible, boolean fourthAttempt,
-            String spoc, BiConsumer<Instant,Integer> checkpoint) throws InputFailure, InterruptedException {
         require(context != null && selected != null && diagnostics != null && context.bindings().size() == 1);
         var b = context.bindings().getFirst();
         require(b.source().equals(SOURCE) && b.section().equals("mooc") && b.course().contains("近代物理")
@@ -238,22 +234,21 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 && b.access().contains(Access.TASKS)
                 && Set.of(Access.TASKS, Access.PREVIEW).containsAll(b.access()));
         require(selected.key().source().equals(SOURCE) && selected.kind() == RawItem.Kind.QUIZ
-                && selected.revision() > 0 && selected.dueAt().isPresent()
-                && (spoc != null || secondWeek(selected.title()) || thirdWeek(selected.title()) || fourthWeek(selected.title())));
-        if (spoc != null) {
-            SpocReceipt.heading(selected.title());
-            require(b.access().contains(Access.PREVIEW) && selected.progress() != RawItem.Progress.DONE
-                    && context.clock().instant().isBefore(selected.dueAt().orElseThrow()));
+                && selected.revision() > 0 && selected.dueAt().isPresent());
+        var mode = opening.mode();
+        switch (mode) {
+            case GRADED -> {
+                require(SpocReceipt.validAddress(spoc) && checkpoint != null);
+                SpocReceipt.heading(selected.title());
+                require(b.access().contains(Access.PREVIEW) && selected.progress() != RawItem.Progress.DONE
+                        && context.clock().instant().isBefore(selected.dueAt().orElseThrow()));
+            }
+            case THIRD_ATTEMPT, OWNER_CLICK -> require(thirdWeek(selected.title()) && b.access().contains(Access.PREVIEW));
+            case FOURTH_ATTEMPT -> require(fourthWeek(selected.title()) && b.access().contains(Access.PREVIEW));
+            case SECOND_ATTEMPT -> require(secondWeek(selected.title()));
+            case THIRD_STATUS, FOURTH_STATUS -> { /* Selected by the read-only legacy title check above. */ }
         }
-        require(!thirdAttempt || thirdWeek(selected.title()) && b.access().contains(Access.PREVIEW));
-        require(!fourthAttempt || fourthWeek(selected.title()) && b.access().contains(Access.PREVIEW));
-        Mode mode = spoc != null ? Mode.GRADED : owner ? Mode.OWNER_CLICK : thirdAttempt ? Mode.THIRD_ATTEMPT :
-                fourthAttempt ? Mode.FOURTH_ATTEMPT : fourthWeek(selected.title()) ? Mode.FOURTH_STATUS :
-                thirdWeek(selected.title()) ? Mode.THIRD_STATUS : Mode.SECOND_ATTEMPT;
-        var session = new MoocExercise(context, selected, diagnostics,
-                visible ? MoocBrowser.visibleRestore() : MoocBrowser.restore(replay), mode);
-        session.spoc = spoc;
-        session.checkpoint = checkpoint;
+        var session = new MoocExercise(context, selected, diagnostics, replay, opening, spoc, checkpoint);
         session.check();
         acquire(context.profile());
         boolean ready = false;
@@ -445,15 +440,21 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     }
 
     @FunctionalInterface
-    private interface HistoryReader<T> {
+    interface HistoryReader<T> {
         T read(Page review, JSHandle document, BiConsumer<String,Integer> log) throws InputFailure, InterruptedException;
+    }
+
+    static <T> T reviewThirdWeek(Context context, RawItem selected, BiConsumer<String,Integer> diagnostics,
+                                  HistoryReader<T> reader) throws InputFailure, InterruptedException {
+        return reviewThirdWeek(context, selected, diagnostics, true, reader);
     }
 
     private static <T> T reviewThirdWeek(Context context, RawItem selected, BiConsumer<String,Integer> diagnostics,
                                          boolean illustrated, HistoryReader<T> reader) throws InputFailure, InterruptedException {
         require(context != null && selected != null && thirdWeek(selected.title()) && context.bindings().size() == 1
                 && context.bindings().getFirst().access().contains(Access.PREVIEW));
-        try (var session = open(context, selected, diagnostics, null, false, false, true)) {
+        try (var session = open(context, selected, diagnostics, null,
+                new Opening(Mode.THIRD_STATUS, true), null, null)) {
             try {
                 Page review = session.openReview();
                 JSHandle document = review.evaluateHandle("document");
@@ -1050,9 +1051,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
     }
 
     /**
-     * Ordered, in-memory question fields for the authorized attempt only. Differences from the
-     * first snapshot are logged by counts only and never block; every read must still be stable
-     * and complete.
+     * The model's question order, text and part layout must still match before filling and submitting.
+     * Re-rendered image bytes alone cannot invalidate the attempt.
      */
     public List<MoocReview.Question> currentQuestions() throws InputFailure, InterruptedException {
         check();
@@ -1070,10 +1070,14 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                     } else {
                         int changed = 0, promptFields = 0, choiceFields = 0, indexChanges = 0;
                         int[] parts = new int[3];
+                        boolean mapped = stagedQuestions.size() == current.size();
                         for (int i = 0; i < Math.min(stagedQuestions.size(), current.size()); i++) {
                             var before = stagedQuestions.get(i);
                             var after = current.get(i);
-                            if (!before.equals(after)) changed++;
+                            if (!before.equals(after)) {
+                                changed++;
+                                mapped &= MoocReviewDocument.sameStructure(before, after);
+                            }
                             if (before.index() != after.index()) indexChanges++;
                             if (!before.prompt().equals(after.prompt())) promptFields++;
                             partChanges(before.prompt(), after.prompt(), parts);
@@ -1091,7 +1095,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                         log("GRADED_QUESTIONS_PART_COUNTS_CHANGED", parts[2]);
                         boolean same = stagedQuestions.equals(current);
                         log("GRADED_QUESTIONS_MATCH", same ? 1 : 0);
-                        log("GRADED_QUESTIONS_UNBLOCKED_CHANGED", same ? 0 : 1);
+                        log("GRADED_QUESTIONS_UNBLOCKED_CHANGED", !same && mapped ? 1 : 0);
+                        require(mapped);
                     }
                 }
                 log("CURRENT_QUESTIONS_OK", 1);
@@ -1135,9 +1140,8 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
                 && guard != null && issued == null && choices != null && choices.size() == 10);
         verifyAttempt();
         if (mode == Mode.GRADED) {
-            int existing = attempt.locator("input[type=radio]:checked").count();
-            log("GRADED_EXISTING_CHECKED", Math.min(existing, 1000));
-            require(stagedQuestions != null && (resumeActive || existing == 0));
+            // verifyDocument checks existing marks both before model input and before staging.
+            require(stagedQuestions != null);
             currentQuestions();
         }
         paper.stageVisual(choices);
@@ -1146,26 +1150,18 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
         this.answers = List.copyOf(choices);
     }
 
-    private void beforeWrite() throws InterruptedException, InputFailure {
+    private void beforeWrite(boolean submitting) throws InterruptedException, InputFailure {
         verifyAttempt();
+        if (submitting) log("PRESUBMIT_WRITE_VERIFY_OK", 1);
         if (!paper.visual()) paper.snapshot();
+        if (submitting) log("PRESUBMIT_WRITE_SNAPSHOT_OK", 1);
         guard.run();
+        if (submitting) log("PRESUBMIT_WRITE_GUARD_OK", 1);
         check();
+        if (submitting) log("PRESUBMIT_WRITE_ALIVE_OK", 1);
+        if (submitting) log("PRESUBMIT_WRITE_DIALOG", dialog ? 1 : 0);
         require(!dialog);
-    }
-
-    private void beforeSubmitWrite() throws InterruptedException, InputFailure {
-        verifyAttempt();
-        log("PRESUBMIT_WRITE_VERIFY_OK", 1);
-        if (!paper.visual()) paper.snapshot();
-        log("PRESUBMIT_WRITE_SNAPSHOT_OK", 1);
-        guard.run();
-        log("PRESUBMIT_WRITE_GUARD_OK", 1);
-        check();
-        log("PRESUBMIT_WRITE_ALIVE_OK", 1);
-        log("PRESUBMIT_WRITE_DIALOG", dialog ? 1 : 0);
-        require(!dialog);
-        log("PRESUBMIT_WRITE_OK", 1);
+        if (submitting) log("PRESUBMIT_WRITE_OK", 1);
     }
 
     private boolean savedHint() {
@@ -1187,7 +1183,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             verifyAttempt();
             boolean previouslySaved = savedHint();
             for (int i = 0; i < answers.size(); i++) {
-                beforeWrite();
+                beforeWrite(false);
                 touched = true;
                 paper.select(i, answers.get(i));
                 log("READ_BACK", i + 1);
@@ -1251,7 +1247,7 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
             log("SUBMIT_SAFE", safe ? 1 : 0);
             require(safe);
             phase = "BEFORE_SUBMIT_WRITE";
-            beforeSubmitWrite();
+            beforeWrite(true);
             var sent = context.clock().instant();
             phase = "DUE_CHECK";
             if (mode == Mode.GRADED) {
@@ -1426,9 +1422,16 @@ public final class MoocExercise implements QuizDiscovery, ActionOutput, AutoClos
 
     @Override public void close() {
         if (closed) return;
-        if (mode == Mode.OWNER_CLICK && attempt != null && !attempt.isClosed() && submitted == null)
-            log("OWNER_INSPECTION", 1);
         closed = true;
+        try {
+            if (mode == Mode.OWNER_CLICK && attempt != null && !attempt.isClosed() && submitted == null)
+                log("OWNER_INSPECTION", 1);
+        } finally {
+            closeBrowser();
+        }
+    }
+
+    private void closeBrowser() {
         stagedQuestions = null;
         try {
             browser.close();

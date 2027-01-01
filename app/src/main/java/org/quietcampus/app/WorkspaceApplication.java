@@ -78,8 +78,7 @@ final class WorkspaceApplication {
                                 var read = org.quietcampus.mooc.MoocOwnerList.read(
                                         selection, source, cursor, diagnostics, confirm);
                                 return new CourseConnectorHost.Import(read.match(), read.page());
-                            }, (db, context, item, permit, active) -> LiveMoocExercise.run(
-                                    db, context, item, permit, active, (label, n) -> {}, false)),
+                            }, LiveMoocExercise.runner(LiveMoocExercise.Opening.STANDARD, (label, n) -> {})),
                     new org.quietcampus.yuketang.YuketangConnector());
         } catch (ClassNotFoundException | LinkageError missing) {
             return List.of();

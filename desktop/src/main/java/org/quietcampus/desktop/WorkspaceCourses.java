@@ -22,6 +22,8 @@ public interface WorkspaceCourses {
     }
     default boolean canResumeSpoc(RawItem item) { return false; }
     default boolean supportsSpoc(RawItem item) { return false; }
+    /** Cached course setting. A verified list is not an exercise permit. */
+    default Optional<String> spocAddress(RawItem item) { return Optional.empty(); }
     default String receipt(RawItem item) { return ""; }
     /** A lookup must never invoke the solver or the writer. */
     default CompletionStage<Boolean> spocExercise(RawItem item, String listAddress, boolean lookup) {

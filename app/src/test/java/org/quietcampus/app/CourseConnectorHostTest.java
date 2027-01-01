@@ -415,6 +415,105 @@ class CourseConnectorHostTest {
         }
     }
 
+    @Test void verifiedSpocListSurvivesRestartAcrossWeeksButNotAccountOrTermChanges() throws Exception {
+        var reader = new OwnerList();
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var calls = new AtomicInteger();
+        var connector = new CourseConnectorHost.PublicMooc(sink -> reader.automatic, null, reader,
+                (db, context, item, permit, active) -> {
+                    calls.incrementAndGet();
+                    if (!permit.lookup() || !url.equals(permit.spoc()))
+                        throw new InputFailure(InputFailure.Reason.UNAVAILABLE);
+                    assertTrue(SpocPairing.remember(db, context, url));
+                    return new MoocDelegation.Decision(MoocDelegation.Result.MANUAL, false, "有效提交 0/2");
+                });
+        try (var host = start(List.of(connector))) {
+            screen.settled();
+            var api = host.courses().orElseThrow();
+            assertTrue(get(api.confirm(readList(api).ticket(), "合成账号")).value().orElseThrow());
+            var items = screen.settled().items().stream().filter(MoocDelegation::paired).toList();
+            assertEquals(2, items.size());
+            assertTrue(api.spocAddress(items.getFirst()).isEmpty());
+            assertTrue(get(api.spocExercise(items.getFirst(), url, true)));
+            assertTrue(await(() -> api.spocAddress(items.getLast()).equals(Optional.of(url))));
+            assertTrue(get(api.spocExercise(items.getLast(), url.replace("tid=9", "tid=8"), true)));
+            assertTrue(await(() -> api.receipt(items.getLast()).contains("未能核对")));
+            assertEquals(Optional.of(url), api.spocAddress(items.getLast()));
+        }
+        reader.automatic.failure = InputFailure.Reason.LOGIN_REQUIRED;
+        try (var host = start(List.of(connector))) {
+            var api = host.courses().orElseThrow();
+            var saved = screen.settled().items().stream().filter(MoocDelegation::paired).toList();
+            assertEquals(2, saved.size());
+            for (var quiz : saved) assertEquals(Optional.of(url), api.spocAddress(quiz));
+            assertEquals(2, calls.get());
+        }
+        try (var db = PrivateWorkspace.openExisting(dir.resolve("private.qc"), KEY)) {
+            var binding = db.metadata(PUBLIC.metadata()).orElseThrow();
+            db.putMetadata(PUBLIC.metadata(), binding.replace(reader.term, "另一期"));
+            assertTrue(SpocPairing.address(db).isEmpty());
+            db.putMetadata(PUBLIC.metadata(), binding.replace(reader.name, "另一账号"));
+            assertTrue(SpocPairing.address(db).isEmpty());
+            db.updateMetadata(db.metadataBatch(Set.of(PUBLIC.metadata())).version(), java.util.Map.of(),
+                    Set.of(PUBLIC.metadata()));
+            assertTrue(SpocPairing.address(db).isEmpty());
+        }
+    }
+
+    @Test void shutdownAfterReceiptRestoresOnlyTheUnchangedTaskWithoutReplaying() throws Exception {
+        var reader = new OwnerList();
+        var calls = new AtomicInteger();
+        var started = new CountDownLatch(1);
+        String url = "https://www.icourse163.org/spoc/learn/sample-3?tid=9#/learn/testlist";
+        var connector = new CourseConnectorHost.PublicMooc(sink -> reader.automatic, null, reader,
+                (db, context, item, permit, active) -> {
+                    if (calls.incrementAndGet() == 1)
+                        return new MoocDelegation.Decision(MoocDelegation.Result.MANUAL, false, "预检停止");
+                    var key = DelegationStore.key(item.key());
+                    var pending = new ActionJournal.Entry(
+                            UUID.nameUUIDFromBytes(("live.mooc.v1/operation/" + key).getBytes(StandardCharsets.UTF_8)),
+                            UUID.nameUUIDFromBytes(("live.mooc.v1/effect/" + key).getBytes(StandardCharsets.UTF_8)),
+                            UUID.nameUUIDFromBytes(("live.mooc.v1/mooc.quiz.submit/" + item.revision() + "/" + key)
+                                    .getBytes(StandardCharsets.UTF_8)), ActionJournal.Status.PENDING);
+                    var journal = new PrivateActionJournal(db);
+                    assertTrue(journal.reserve(pending));
+                    started.countDown();
+                    try {
+                        new CountDownLatch(1).await(8, TimeUnit.SECONDS);
+                        throw new AssertionError("Expected shutdown");
+                    } catch (InterruptedException shutdown) {
+                        journal.transition(pending, ActionJournal.Status.CONFIRMED);
+                        throw shutdown;
+                    }
+                });
+        RawItem quiz;
+        try (var host = start(List.of(connector))) {
+            screen.settled();
+            var api = host.courses().orElseThrow();
+            assertTrue(get(api.confirm(readList(api).ticket(), "合成账号")).value().orElseThrow());
+            var data = screen.settled();
+            quiz = data.items().stream().filter(MoocDelegation::paired).findFirst().orElseThrow();
+            assertEquals(Task.Status.OPEN, task(data, quiz).status());
+            assertTrue(get(api.spocExercise(quiz, url, false)));
+            assertEquals(WorkspaceCourses.Exercise.MANUAL, screen.exerciseReports.poll(5, TimeUnit.SECONDS));
+            assertEquals(WorkspaceCourses.Exercise.ELIGIBLE, api.exercise(quiz));
+            assertTrue(get(api.spocExercise(quiz, url, false)));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+        }
+        reader.automatic.failure = InputFailure.Reason.LOGIN_REQUIRED;
+        try (var host = start(List.of(connector))) {
+            var completed = task(screen.settled(), quiz);
+            assertEquals(Task.Status.COMPLETED, completed.status());
+            assertEquals(WorkspaceCourses.Exercise.COMPLETED, host.courses().orElseThrow().exercise(quiz));
+            get(host.execute(new WorkspaceCommand.Status(completed, Task.Status.OPEN)));
+        }
+        try (var host = start(List.of(connector))) {
+            assertEquals(Task.Status.OPEN, task(screen.settled(), quiz).status());
+            assertEquals(2, calls.get());
+            assertTrue(screen.exerciseReports.isEmpty());
+        }
+    }
+
     @Test void lookupThenOwnerConfirmationCompletesTaskAndKeepsJournalUnknown() throws Exception {
         var reader = new OwnerList();
         var confirmations = new AtomicInteger();

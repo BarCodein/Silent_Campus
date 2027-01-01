@@ -82,6 +82,11 @@ class MoocQuestionFragmentsTest {
             var recovery = new MoocExercisePaper(
                     offline.page, QUIZ_TARGET, "第六周单元测试", (k,v) -> {}, true, true);
             recovery.verifyDocument();
+            offline.page.locator("p").evaluate("e => e.remove()");
+            assertThrows(InputFailure.class, strict::verifyDocument);
+            recovery.verifyDocument();
+            offline.page.locator("input").evaluate("e => e.checked = false");
+            strict.verifyDocument();
         }
     }
 
@@ -460,9 +465,15 @@ class MoocQuestionFragmentsTest {
                 assertEquals(40, questions.stream().mapToInt(q -> q.choices().size()).sum());
             }
             var picks = List.of(0, 1, 2, 3, 0, 1, 2, 3, 0, 1);
-            var paper = new MoocExercisePaper(offline.page, QUIZ_TARGET, "合成标题", (k, v) -> {});
+            var paper = new MoocExercisePaper(offline.page, QUIZ_TARGET, "合成标题", (k, v) -> {}, true);
             paper.stageVisual(picks);
-            for (int i = 0; i < picks.size(); i++) paper.select(i, picks.get(i));
+            paper.select(0, picks.getFirst());
+            offline.page.evaluate("document.body.insertAdjacentHTML('beforeend','<p>已作答1</p>')");
+            paper.verifyDocument();
+            offline.page.locator("input[type=radio]").nth(4).check();
+            assertThrows(InputFailure.class, paper::verifyDocument);
+            offline.page.locator("input[type=radio]").nth(4).evaluate("r => r.checked=false");
+            for (int i = 1; i < picks.size(); i++) paper.select(i, picks.get(i));
             assertTrue(paper.sameSelections(picks));
             assertEquals(10, offline.page.locator("input[type=radio]:checked").count());
             assertEquals(0, offline.requests.get());
@@ -807,7 +818,7 @@ class MoocQuestionFragmentsTest {
         }
     }
 
-    private static String pixelPng(int rgb) throws Exception {
+    static String pixelPng(int rgb) throws Exception {
         var image = new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_ARGB);
         image.setRGB(0, 0, rgb);
         var out = new java.io.ByteArrayOutputStream();

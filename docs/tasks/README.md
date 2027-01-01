@@ -1,6 +1,8 @@
 # 开发任务索引
 
-**第五周后 · 正式集成**　[逐项自动处理与只读查分](../../app/HANDOFF.md) · [SPOC 回执核对](../../plugins/mooc/HANDOFF.md)。正式插件实站查分通过，自动交卷仅离线验证。
+**[第一阶段 · 第 24 轮已暂停](../agents/round24/README.md)**　[验收记录](../agents/round24/agent-a/REPORT.md)涵盖 SPOC 配对、执行统一与重启恢复。新任务无头提交仍待现场验证。[五线任务与验收](../agents/round24/ACCEPTANCE.md) · [接口与归属](../agents/round24/DELIVERY.md)。
+
+**第五、六周 · 正式集成**　[第五周现场对照](../agents/round22/REPORT.md) · [第六周有头续跑](../../app/HANDOFF.md) · [SPOC 回执核对](../../plugins/mooc/HANDOFF.md)。第六周诊断入口已完成实站提交与独立核验，主程序原操作仍待核对。正式入口全新任务的无头闭环待验。
 
 **[第二十一轮已暂停](../agents/round21/README.md)**　优先任务自动化处理，任务提醒暂缓。第四周 SPOC 成绩同一行唯一匹配，第三周历史卷 9/10 题三组选择相同，正确率未知。已独立复用 Study Pilot 处理函数。[总验收](../agents/round21/agent-a/REPORT.md) · [接口](../agents/round21/DELIVERY.md) · [验收](../agents/round21/ACCEPTANCE.md) · [C](../agents/round21/agent-c/START.md) · [D](../agents/round21/agent-d/START.md) · [E](../agents/round21/agent-e/START.md)
 

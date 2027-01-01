@@ -324,6 +324,25 @@ final class PersonalTimeline {
         return matches.size() == 1 ? Optional.of(requireCurrent(matches.getFirst())) : Optional.empty();
     }
 
+    // Remember the exact open task before dispatch. A later user edit or reopening changes its version.
+    private static String exerciseLink(RawItem item) {
+        return "mooc.task.v1." + UUID.nameUUIDFromBytes(DelegationStore.key(item.key())
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static String exerciseVersion(RawItem item, TaskStore.Snapshot task) {
+        return item.revision() + "|" + task.task().id() + "|" + task.version();
+    }
+
+    void linkExercise(RawItem item, TaskStore.Snapshot expected) {
+        db.putMetadata(exerciseLink(item), exerciseVersion(item, expected));
+    }
+
+    void restoreExercise(RawItem item) {
+        db.metadata(exerciseLink(item)).ifPresent(version -> exerciseTask(item)
+                .filter(task -> version.equals(exerciseVersion(item, task))).ifPresent(this::completeExercise));
+    }
+
     void completeExercise(TaskStore.Snapshot expected) {
         if (db.tasks().find(expected.task().id()).filter(expected::equals).isPresent()) {
             new LocalTaskActions(db.tasks()).setStatus(expected.task(), Task.Status.COMPLETED);

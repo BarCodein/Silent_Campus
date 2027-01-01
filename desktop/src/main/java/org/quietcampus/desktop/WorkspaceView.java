@@ -618,24 +618,58 @@ final class WorkspaceView {
     }
 
     private void requestSpoc(SourceHealth course, WorkspaceCourses api, RawItem item, boolean lookup) {
-        var dialog = new javafx.scene.control.TextInputDialog();
-        dialog.initOwner(scene.getWindow());
-        dialog.setTitle(lookup ? "只读核对 SPOC 成绩" : "确认自动处理一次");
-        dialog.setHeaderText(course.name() + "\n" + item.title() + "\n" + (lookup
+        String title = lookup ? "只读核对 SPOC 成绩" : "确认自动处理一次";
+        String header = course.name() + "\n" + item.title();
+        String details = lookup
                 ? "只查提交记录和成绩，不进卷、不交卷。"
                 : "仅在课程允许 AI 作答和自动提交时授权。本次会计分，可能用掉一次机会。\n"
                 + (api.canResumeSpoc(item) ? "程序会自动处理说明页并开始；仅在本课程允许 AI 作答和自动提交时继续。\n" : "")
                 + "程序只发送 10 张去标识的整题重排截图给 DeepSeek，开启深度思考，费用上限 1 元。\n"
-                + "答案完整后自动回填、提交并确认一次，再核对 SPOC 成绩。网页可能自动保存。"));
-        dialog.setContentText("对应 SPOC 测验与作业列表网址");
+                + "答案完整后自动回填、提交并确认一次，再核对 SPOC 成绩。网页可能自动保存。";
+        String action = lookup ? "只查成绩" : "授权一次并自动交卷";
+        var saved = api.spocAddress(item);
+        if (saved.isPresent()) {
+            var accept = new javafx.scene.control.ButtonType(action);
+            var change = new javafx.scene.control.ButtonType("更换列表网址");
+            var dialog = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.CONFIRMATION,
+                    details + "\n\n已配对本期 SPOC 列表，执行时会再次核对本人和课期。",
+                    javafx.scene.control.ButtonType.CANCEL, change, accept);
+            dialog.initOwner(scene.getWindow());
+            dialog.setTitle(title);
+            dialog.setHeaderText(header);
+            dialog.getDialogPane().setPrefWidth(620);
+            var choice = dialog.showAndWait().orElse(null);
+            if (choice == accept) {
+                startSpoc(api, item, saved.get(), lookup);
+                return;
+            }
+            if (choice != change) return;
+            // Changing the course setting can only trigger a read-only check.
+            requestListAddress(api, item, header, "只读核对 SPOC 成绩", "只查成绩，不会开始作答。", "核对并更换", true);
+            return;
+        }
+        requestListAddress(api, item, header, title, details, action, lookup);
+    }
+
+    private void requestListAddress(WorkspaceCourses api, RawItem item, String header, String title,
+                                    String details, String action, boolean lookup) {
+        var dialog = new javafx.scene.control.TextInputDialog();
+        dialog.initOwner(scene.getWindow());
+        dialog.setTitle(title);
+        dialog.setHeaderText(header + "\n" + details + "\n核验通过后，本机将加密保存本期课程入口，后续无需重复填写。");
+        dialog.setContentText("SPOC 测验与作业列表网址");
         dialog.getEditor().setPromptText("https://www.icourse163.org/spoc/learn/…#/learn/testlist");
         dialog.getDialogPane().setPrefWidth(620);
         var ok = (javafx.scene.control.Button) dialog.getDialogPane().lookupButton(javafx.scene.control.ButtonType.OK);
-        ok.setText(lookup ? "只查成绩" : "授权一次并自动交卷");
+        ok.setText(action);
         ok.disableProperty().bind(dialog.getEditor().textProperty().isEmpty());
         if (!lookup) ok.setDefaultButton(false);
         String url = dialog.showAndWait().orElse("").strip();
-        if (!url.isEmpty()) services.runner().query(() -> api.spocExercise(item, url, lookup), queued -> {
+        if (!url.isEmpty()) startSpoc(api, item, url, lookup);
+    }
+
+    private void startSpoc(WorkspaceCourses api, RawItem item, String url, boolean lookup) {
+        services.runner().query(() -> api.spocExercise(item, url, lookup), queued -> {
             if (!Boolean.TRUE.equals(queued)) message("未启动，请核对 SPOC 列表网址和课程状态。", true);
         });
     }

@@ -88,17 +88,17 @@ final class MoocBrowser implements Pages {
     }
 
     static MoocBrowser restore(Replay replay) {
-        return new MoocBrowser(replay, null, true);
+        return restore(replay, false);
     }
 
-    static MoocBrowser visibleRestore() {
-        var browser = restore(null);
-        browser.ownerWindow = true;
+    static MoocBrowser restore(Replay replay, boolean visible) {
+        var browser = new MoocBrowser(replay, null, true);
+        browser.ownerWindow = visible;
         return browser;
     }
 
     static MoocBrowser assistedRestore(BooleanSupplier confirmHome) {
-        var browser = visibleRestore();
+        var browser = restore(null, true);
         browser.confirmHome = Objects.requireNonNull(confirmHome);
         return browser;
     }
@@ -1368,11 +1368,15 @@ final class MoocBrowser implements Pages {
 
     @Override public void close() {
         cancelled = () -> true;
-        Thread.interrupted();
+        boolean interrupted = Thread.interrupted();
         try {
-            if (browser != null) browser.close();
+            try {
+                if (browser != null) browser.close();
+            } finally {
+                if (driver != null) driver.close();
+            }
         } finally {
-            if (driver != null) driver.close();
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 }

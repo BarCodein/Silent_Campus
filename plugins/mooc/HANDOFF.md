@@ -1,5 +1,17 @@
 # 中国大学 MOOC 与 SPOC 交接
 
+第 24 轮 A 在 B 停写后复核了普通作答页已选项的检查时机。首次读取前和回填前由 `MoocExercisePaper.verifyDocument` 检查原有勾选，无需依赖页面出现进度文案。显式恢复保持独立，本轮未实站作答。最终摘要与增量验证见[集成验收](../../docs/agents/round24/agent-a/REPORT.md)。
+
+## 第 24 轮 · 统一新任务和续答执行
+
+- 正式新任务使用 `MoocExercise.openGraded(context, selected, events, address, checkpoint)`。可见新任务改用 `openSupervised`。四入口都在打开前固定显示、接续、停交三个选项，走同一份目录恢复、原任务核对、SPOC 双端零次检查、回填读回、提交检查点和独立查分。正常入口不会因为显示页面而允许旧选择。
+- `openGradedRecovery` 仅用于已获独立授权的同一次未提交作答，进入后必须找到原选择。`openGradedRecoveryDryRun` 同样可能先回填并触发平台自动保存，最终检查通过后停在检查点前。两者都不能用来重试提交不明的任务。第六周沿用旧状态。
+- `SpocReceipt.validAddress` 只检查官方路径。宿主先查本人绑定和原任务，再调用 `MoocExercise.lookup`。成功表示该地址本次精确到站并通过本人、公开课源期、课程名、唯一周测标题和截止、有效次数及复读核对。零次也能核对地址。地址中的校内期次可能不同于源期，不能据此改写地址或推断只有一个同步班。宿主仅在本人、绑定和课期一致时复用核过的地址，仍逐次检查。只有原提交检查点与首次有效记录匹配才可归因。
+- 包级 `reviewThirdWeek(context, selected, events, reader)` 复用历史卷图文检查和原页断网步骤。回调仅同步使用该页面和文档，退出自动关闭，不可留存浏览器对象。入口没有增加实站权限。
+
+- `MoocExercise.lookup(context, selected, address, confirmHome, log)` 增加匿名阶段回调。事件按 HOME、DIRECTORY、IDENTITY、MATCH_COUNT、SPOC_LIST、SPOC_OWNER、SPOC_DETAIL、SPOC_RECORD、SPOC_RECHECK 排查，确认回调可为空。未触发下一阶段不能判定账号或课程错误。
+- 新作答每次写前对照已读回的勾选，允许本次造成的“已作答”，拒绝额外选择。复用实时双采样的结构比较，在模型输入与回填前、提交前之间也检查题序、文本及部件结构。图像字节差异单独记数。同位置纯图片内容变化仍无法靠结构判断。保留 12 秒 SPOC 展开等待及逐题节奏。离线测试和版本见[本线报告](../../docs/agents/round24/agent-b/REPORT.md)，不代表新任务的正式无头实站验收。
+
 ## 第六周 · 门禁移除、图片稳定性放宽与实站提交
 
 - `176f744`、`43c94f4`：`MoocExercise.currentQuestions` 不再要求后续读取与模型输入前的暂存题面完全相等；文本、选项数量和图片部件差异只记计数，不再阻断。`openGradedRecoveryDryRun` 仍可在全部校验后强制停机。

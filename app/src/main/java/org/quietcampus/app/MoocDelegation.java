@@ -203,6 +203,10 @@ final class MoocDelegation {
         return journal.find(expected.operationId()).map(saved -> outcome(saved, expected));
     }
 
+    boolean unstarted(RawItem item) {
+        return previous(item).isEmpty() && db.metadata(checkpointKey(item)).isEmpty();
+    }
+
     Optional<Result> previous(RawItem item, int generation) {
         var expected = generation == 0 ? latest(item) : entry(item, generation);
         return journal.find(expected.operationId()).map(saved -> outcome(saved, expected));
@@ -243,6 +247,8 @@ final class MoocDelegation {
                             BooleanSupplier active) {
         check(permit, item, active);
         if (!permit.lookup() || !paired(item)) throw new IllegalArgumentException();
+        if (ExerciseClosure.find(db, item).isPresent())
+            return new Decision(Result.OWNER_CONFIRMED, false, record.display(), record.used() > 0);
         var expected = latest(item);
         var saved = journal.find(expected.operationId());
         var state = saved.map(value -> outcome(value, expected)).orElse(Result.MANUAL);
@@ -282,6 +288,10 @@ final class MoocDelegation {
         if (permit == null || permit.lookup()) return manual;
         boolean graded = permit.spoc() != null;
         if (graded) {
+            if (ExerciseClosure.find(db, item).isPresent())
+                return new Decision(Result.OWNER_CONFIRMED, false);
+            if (db.metadata(checkpointKey(item)).isPresent() && previous(item).isEmpty())
+                return new Decision(Result.CHECK_PLATFORM, false);
             if (!paired(item) || permit.thirdWeekAttempt() || permit.ownerClick()
                     || !org.quietcampus.mooc.SpocReceipt.validAddress(permit.spoc())
                     || item.progress() == RawItem.Progress.DONE

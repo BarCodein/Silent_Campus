@@ -22,9 +22,38 @@ final class LiveMoocExercise implements MoocDelegation.Session {
 
     private LiveMoocExercise(MoocExercise exercise) { this.exercise = exercise; }
 
+    enum Opening { STANDARD, VISIBLE, RECOVER, RECOVER_HOLD }
+
+    /** Diagnostic hosts select an opening explicitly. Authorization and the journal are shared. */
+    static CourseConnectorHost.ExerciseRunner runner(Opening opening, BiConsumer<String,Integer> diagnostics) {
+        return (db, context, selected, permit, active) ->
+                run(db, context, selected, permit, active, diagnostics, false, opening);
+    }
+
+    /** Read-only course pairing, shared by the workspace and the attended login check. */
+    static SpocReceipt.Record verifyList(PrivateWorkspace db, CourseConnector.Context context, RawItem selected,
+                                         String address, BooleanSupplier active, BooleanSupplier confirmHome,
+                                         BiConsumer<String,Integer> diagnostics)
+            throws InputFailure, InterruptedException {
+        if (!active.getAsBoolean() || !db.inbox().items(selected.key().source()).contains(selected))
+            throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+        var record = MoocExercise.lookup(context, selected, address, confirmHome, diagnostics);
+        if (!active.getAsBoolean() || !db.inbox().items(selected.key().source()).contains(selected)
+                || !SpocPairing.remember(db, context, address))
+            throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+        return record;
+    }
+
     static MoocDelegation.Decision run(PrivateWorkspace db, CourseConnector.Context context,
             RawItem selected, MoocDelegation.Permit permit, BooleanSupplier active,
             BiConsumer<String,Integer> diagnostics, boolean reconcile) throws InputFailure, InterruptedException {
+        return run(db, context, selected, permit, active, diagnostics, reconcile, Opening.STANDARD);
+    }
+
+    private static MoocDelegation.Decision run(PrivateWorkspace db, CourseConnector.Context context,
+            RawItem selected, MoocDelegation.Permit permit, BooleanSupplier active,
+            BiConsumer<String,Integer> diagnostics, boolean reconcile, Opening opening)
+            throws InputFailure, InterruptedException {
         Clock clock = context.clock();
         var solver = new DeepSeekStudy();
         var progress = new Progress();
@@ -34,7 +63,7 @@ final class LiveMoocExercise implements MoocDelegation.Session {
             if (!active.getAsBoolean() || !permit.item().equals(selected.key())
                     || permit.revision() != selected.revision() || !clock.instant().isBefore(permit.until()))
                 throw new InputFailure(InputFailure.Reason.INVALID_DATA);
-            var record = MoocExercise.lookup(context, selected, permit.spoc());
+            var record = verifyList(db, context, selected, permit.spoc(), active, null, events);
             return permit.ownerConfirm()
                     ? queue.ownerConfirm(selected, permit, record, active)
                     : queue.observeReceipt(selected, permit, record, active);
@@ -47,9 +76,25 @@ final class LiveMoocExercise implements MoocDelegation.Session {
         }
         if (permit.spoc() != null) {
             var checkpoint = queue.checkpoint(selected, permit, active);
-            var decision = queue.run(selected, permit, active, () -> new LiveMoocExercise(permit.generation() == 1
-                    ? MoocExercise.openSupervised(context, selected, events, permit.spoc(), checkpoint)
-                    : MoocExercise.openGraded(context, selected, events, permit.spoc(), checkpoint)));
+            var decision = queue.run(selected, permit, active, () -> {
+                var mode = opening == Opening.STANDARD && permit.generation() == 1 ? Opening.VISIBLE : opening;
+                var browser = switch (mode) {
+                    case STANDARD -> MoocExercise.openGraded(context, selected, events, permit.spoc(), checkpoint);
+                    case VISIBLE -> MoocExercise.openSupervised(context, selected, events, permit.spoc(), checkpoint);
+                    case RECOVER -> MoocExercise.openGradedRecovery(context, selected, events, permit.spoc(), checkpoint);
+                    case RECOVER_HOLD -> MoocExercise.openGradedRecoveryDryRun(
+                            context, selected, events, permit.spoc(), checkpoint);
+                };
+                // All opens have checked the live SPOC row before returning.
+                try {
+                    if (!active.getAsBoolean() || !SpocPairing.remember(db, context, permit.spoc()))
+                        throw new InputFailure(InputFailure.Reason.INVALID_DATA);
+                    return new LiveMoocExercise(browser);
+                } catch (RuntimeException | InputFailure failure) {
+                    browser.close();
+                    throw failure;
+                }
+            });
             return progress.explain(decision);
         }
         return queue.run(selected, permit, active, () -> new LiveMoocExercise(permit.ownerClick()

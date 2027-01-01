@@ -140,7 +140,7 @@ final class MoocExercisePaper {
     }
 
     private static final String CHECK = """
-            (doc, [title, graded, recovery]) => {
+            (doc, [title, graded, recovery, progress]) => {
                 const norm = s => s.normalize('NFKC').replace(/[\\s:·、._-]+/g,'')
                         .replace(/(第[一二三四五六七八九十0-9]+周单元)测试/g,'$1测验');
                 const text = norm(document.body.innerText);
@@ -152,9 +152,18 @@ final class MoocExercisePaper {
                 const consent = /承诺|本人同意|学术诚信|诚信声明|签署|我已阅读/.test(text);
                 const answered = /已作答[1-9]/.test(text);
                 const blocked = /缴费|剩余时间|计时|限时|自动交卷|自动提交|安全验证|草稿/.test(text);
+                // A fresh paper may start reporting answered items after our first verified click.
+                // Any mark outside this execution's read-back set still stops the next write.
+                if (graded && !recovery && !progress.length && doc.querySelector('input[type=radio]:checked'))
+                    return false;
+                if (progress.length) {
+                    const radios = [...doc.querySelectorAll('input[type=radio]')];
+                    if (radios.length !== progress.length * 4 ||
+                        radios.some((r,i) => r.checked !== (progress[Math.floor(i/4)] === i%4))) return false;
+                }
                 return doc === document && text.includes(norm(title)) &&
                     (!consent || graded) && !blocked
-                    && (!answered || recovery)
+                    && (!answered || recovery || progress.some(option => option >= 0))
                     && (graded || !/(?<!不)(?<!不再)(计入|纳入|计分|算分|影响成绩|记录成绩)/.test(text))
                     && !control
                     && ![...document.querySelectorAll('iframe')].some(f=>f.getClientRects().length && f.checkVisibility());
@@ -217,7 +226,8 @@ final class MoocExercisePaper {
     void verifyDocument() throws InputFailure {
         require(entryStop(page, graded) == MoocExercise.EntryStop.NONE);
         require(page.url().equals(url)
-                && Boolean.TRUE.equals(document.evaluate(CHECK, List.of(title, graded, recovery))));
+                && Boolean.TRUE.equals(document.evaluate(CHECK, List.of(title, graded, recovery,
+                        graded && visual && !recovery ? checked : List.of()))));
     }
 
     // Keep the selectors scoped to the visible prompt and its own choices. Do not
